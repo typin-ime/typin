@@ -2,3 +2,7 @@
 //!
 //! 授權規則見 `docs/adr/0002-separate-engine-and-data-licensing.md`：
 //! 產出的資料檔放在獨立的資料 repo，不編譯進任何二進位檔。
+
+pub mod arpa;
+pub mod libchewing;
+pub mod recfile;

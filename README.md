@@ -26,6 +26,18 @@ cargo test --workspace
 cargo run -p ime-bench -- keys "su3cl3"
 ```
 
+### 詞庫
+
+基礎模型詞庫由新酷音的 v4 詞庫資料轉換而來，資料與產物都在被 gitignore 的 `data/` 底下：
+
+```powershell
+./scripts/fetch-libchewing-data.ps1
+cargo run --release -p ime-tools -- build-dict --rev 6edeee888a5f555e5f3a8dd68ecfbd299d6b8591
+cargo run --release -p ime-bench -- lookup ㄋㄧˇ ㄏㄠˇ
+```
+
+`build-dict` 會同時寫出 `data/base.dict.NOTICE.txt`（授權與出處），詞庫檔散佈時必須附上。
+
 ## 授權
 
 引擎程式碼：MIT OR Apache-2.0。詞庫與模型資料另行授權（見 [ADR 0002](docs/adr/0002-separate-engine-and-data-licensing.md)）。

@@ -109,6 +109,40 @@ impl Syllable {
     pub const fn is_empty(&self) -> bool {
         self.initial.is_none() && self.medial.is_none() && self.final_.is_none()
     }
+
+    /// 壓成 14 位元的代碼，用於詞庫檔。
+    ///
+    /// 由高到低：聲母 5 位元、介音 2 位元、韻母 4 位元、聲調 3 位元；
+    /// 每個欄位 0 代表「沒有」，其餘為 `ALL` 中的索引加一。
+    /// 代碼的數值順序就是詞庫中音節序列的排序依據，因此格式一旦發布就不能改。
+    pub fn to_code(&self) -> u16 {
+        fn slot<T: Copy + Into<u16>>(v: Option<T>) -> u16 {
+            v.map_or(0, |v| v.into() + 1)
+        }
+        slot(self.initial.map(|v| v as u8)) << 9
+            | slot(self.medial.map(|v| v as u8)) << 7
+            | slot(self.final_.map(|v| v as u8)) << 3
+            | slot(self.tone.map(|v| v as u8))
+    }
+
+    /// `to_code` 的反函式；代碼不合法時回傳 `None`。
+    pub fn from_code(code: u16) -> Option<Self> {
+        fn slot<T: Copy>(all: &[T], n: u16) -> Option<Option<T>> {
+            match n {
+                0 => Some(None),
+                n => all.get(usize::from(n) - 1).copied().map(Some),
+            }
+        }
+        if code >> 14 != 0 {
+            return None;
+        }
+        Some(Syllable {
+            initial: slot(Initial::ALL, code >> 9)?,
+            medial: slot(Medial::ALL, (code >> 7) & 0b11)?,
+            final_: slot(Final::ALL, (code >> 3) & 0b1111)?,
+            tone: slot(Tone::ALL, code & 0b111)?,
+        })
+    }
 }
 
 impl fmt::Display for Syllable {
@@ -251,6 +285,36 @@ mod tests {
             "ㄎㄎ".parse::<Syllable>(),
             Err(ParseSyllableError::Misplaced('ㄎ'))
         );
+    }
+
+    #[test]
+    fn code_round_trips_every_syllable() {
+        let mut seen = std::collections::HashSet::new();
+        let initials = std::iter::once(None).chain(Initial::ALL.iter().copied().map(Some));
+        for initial in initials {
+            for medial in std::iter::once(None).chain(Medial::ALL.iter().copied().map(Some)) {
+                for final_ in std::iter::once(None).chain(Final::ALL.iter().copied().map(Some)) {
+                    for tone in std::iter::once(None).chain(Tone::ALL.iter().copied().map(Some)) {
+                        let s = Syllable {
+                            initial,
+                            medial,
+                            final_,
+                            tone,
+                        };
+                        let code = s.to_code();
+                        assert_eq!(Syllable::from_code(code), Some(s));
+                        assert!(seen.insert(code), "duplicate code for {s:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_codes() {
+        assert_eq!(Syllable::from_code(1 << 14), None);
+        assert_eq!(Syllable::from_code(0b111), None); // 聲調 7
+        assert_eq!(Syllable::from_code(0b1111 << 3), None); // 韻母 15
     }
 
     #[test]

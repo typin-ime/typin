@@ -1,0 +1,489 @@
+//! 詞庫：依音節序列查詞與 unigram 分數、查 bigram 分數。
+//!
+//! 這裡定義解碼器使用的 [`Dictionary`] 介面，以及基礎模型詞庫檔的二進位格式
+//! （[`DictBuilder`] 寫出、[`BaseDict`] 讀取）。格式為小端序、固定長度記錄，
+//! 可以直接對 mmap 的位元組做二分搜尋，不需要先解析成記憶體中的結構。
+//!
+//! 分數一律是以 10 為底的對數機率，與 ARPA 檔相同。
+//!
+//! # 檔案格式（版本 1）
+//!
+//! ```text
+//! header     64 bytes   magic "IMEDICT1"、版本、各區段的數量與位移
+//! words      8 × N      每個詞：文字池位移 u32、長度 u32
+//! strings    bytes      所有詞的 UTF-8 文字
+//! entries    16 × M     依音節序列排序：音節池位移 u32、詞 u32、unigram f32、
+//!                       音節數 u8、讀音類別 u8、保留 u16
+//! syllables  2 × K      音節代碼（見 `Syllable::to_code`）
+//! bigrams    12 × B     依（前詞、後詞）排序：前詞 u32、後詞 u32、分數 f32
+//! ```
+
+use crate::syllable::Syllable;
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::fmt;
+
+/// 詞庫中一個詞（文字形式）的編號。同一個詞的不同讀音共用同一個編號。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WordId(pub u32);
+
+/// 同一個詞在某個讀音下的常用程度，取自詞庫來源資料的 `V` 欄位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Variant {
+    Primary,
+    Secondary,
+    Uncommon,
+}
+
+impl Variant {
+    const fn to_byte(self) -> u8 {
+        match self {
+            Variant::Primary => 0,
+            Variant::Secondary => 1,
+            Variant::Uncommon => 2,
+        }
+    }
+
+    const fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0 => Some(Variant::Primary),
+            1 => Some(Variant::Secondary),
+            2 => Some(Variant::Uncommon),
+            _ => None,
+        }
+    }
+}
+
+/// 某段音節序列可以轉成的一個詞。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Phrase<'a> {
+    pub word: WordId,
+    pub text: &'a str,
+    /// unigram 對數機率（log10）。
+    pub log_prob: f32,
+    pub variant: Variant,
+}
+
+/// 解碼器看到的詞庫。
+pub trait Dictionary {
+    /// 這段音節序列完全對應的詞，依 unigram 分數由高到低排列；查不到時為空。
+    fn phrases(&self, syllables: &[Syllable]) -> Vec<Phrase<'_>>;
+
+    /// bigram 對數機率（log10）；沒有資料時回傳 `None`，由解碼器退回 unigram。
+    fn bigram(&self, prev: WordId, next: WordId) -> Option<f32>;
+
+    /// 詞的文字。
+    fn word(&self, id: WordId) -> &str;
+}
+
+const MAGIC: &[u8; 8] = b"IMEDICT1";
+const VERSION: u32 = 1;
+const HEADER_LEN: usize = 64;
+const WORD_LEN: usize = 8;
+const ENTRY_LEN: usize = 16;
+const BIGRAM_LEN: usize = 12;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DictError {
+    BadMagic,
+    UnsupportedVersion(u32),
+    /// 區段位移或長度超出檔案範圍，或內容不一致。
+    Corrupt(&'static str),
+}
+
+impl fmt::Display for DictError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadMagic => write!(f, "not a dictionary file"),
+            Self::UnsupportedVersion(v) => write!(f, "unsupported dictionary version {v}"),
+            Self::Corrupt(what) => write!(f, "corrupt dictionary: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for DictError {}
+
+fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+fn u16_at(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
+}
+
+fn f32_at(bytes: &[u8], offset: usize) -> f32 {
+    f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+/// 唯讀的基礎模型詞庫，直接建立在檔案位元組（通常是 mmap）之上。
+#[derive(Debug, Clone, Copy)]
+pub struct BaseDict<'a> {
+    words: &'a [u8],
+    strings: &'a [u8],
+    entries: &'a [u8],
+    syllables: &'a [u8],
+    bigrams: &'a [u8],
+}
+
+impl<'a> BaseDict<'a> {
+    /// 驗證檔頭與區段範圍。詞的文字在這裡一次驗證為 UTF-8，之後查詢不必再檢查。
+    pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, DictError> {
+        if bytes.len() < HEADER_LEN || &bytes[..8] != MAGIC {
+            return Err(DictError::BadMagic);
+        }
+        let field = |i: usize| u32_at(bytes, 8 + 4 * i) as usize;
+        let version = field(0) as u32;
+        if version != VERSION {
+            return Err(DictError::UnsupportedVersion(version));
+        }
+        let (word_count, entry_count, bigram_count) = (field(1), field(2), field(3));
+        let (syllable_count, string_len) = (field(4), field(5));
+        let section = |offset: usize, len: usize, what| {
+            offset
+                .checked_add(len)
+                .filter(|&end| offset >= HEADER_LEN && end <= bytes.len())
+                .map(|end| &bytes[offset..end])
+                .ok_or(DictError::Corrupt(what))
+        };
+        let dict = BaseDict {
+            words: section(field(6), word_count * WORD_LEN, "words")?,
+            strings: section(field(7), string_len, "strings")?,
+            entries: section(field(8), entry_count * ENTRY_LEN, "entries")?,
+            syllables: section(field(9), syllable_count * 2, "syllables")?,
+            bigrams: section(field(10), bigram_count * BIGRAM_LEN, "bigrams")?,
+        };
+        std::str::from_utf8(dict.strings).map_err(|_| DictError::Corrupt("strings"))?;
+        for i in 0..word_count {
+            let (start, len) = dict.word_span(i);
+            let ok = start
+                .checked_add(len)
+                .is_some_and(|end| end <= dict.strings.len() && dict.word_text_checked(start, end));
+            if !ok {
+                return Err(DictError::Corrupt("word span"));
+            }
+        }
+        for i in 0..entry_count {
+            let base = i * ENTRY_LEN;
+            let (offset, len) = (
+                u32_at(dict.entries, base) as usize,
+                dict.entries[base + 12] as usize,
+            );
+            if u32_at(dict.entries, base + 4) as usize >= word_count
+                || offset + len > syllable_count
+                || Variant::from_byte(dict.entries[base + 13]).is_none()
+            {
+                return Err(DictError::Corrupt("entry"));
+            }
+        }
+        Ok(dict)
+    }
+
+    pub fn word_count(&self) -> usize {
+        self.words.len() / WORD_LEN
+    }
+
+    pub fn entry_count(&self) -> usize {
+        self.entries.len() / ENTRY_LEN
+    }
+
+    pub fn bigram_count(&self) -> usize {
+        self.bigrams.len() / BIGRAM_LEN
+    }
+
+    fn word_span(&self, i: usize) -> (usize, usize) {
+        let base = i * WORD_LEN;
+        (
+            u32_at(self.words, base) as usize,
+            u32_at(self.words, base + 4) as usize,
+        )
+    }
+
+    fn word_text_checked(&self, start: usize, end: usize) -> bool {
+        std::str::from_utf8(&self.strings[start..end]).is_ok()
+    }
+
+    /// 第 `i` 筆詞條的音節代碼序列與排序用的比較。
+    fn entry_syllables(&self, i: usize) -> impl Iterator<Item = u16> + '_ {
+        let base = i * ENTRY_LEN;
+        let offset = u32_at(self.entries, base) as usize;
+        let len = self.entries[base + 12] as usize;
+        (offset..offset + len).map(|j| u16_at(self.syllables, j * 2))
+    }
+
+    fn entry(&self, i: usize) -> Phrase<'a> {
+        let base = i * ENTRY_LEN;
+        let word = WordId(u32_at(self.entries, base + 4));
+        Phrase {
+            word,
+            text: self.text(word),
+            log_prob: f32_at(self.entries, base + 8),
+            variant: Variant::from_byte(self.entries[base + 13]).expect("validated in from_bytes"),
+        }
+    }
+
+    fn text(&self, id: WordId) -> &'a str {
+        let (start, len) = self.word_span(id.0 as usize);
+        std::str::from_utf8(&self.strings[start..start + len]).expect("validated in from_bytes")
+    }
+}
+
+impl Dictionary for BaseDict<'_> {
+    fn phrases(&self, syllables: &[Syllable]) -> Vec<Phrase<'_>> {
+        let key: Vec<u16> = syllables.iter().map(Syllable::to_code).collect();
+        let cmp = |i: usize| self.entry_syllables(i).cmp(key.iter().copied());
+        let n = self.entry_count();
+        let first = partition_point(n, |i| cmp(i) == Ordering::Less);
+        let last = first + partition_point(n - first, |i| cmp(first + i) == Ordering::Equal);
+        let mut phrases: Vec<_> = (first..last).map(|i| self.entry(i)).collect();
+        phrases.sort_by(|a, b| b.log_prob.total_cmp(&a.log_prob));
+        phrases
+    }
+
+    fn bigram(&self, prev: WordId, next: WordId) -> Option<f32> {
+        let key = (prev.0, next.0);
+        let at = |i: usize| {
+            (
+                u32_at(self.bigrams, i * BIGRAM_LEN),
+                u32_at(self.bigrams, i * BIGRAM_LEN + 4),
+            )
+        };
+        let n = self.bigram_count();
+        let i = partition_point(n, |i| at(i) < key);
+        (i < n && at(i) == key).then(|| f32_at(self.bigrams, i * BIGRAM_LEN + 8))
+    }
+
+    fn word(&self, id: WordId) -> &str {
+        self.text(id)
+    }
+}
+
+/// `[0, n)` 中第一個使 `pred` 為假的索引；`pred` 必須先真後假。
+fn partition_point(n: usize, pred: impl Fn(usize) -> bool) -> usize {
+    let (mut lo, mut hi) = (0, n);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if pred(mid) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// 在記憶體中收集詞條與 bigram，寫出詞庫檔。
+#[derive(Debug, Default)]
+pub struct DictBuilder {
+    words: Vec<String>,
+    ids: HashMap<String, WordId>,
+    /// (音節序列, 詞) → (unigram, 讀音類別)
+    entries: HashMap<(Vec<u16>, WordId), (f32, Variant)>,
+    bigrams: HashMap<(WordId, WordId), f32>,
+}
+
+impl DictBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn intern(&mut self, text: &str) -> WordId {
+        if let Some(&id) = self.ids.get(text) {
+            return id;
+        }
+        let id = WordId(u32::try_from(self.words.len()).expect("too many words"));
+        self.words.push(text.to_owned());
+        self.ids.insert(text.to_owned(), id);
+        id
+    }
+
+    /// 加入一個讀音下的詞。同一詞同一讀音重複加入時，保留分數較高的一筆。
+    pub fn add_phrase(
+        &mut self,
+        text: &str,
+        syllables: &[Syllable],
+        log_prob: f32,
+        variant: Variant,
+    ) {
+        assert!(!syllables.is_empty() && syllables.len() <= usize::from(u8::MAX));
+        let word = self.intern(text);
+        let key = (syllables.iter().map(Syllable::to_code).collect(), word);
+        let value = (log_prob, variant);
+        self.entries
+            .entry(key)
+            .and_modify(|old| {
+                if log_prob > old.0 {
+                    *old = value;
+                }
+            })
+            .or_insert(value);
+    }
+
+    /// 加入一組 bigram。重複時保留後加入的分數。
+    pub fn add_bigram(&mut self, prev: &str, next: &str, log_prob: f32) {
+        let key = (self.intern(prev), self.intern(next));
+        self.bigrams.insert(key, log_prob);
+    }
+
+    pub fn build(self) -> Vec<u8> {
+        let mut strings = Vec::new();
+        let mut words = Vec::with_capacity(self.words.len() * WORD_LEN);
+        for w in &self.words {
+            words.extend_from_slice(&len_u32(strings.len()).to_le_bytes());
+            words.extend_from_slice(&len_u32(w.len()).to_le_bytes());
+            strings.extend_from_slice(w.as_bytes());
+        }
+
+        let mut sorted: Vec<_> = self.entries.into_iter().collect();
+        sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut syllables = Vec::new();
+        let mut entries = Vec::with_capacity(sorted.len() * ENTRY_LEN);
+        let mut syllable_count = 0usize;
+        for ((codes, word), (log_prob, variant)) in &sorted {
+            entries.extend_from_slice(&len_u32(syllable_count).to_le_bytes());
+            entries.extend_from_slice(&word.0.to_le_bytes());
+            entries.extend_from_slice(&log_prob.to_le_bytes());
+            entries.push(codes.len() as u8);
+            entries.push(variant.to_byte());
+            entries.extend_from_slice(&[0, 0]);
+            for c in codes {
+                syllables.extend_from_slice(&c.to_le_bytes());
+            }
+            syllable_count += codes.len();
+        }
+
+        let mut bigram_list: Vec<_> = self.bigrams.into_iter().collect();
+        bigram_list.sort_by_key(|&(key, _)| key);
+        let mut bigrams = Vec::with_capacity(bigram_list.len() * BIGRAM_LEN);
+        for ((prev, next), log_prob) in &bigram_list {
+            bigrams.extend_from_slice(&prev.0.to_le_bytes());
+            bigrams.extend_from_slice(&next.0.to_le_bytes());
+            bigrams.extend_from_slice(&log_prob.to_le_bytes());
+        }
+
+        let sections = [&words, &strings, &entries, &syllables, &bigrams];
+        let mut offsets = [0usize; 5];
+        let mut at = HEADER_LEN;
+        for (offset, section) in offsets.iter_mut().zip(sections) {
+            *offset = at;
+            at += section.len();
+        }
+
+        let mut out = Vec::with_capacity(at);
+        out.extend_from_slice(MAGIC);
+        let fields = [
+            VERSION as usize,
+            self.words.len(),
+            sorted.len(),
+            bigram_list.len(),
+            syllable_count,
+            strings.len(),
+        ];
+        for v in fields.into_iter().chain(offsets) {
+            out.extend_from_slice(&len_u32(v).to_le_bytes());
+        }
+        out.resize(HEADER_LEN, 0);
+        for section in sections {
+            out.extend_from_slice(section);
+        }
+        out
+    }
+}
+
+fn len_u32(n: usize) -> u32 {
+    u32::try_from(n).expect("dictionary section exceeds 4 GiB")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn syl(s: &str) -> Vec<Syllable> {
+        s.split_whitespace().map(|x| x.parse().unwrap()).collect()
+    }
+
+    fn sample() -> Vec<u8> {
+        let mut b = DictBuilder::new();
+        b.add_phrase("你好", &syl("ㄋㄧˇ ㄏㄠˇ"), -4.7, Variant::Primary);
+        b.add_phrase("妳好", &syl("ㄋㄧˇ ㄏㄠˇ"), -6.1, Variant::Primary);
+        b.add_phrase("你", &syl("ㄋㄧˇ"), -2.5, Variant::Primary);
+        b.add_phrase("擬", &syl("ㄋㄧˇ"), -5.0, Variant::Primary);
+        b.add_phrase("好", &syl("ㄏㄠˇ"), -2.4, Variant::Primary);
+        b.add_phrase("好", &syl("ㄏㄠˋ"), -2.4, Variant::Secondary);
+        b.add_phrase("一個", &syl("ㄧ ㄍㄜ˙"), -3.0, Variant::Primary);
+        b.add_phrase("一個", &syl("ㄧˊ ㄍㄜ˙"), -3.0, Variant::Primary);
+        b.add_bigram("你", "好", -0.3);
+        b.build()
+    }
+
+    fn texts(phrases: &[Phrase<'_>]) -> Vec<String> {
+        phrases.iter().map(|p| p.text.to_owned()).collect()
+    }
+
+    #[test]
+    fn looks_up_phrases_by_syllables_best_first() {
+        let bytes = sample();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        assert_eq!(texts(&dict.phrases(&syl("ㄋㄧˇ ㄏㄠˇ"))), ["你好", "妳好"]);
+        assert_eq!(texts(&dict.phrases(&syl("ㄋㄧˇ"))), ["你", "擬"]);
+    }
+
+    #[test]
+    fn unknown_syllables_give_no_phrases() {
+        let bytes = sample();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        assert!(dict.phrases(&syl("ㄅㄚ")).is_empty());
+        assert!(dict.phrases(&syl("ㄋㄧˇ ㄏㄠˇ ㄏㄠˇ")).is_empty());
+        assert!(dict.phrases(&[]).is_empty());
+    }
+
+    #[test]
+    fn every_reading_of_a_polyphone_is_found() {
+        let bytes = sample();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let a = dict.phrases(&syl("ㄧ ㄍㄜ˙"));
+        let b = dict.phrases(&syl("ㄧˊ ㄍㄜ˙"));
+        assert_eq!(texts(&a), ["一個"]);
+        assert_eq!(texts(&b), ["一個"]);
+        assert_eq!(a[0].word, b[0].word, "readings share one word id");
+        assert_eq!(dict.phrases(&syl("ㄏㄠˋ"))[0].variant, Variant::Secondary);
+    }
+
+    #[test]
+    fn bigram_is_found_or_absent() {
+        let bytes = sample();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let ni = dict.phrases(&syl("ㄋㄧˇ"))[0].word;
+        let hao = dict.phrases(&syl("ㄏㄠˇ"))[0].word;
+        assert_eq!(dict.bigram(ni, hao), Some(-0.3));
+        assert_eq!(dict.bigram(hao, ni), None);
+        assert_eq!(dict.word(ni), "你");
+    }
+
+    #[test]
+    fn duplicate_reading_keeps_the_better_score() {
+        let mut b = DictBuilder::new();
+        b.add_phrase("好", &syl("ㄏㄠˇ"), -5.0, Variant::Primary);
+        b.add_phrase("好", &syl("ㄏㄠˇ"), -2.0, Variant::Primary);
+        let bytes = b.build();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let phrases = dict.phrases(&syl("ㄏㄠˇ"));
+        assert_eq!(phrases.len(), 1);
+        assert_eq!(phrases[0].log_prob, -2.0);
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert_eq!(
+            BaseDict::from_bytes(b"nope").unwrap_err(),
+            DictError::BadMagic
+        );
+        let mut bytes = sample();
+        bytes[8] = 9;
+        assert_eq!(
+            BaseDict::from_bytes(&bytes).unwrap_err(),
+            DictError::UnsupportedVersion(9)
+        );
+        let bytes = sample();
+        assert!(BaseDict::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+    }
+}

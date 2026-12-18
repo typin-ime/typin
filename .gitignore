@@ -1,0 +1,7 @@
+/target
+/data/
+/corpus/
+*.bin
+*.arpa
+.venv/
+__pycache__/

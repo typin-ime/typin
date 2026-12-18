@@ -1,0 +1,4 @@
+//! 資料管線（語料清洗、G2P、詞頻統計、模型匯出）。
+//!
+//! 授權規則見 `docs/adr/0002-separate-engine-and-data-licensing.md`：
+//! 產出的資料檔放在獨立的資料 repo，不編譯進任何二進位檔。

@@ -1,0 +1,268 @@
+//! 注音符號與音節。
+
+use std::fmt;
+use std::str::FromStr;
+
+/// 為一組「每個變體對應一個注音符號」的 enum 產生 `ALL`、`symbol()` 與 `from_symbol()`。
+macro_rules! zhuyin_enum {
+    ($(#[$meta:meta])* $name:ident { $($variant:ident => $ch:literal),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum $name { $($variant),+ }
+
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+
+            pub const fn symbol(self) -> char {
+                match self { $($name::$variant => $ch),+ }
+            }
+
+            pub const fn from_symbol(c: char) -> Option<Self> {
+                match c { $($ch => Some($name::$variant),)+ _ => None }
+            }
+        }
+    };
+}
+
+zhuyin_enum! {
+    /// 聲母。
+    Initial {
+        B => 'ㄅ', P => 'ㄆ', M => 'ㄇ', F => 'ㄈ',
+        D => 'ㄉ', T => 'ㄊ', N => 'ㄋ', L => 'ㄌ',
+        G => 'ㄍ', K => 'ㄎ', H => 'ㄏ',
+        J => 'ㄐ', Q => 'ㄑ', X => 'ㄒ',
+        Zh => 'ㄓ', Ch => 'ㄔ', Sh => 'ㄕ', R => 'ㄖ',
+        Z => 'ㄗ', C => 'ㄘ', S => 'ㄙ',
+    }
+}
+
+zhuyin_enum! {
+    /// 介音。
+    Medial { I => 'ㄧ', U => 'ㄨ', Yu => 'ㄩ' }
+}
+
+zhuyin_enum! {
+    /// 韻母。
+    Final {
+        A => 'ㄚ', O => 'ㄛ', E => 'ㄜ', Eh => 'ㄝ',
+        Ai => 'ㄞ', Ei => 'ㄟ', Ao => 'ㄠ', Ou => 'ㄡ',
+        An => 'ㄢ', En => 'ㄣ', Ang => 'ㄤ', Eng => 'ㄥ',
+        Er => 'ㄦ',
+    }
+}
+
+/// 聲調。第一聲沒有書寫符號。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Tone {
+    First,
+    Second,
+    Third,
+    Fourth,
+    Neutral,
+}
+
+impl Tone {
+    pub const ALL: &'static [Tone] = &[
+        Tone::First,
+        Tone::Second,
+        Tone::Third,
+        Tone::Fourth,
+        Tone::Neutral,
+    ];
+
+    /// 書寫符號；第一聲為 `None`。
+    pub const fn symbol(self) -> Option<char> {
+        match self {
+            Tone::First => None,
+            Tone::Second => Some('ˊ'),
+            Tone::Third => Some('ˇ'),
+            Tone::Fourth => Some('ˋ'),
+            Tone::Neutral => Some('˙'),
+        }
+    }
+
+    pub const fn from_symbol(c: char) -> Option<Self> {
+        match c {
+            'ˊ' => Some(Tone::Second),
+            'ˇ' => Some(Tone::Third),
+            'ˋ' => Some(Tone::Fourth),
+            '˙' => Some(Tone::Neutral),
+            _ => None,
+        }
+    }
+}
+
+/// 一個漢字的讀音。
+///
+/// `tone` 為 `None` 表示使用者沒打聲調（漏調容錯的輸入）；在文字表示中，
+/// 沒有聲調符號一律解讀為第一聲，因為詞庫中第一聲本來就不寫符號。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Syllable {
+    pub initial: Option<Initial>,
+    pub medial: Option<Medial>,
+    pub final_: Option<Final>,
+    pub tone: Option<Tone>,
+}
+
+impl Syllable {
+    /// 聲母、介音、韻母都沒有。
+    pub const fn is_empty(&self) -> bool {
+        self.initial.is_none() && self.medial.is_none() && self.final_.is_none()
+    }
+}
+
+impl fmt::Display for Syllable {
+    /// 輕聲符號寫在後面（ㄇㄚ˙），與詞庫來源資料一致。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fmt::Write;
+        let symbols = [
+            self.initial.map(Initial::symbol),
+            self.medial.map(Medial::symbol),
+            self.final_.map(Final::symbol),
+            self.tone.and_then(Tone::symbol),
+        ];
+        symbols
+            .into_iter()
+            .flatten()
+            .try_for_each(|c| f.write_char(c))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseSyllableError {
+    Empty,
+    UnknownSymbol(char),
+    /// 同一類注音符號出現兩次，或順序錯誤（例如韻母在聲母之前）。
+    Misplaced(char),
+}
+
+impl fmt::Display for ParseSyllableError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => write!(f, "empty syllable"),
+            Self::UnknownSymbol(c) => write!(f, "unknown zhuyin symbol {c:?}"),
+            Self::Misplaced(c) => write!(f, "misplaced zhuyin symbol {c:?}"),
+        }
+    }
+}
+
+impl std::error::Error for ParseSyllableError {}
+
+impl FromStr for Syllable {
+    type Err = ParseSyllableError;
+
+    /// 接受輕聲符號寫在前（˙ㄇㄚ）或後（ㄇㄚ˙）。沒有聲調符號視為第一聲。
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let mut chars: Vec<char> = s.trim().chars().collect();
+        let mut syllable = Syllable::default();
+
+        if chars.first() == Some(&'˙') {
+            chars.remove(0);
+            syllable.tone = Some(Tone::Neutral);
+        }
+
+        // 0 = 聲母, 1 = 介音, 2 = 韻母, 3 = 聲調：每類最多一次且必須依序出現。
+        let mut next_slot = 0;
+        for c in chars {
+            let slot = if let Some(i) = Initial::from_symbol(c) {
+                syllable.initial = Some(i);
+                0
+            } else if let Some(m) = Medial::from_symbol(c) {
+                syllable.medial = Some(m);
+                1
+            } else if let Some(f) = Final::from_symbol(c) {
+                syllable.final_ = Some(f);
+                2
+            } else if let Some(t) = Tone::from_symbol(c) {
+                if syllable.tone.is_some() {
+                    return Err(ParseSyllableError::Misplaced(c));
+                }
+                syllable.tone = Some(t);
+                3
+            } else {
+                return Err(ParseSyllableError::UnknownSymbol(c));
+            };
+            if slot < next_slot {
+                return Err(ParseSyllableError::Misplaced(c));
+            }
+            next_slot = slot + 1;
+        }
+
+        if syllable.is_empty() {
+            return Err(ParseSyllableError::Empty);
+        }
+        syllable.tone.get_or_insert(Tone::First);
+        Ok(syllable)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(s: &str) -> Syllable {
+        s.parse().unwrap_or_else(|e| panic!("{s}: {e}"))
+    }
+
+    #[test]
+    fn parses_full_syllable() {
+        assert_eq!(
+            parse("ㄎㄨˋ"),
+            Syllable {
+                initial: Some(Initial::K),
+                medial: Some(Medial::U),
+                final_: None,
+                tone: Some(Tone::Fourth),
+            }
+        );
+    }
+
+    #[test]
+    fn missing_tone_mark_means_first_tone() {
+        assert_eq!(parse("ㄧㄣ").tone, Some(Tone::First));
+    }
+
+    #[test]
+    fn neutral_tone_mark_may_lead_or_trail() {
+        assert_eq!(parse("˙ㄇㄚ"), parse("ㄇㄚ˙"));
+        assert_eq!(parse("ㄇㄚ˙").tone, Some(Tone::Neutral));
+    }
+
+    #[test]
+    fn display_round_trips() {
+        for s in ["ㄎㄨˋ", "ㄧㄣ", "ㄋㄜ˙", "ㄦˊ", "ㄓ", "ㄩㄝˋ", "ㄒㄧㄤˇ"] {
+            assert_eq!(parse(s).to_string(), s);
+        }
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        assert_eq!("".parse::<Syllable>(), Err(ParseSyllableError::Empty));
+        assert_eq!("ˋ".parse::<Syllable>(), Err(ParseSyllableError::Empty));
+        assert_eq!(
+            "ㄎa".parse::<Syllable>(),
+            Err(ParseSyllableError::UnknownSymbol('a'))
+        );
+        assert_eq!(
+            "ㄚㄎ".parse::<Syllable>(),
+            Err(ParseSyllableError::Misplaced('ㄎ'))
+        );
+        assert_eq!(
+            "ㄎㄎ".parse::<Syllable>(),
+            Err(ParseSyllableError::Misplaced('ㄎ'))
+        );
+    }
+
+    #[test]
+    fn symbol_tables_are_complete() {
+        assert_eq!(Initial::ALL.len(), 21);
+        assert_eq!(Medial::ALL.len(), 3);
+        assert_eq!(Final::ALL.len(), 13);
+        for &i in Initial::ALL {
+            assert_eq!(Initial::from_symbol(i.symbol()), Some(i));
+        }
+        for &f in Final::ALL {
+            assert_eq!(Final::from_symbol(f.symbol()), Some(f));
+        }
+    }
+}

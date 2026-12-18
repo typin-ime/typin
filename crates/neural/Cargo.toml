@@ -1,0 +1,10 @@
+[package]
+name = "ime-neural"
+description = "小型因果 transformer 的手寫 INT8 推論，用於重排。M2 開始實作。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

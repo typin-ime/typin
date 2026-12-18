@@ -1,0 +1,9 @@
+//! 注音輸入法的核心邏輯：音節、鍵盤配列、詞網格與解碼。
+//!
+//! 這個 crate 不碰任何平台 API 或 I/O，讓所有平台殼與評測基準共用同一份邏輯。
+
+pub mod keyboard;
+pub mod syllable;
+
+pub use keyboard::{KeyResult, SyllableEditor};
+pub use syllable::{Final, Initial, Medial, ParseSyllableError, Syllable, Tone};

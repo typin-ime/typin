@@ -1,0 +1,11 @@
+[package]
+name = "ime-engine"
+description = "常駐引擎程序：IPC、組字狀態機、載入模型與詞庫。不得依賴任何網路 crate（ADR 0007）。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+
+[lints]
+workspace = true

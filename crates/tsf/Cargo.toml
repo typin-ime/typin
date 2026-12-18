@@ -1,0 +1,10 @@
+[package]
+name = "ime-tsf"
+description = "Windows TSF 薄殼 DLL 與候選窗：只轉送按鍵與顯示，邏輯全在引擎程序。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

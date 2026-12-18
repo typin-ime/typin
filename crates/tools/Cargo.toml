@@ -1,0 +1,11 @@
+[package]
+name = "ime-tools"
+description = "資料管線：語料清洗、G2P、詞頻統計、模型匯出。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+
+[lints]
+workspace = true

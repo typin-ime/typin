@@ -1,0 +1,10 @@
+[package]
+name = "ime-core"
+description = "注音音節、鍵盤配列、詞網格與解碼。純邏輯，不碰平台與 I/O。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

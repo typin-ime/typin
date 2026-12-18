@@ -1,0 +1,13 @@
+[package]
+name = "ime-bench"
+description = "評測基準：首選正確率、字錯誤率、選字次數、按鍵延遲。品質閘門（ADR 0008）。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ime-core.workspace = true
+
+[lints]
+workspace = true

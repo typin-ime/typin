@@ -83,7 +83,7 @@ fn build_dict(args: &[String]) -> Result<(), Error> {
         out.display(),
         conversion.bytes.len() as f64 / 1e6
     );
-    println!("以 LM 補 unigram {}", r.filled_from_lm);
+    println!("以 tsi 補 unigram {}", r.filled_from_tsi);
     println!("缺 unigram 抽樣 {}", r.missing_samples.join(" "));
     println!("授權說明     {}", notice_path.display());
     println!("耗時         {:.1?}", start.elapsed());

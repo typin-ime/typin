@@ -7,13 +7,32 @@
 //! P(w | prev) = λ · P_bigram(w | prev) + (1 − λ) · P_unigram(w)     （沒有 bigram 時只剩後項）
 //! ```
 //!
-//! λ = 0.8 沿用語言模型資料的設定。以 Viterbi 動態規劃求最佳路徑，狀態是「結尾位置＋最後一個詞」。
+//! λ = 0.8 是詞庫來源資料建議的值。每條邊再加上兩項固定扣分：
+//!
+//! - **每詞扣分**（[`WORD_PENALTY`]）：每多切一個詞就扣一次，偏好較長、較完整的詞。
+//! - **讀音類別扣分**（[`variant_penalty`]）：次要讀音扣一點，罕用讀音扣很多。unigram 依詞形統計、
+//!   不分讀音，沒有這一項的話，「給」的罕用讀音 ㄐㄧˇ 會和「幾」搶位置。
+//!
+//! 以 Viterbi 動態規劃求最佳路徑，狀態是「結尾位置＋最後一個詞」。
 
-use crate::dict::{Dictionary, WordId};
+use crate::dict::{Dictionary, Variant, WordId};
 use crate::syllable::Syllable;
 
 /// bigram 的內插權重。
 const LAMBDA: f64 = 0.8;
+/// 每個詞的固定扣分（log10）：log10(0.5)。
+const WORD_PENALTY: f64 = -std::f64::consts::LOG10_2;
+/// 次要讀音與罕用讀音的扣分（log10）。
+const SECONDARY_PENALTY: f64 = -0.05;
+const UNCOMMON_PENALTY: f64 = -4.95;
+
+fn variant_penalty(variant: Variant) -> f64 {
+    match variant {
+        Variant::Primary => 0.0,
+        Variant::Secondary => SECONDARY_PENALTY,
+        Variant::Uncommon => UNCOMMON_PENALTY,
+    }
+}
 /// 詞網格中一個詞最多涵蓋的音節數。
 pub const MAX_WORD_SYLLABLES: usize = 10;
 /// 每段音節最多考慮幾個詞（依 unigram 取前幾名），限制網格大小以控制延遲。
@@ -55,6 +74,8 @@ struct Node {
     word: Option<WordId>,
     /// 這個詞的 unigram 分數。
     log_prob: f32,
+    /// 這條邊的固定扣分（每詞扣分＋讀音類別扣分）。
+    penalty: f64,
     /// 從句首到這個詞（含）的最佳分數。
     best: f64,
     /// 前一個詞在 `nodes[start]` 中的索引；句首為 `None`。
@@ -117,17 +138,25 @@ impl Lattice {
             if start > 0 && self.nodes[start].is_empty() {
                 continue;
             }
-            let mut candidates: Vec<(String, Option<WordId>, f32)> = dict
+            let mut candidates: Vec<(String, Option<WordId>, f32, f64)> = dict
                 .phrases(&self.syllables[start..end])
                 .into_iter()
-                .take(MAX_PHRASES_PER_SPAN)
-                .map(|p| (p.text.to_owned(), Some(p.word), p.log_prob))
+                .map(|p| {
+                    let penalty = WORD_PENALTY + variant_penalty(p.variant);
+                    (p.text.to_owned(), Some(p.word), p.log_prob, penalty)
+                })
                 .collect();
+            if candidates.len() > MAX_PHRASES_PER_SPAN {
+                // 依扣分後的 unigram 取前幾名，罕用讀音不佔名額。
+                let key = |c: &(String, Option<WordId>, f32, f64)| f64::from(c.2) + c.3;
+                candidates.sort_by(|a, b| key(b).total_cmp(&key(a)));
+                candidates.truncate(MAX_PHRASES_PER_SPAN);
+            }
             if candidates.is_empty() && end == start + 1 {
                 // 保證網格連通：查不到的音節直接以注音呈現。
-                candidates.push((syllable.to_string(), None, UNKNOWN_LOG_PROB));
+                candidates.push((syllable.to_string(), None, UNKNOWN_LOG_PROB, WORD_PENALTY));
             }
-            for (text, word, log_prob) in candidates {
+            for (text, word, log_prob, penalty) in candidates {
                 let (best, back) =
                     best_predecessor(dict, &self.nodes[start], start, word, log_prob);
                 column.push(Node {
@@ -135,7 +164,8 @@ impl Lattice {
                     text,
                     word,
                     log_prob,
-                    best,
+                    penalty,
+                    best: best + penalty,
                     back,
                 });
             }
@@ -238,7 +268,7 @@ impl Lattice {
                 continue;
             }
             for (pi, prev) in self.nodes[node.start].iter().enumerate() {
-                let g2 = g + transition(dict, prev.word, node.word, node.log_prob);
+                let g2 = g + transition(dict, prev.word, node.word, node.log_prob) + node.penalty;
                 links.push((node.start, pi, Some(link)));
                 heap.push(Partial {
                     f: prev.best + g2,
@@ -289,7 +319,7 @@ impl Lattice {
                         return None;
                     }
                     if node.start == 0 {
-                        return Some(f64::from(node.log_prob));
+                        return Some(f64::from(node.log_prob) + node.penalty);
                     }
                     self.nodes[node.start]
                         .iter()
@@ -298,6 +328,7 @@ impl Lattice {
                             score.map(|s| s + transition(dict, prev.word, node.word, node.log_prob))
                         })
                         .max_by(f64::total_cmp)
+                        .map(|s| s + node.penalty)
                 })
                 .collect();
             best.push(column);
@@ -454,6 +485,42 @@ mod tests {
         lattice.drain_front(&dict, 2);
         assert_eq!(texts(&lattice.best()), ["好"]);
         assert_eq!(lattice.len(), 1);
+    }
+
+    #[test]
+    fn uncommon_readings_rarely_win() {
+        // unigram 不分讀音：「給」的罕用讀音 ㄐㄧˇ 沿用常用讀音的高分，扣分後要輸給「幾」。
+        let mut b = DictBuilder::new();
+        b.add_phrase("給", &syl("ㄐㄧˇ"), -2.5, Variant::Uncommon);
+        b.add_phrase("幾", &syl("ㄐㄧˇ"), -3.5, Variant::Primary);
+        let bytes = b.build();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        assert_eq!(texts(&decode(&dict, &syl("ㄐㄧˇ"))), ["幾"]);
+        let l = lattice(&dict, "ㄐㄧˇ");
+        let all = l.n_best(&dict, 5);
+        assert_eq!(
+            all.iter().map(Hypothesis::text).collect::<Vec<_>>(),
+            ["幾", "給"]
+        );
+        let s = l.path_score(&dict, "給").unwrap();
+        assert!(
+            (s - all[1].score).abs() < 1e-9,
+            "path_score includes penalties"
+        );
+    }
+
+    #[test]
+    fn uncommon_readings_do_not_take_span_slots() {
+        // 罕用讀音的高 unigram 不能把常用讀音擠出每段候選上限。
+        let mut b = DictBuilder::new();
+        for i in 0..MAX_PHRASES_PER_SPAN {
+            let c = char::from_u32(0x4E00 + i as u32).unwrap().to_string();
+            b.add_phrase(&c, &syl("ㄅㄚ"), -1.0, Variant::Uncommon);
+        }
+        b.add_phrase("八", &syl("ㄅㄚ"), -4.0, Variant::Primary);
+        let bytes = b.build();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        assert_eq!(texts(&decode(&dict, &syl("ㄅㄚ"))), ["八"]);
     }
 
     fn lattice(dict: &impl Dictionary, zhuyin: &str) -> Lattice {

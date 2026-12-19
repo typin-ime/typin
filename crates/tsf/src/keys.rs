@@ -13,9 +13,15 @@ pub struct Modifiers {
     pub caps_lock: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Mode {
+    pub english: bool,
+    pub fullwidth: bool,
+}
+
 /// 輸入法不處理的鍵（修飾鍵本身、功能鍵、數字鍵盤……）回傳 `None`，直接交還宿主。
-/// `english` 是目前的中英模式，跟著按鍵交給引擎。
-pub fn key_event(vk: u16, m: Modifiers, english: bool) -> Option<KeyEvent> {
+/// `mode` 是目前的中英與全半形狀態，跟著按鍵交給引擎。
+pub fn key_event(vk: u16, m: Modifiers, mode: Mode) -> Option<KeyEvent> {
     let key = match vk {
         0x41..=0x5A => Key::Char(char::from(vk as u8).to_ascii_lowercase()),
         0x30..=0x39 => Key::Char(char::from(vk as u8)),
@@ -52,8 +58,14 @@ pub fn key_event(vk: u16, m: Modifiers, english: bool) -> Option<KeyEvent> {
         ctrl: m.ctrl,
         alt: m.alt,
         caps_lock: m.caps_lock,
-        english,
+        english: mode.english,
+        fullwidth: mode.fullwidth,
     })
+}
+
+/// Shift+Space 切換全形與半形英數（不與 Ctrl、Alt 同時按）。
+pub fn is_fullwidth_toggle(vk: u16, m: Modifiers) -> bool {
+    vk == 0x20 && m.shift && !m.ctrl && !m.alt
 }
 
 fn is_shift(vk: u16) -> bool {
@@ -89,7 +101,7 @@ mod tests {
     use super::*;
 
     fn plain(vk: u16) -> Option<Key> {
-        key_event(vk, Modifiers::default(), false).map(|e| e.key)
+        key_event(vk, Modifiers::default(), Mode::default()).map(|e| e.key)
     }
 
     #[test]
@@ -117,20 +129,43 @@ mod tests {
             alt: false,
             caps_lock: true,
         };
-        let e = key_event(0x41, m, false).unwrap();
+        let e = key_event(0x41, m, Mode::default()).unwrap();
         assert_eq!(e.key, Key::Char('a'));
         assert!(e.shift && e.caps_lock && !e.ctrl && !e.alt);
     }
 
     #[test]
-    fn english_mode_is_carried_with_the_key() {
-        let e = key_event(0x41, Modifiers::default(), true).unwrap();
-        assert!(e.english);
-        assert!(
-            !key_event(0x41, Modifiers::default(), false)
-                .unwrap()
-                .english
-        );
+    fn english_and_fullwidth_modes_are_carried_with_the_key() {
+        let e = key_event(
+            0x41,
+            Modifiers::default(),
+            Mode {
+                english: true,
+                fullwidth: true,
+            },
+        )
+        .unwrap();
+        assert!(e.english && e.fullwidth);
+        let p = key_event(0x41, Modifiers::default(), Mode::default()).unwrap();
+        assert!(!p.english && !p.fullwidth);
+    }
+
+    #[test]
+    fn shift_space_is_fullwidth_toggle() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert!(is_fullwidth_toggle(0x20, shift));
+        assert!(!is_fullwidth_toggle(0x20, Modifiers::default()));
+        assert!(!is_fullwidth_toggle(
+            0x20,
+            Modifiers {
+                ctrl: true,
+                ..shift
+            }
+        ));
+        assert!(!is_fullwidth_toggle(0x41, shift));
     }
 
     const SHIFT: u16 = 0x10;

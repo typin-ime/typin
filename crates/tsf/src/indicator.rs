@@ -32,14 +32,17 @@ use crate::theme::Color;
 pub struct Look {
     pub english: bool,
     pub caps_lock: bool,
+    pub fullwidth: bool,
+    /// 焦點在密碼欄位：強制英文，顯示帶鎖頭的「英」。
+    pub password: bool,
     /// 沒連上引擎：按鍵交還宿主。
     pub degraded: bool,
 }
 
 impl Look {
-    /// Caps Lock 開著時等同英文模式。
+    /// 密碼欄位或 Caps Lock 開著時等同英文模式。
     pub fn text(self) -> &'static str {
-        if self.english || self.caps_lock {
+        if self.password || self.english || self.caps_lock {
             "英"
         } else {
             "中"
@@ -49,18 +52,31 @@ impl Look {
     pub fn tooltip(self) -> &'static str {
         if self.degraded {
             "輸入法暫時無法使用，正在重新啟動"
+        } else if self.password {
+            "密碼欄位只能輸入英文"
         } else if self.caps_lock {
-            "Caps Lock 開著，輸出英文"
+            if self.fullwidth {
+                "Caps Lock 開著，輸出全形英文"
+            } else {
+                "Caps Lock 開著，輸出英文"
+            }
         } else if self.english {
-            "英文模式（單按 Shift 切換）"
+            if self.fullwidth {
+                "英文模式（全形，單按 Shift 切換）"
+            } else {
+                "英文模式（單按 Shift 切換）"
+            }
+        } else if self.fullwidth {
+            "中文模式（全形英數，單按 Shift 切換）"
         } else {
             "中文模式（單按 Shift 切換）"
         }
     }
 }
 
-/// Segoe Fluent Icons 的警示三角（Warning）。
+/// Segoe Fluent Icons 的警示三角（Warning）與鎖頭（Lock）。
 const WARNING: &str = "\u{E7BA}";
+const LOCK: &str = "\u{E72E}";
 
 /// 工作列是不是深色（Windows「選擇您的預設 Windows 模式」）。
 pub fn taskbar_dark() -> bool {
@@ -96,27 +112,38 @@ pub fn render(factories: &Factories, look: Look, size: i32, dark: bool) -> Resul
         (Color::rgb(0x1b1b1b), Color::rgb(0x9d5d00))
     };
     let mut glyph = Canvas::new(factories, size, size)?;
-    let word_size = if look.degraded { 11.0 } else { 16.0 };
+    let badge_spec = if look.degraded {
+        Some((WARNING, warn))
+    } else if look.password {
+        Some((LOCK, text))
+    } else {
+        None
+    };
+    let word_size = if badge_spec.is_some() { 11.0 } else { 16.0 };
     let word = factories.format(
         &[w!("Microsoft JhengHei UI"), w!("Microsoft JhengHei")],
         s * word_size / 16.0,
         DWRITE_FONT_WEIGHT_NORMAL,
     )?;
     let layout = factories.layout(look.text(), &word)?;
-    // 字放在左上 `area` 見方的範圍中央；不降級時就是整個圖示。
-    let area = s * if look.degraded { 12.0 / 16.0 } else { 1.0 };
+    // 字放在左上 `area` 見方的範圍中央；沒有徽章時就是整個圖示。
+    let area = s * if badge_spec.is_some() {
+        12.0 / 16.0
+    } else {
+        1.0
+    };
     paint(&glyph, &layout, text, |m| {
         ((area - m.width) / 2.0, (area - m.height) / 2.0)
     })?;
-    if look.degraded {
+    if let Some((icon, color)) = badge_spec {
         let badge = Canvas::new(factories, size, size)?;
         let icons = factories.format(
             &[w!("Segoe Fluent Icons"), w!("Segoe MDL2 Assets")],
             s * 9.0 / 16.0,
             DWRITE_FONT_WEIGHT_NORMAL,
         )?;
-        let layout = factories.layout(WARNING, &icons)?;
-        paint(&badge, &layout, warn, |m| (s - m.width, s - m.height))?;
+        let layout = factories.layout(icon, &icons)?;
+        paint(&badge, &layout, color, |m| (s - m.width, s - m.height))?;
         knock_out(
             glyph.pixels_mut(),
             badge.pixels(),
@@ -394,5 +421,61 @@ impl ITfSource_Impl for Indicator_Impl {
             s.sinks.retain(|(c, _)| *c != cookie);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_look_forces_english_and_lock_tooltip() {
+        let pw = Look {
+            password: true,
+            ..Look::default()
+        };
+        assert_eq!(pw.text(), "英");
+        assert_eq!(pw.tooltip(), "密碼欄位只能輸入英文");
+
+        let fw_cn = Look {
+            fullwidth: true,
+            ..Look::default()
+        };
+        assert_eq!(fw_cn.text(), "中");
+        assert!(fw_cn.tooltip().contains("全形"));
+
+        let fw_en = Look {
+            english: true,
+            fullwidth: true,
+            ..Look::default()
+        };
+        assert_eq!(fw_en.text(), "英");
+        assert!(fw_en.tooltip().contains("全形"));
+    }
+
+    #[test]
+    fn password_icon_renders_distinct_from_plain_english() {
+        let factories = Factories::new().unwrap();
+        let plain = render(
+            &factories,
+            Look {
+                english: true,
+                ..Look::default()
+            },
+            32,
+            false,
+        )
+        .unwrap();
+        let locked = render(
+            &factories,
+            Look {
+                password: true,
+                ..Look::default()
+            },
+            32,
+            false,
+        )
+        .unwrap();
+        assert_ne!(plain.pixels(), locked.pixels());
     }
 }

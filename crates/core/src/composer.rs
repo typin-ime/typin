@@ -58,6 +58,8 @@ pub struct KeyEvent {
     pub caps_lock: bool,
     /// 目前是英文模式。模式由平台殼持有（所有程式共用），隨每個按鍵帶進來。
     pub english: bool,
+    /// 目前是全形英數模式。
+    pub fullwidth: bool,
 }
 
 impl KeyEvent {
@@ -70,6 +72,7 @@ impl KeyEvent {
             alt: false,
             caps_lock: false,
             english: false,
+            fullwidth: false,
         }
     }
 
@@ -274,8 +277,18 @@ impl<D: Dictionary> Composer<D> {
         if !self.is_empty() {
             return true;
         }
-        if event.latin() || shifted_char(&event) {
-            return false;
+        if event.latin() {
+            return event.fullwidth && event.typed().is_some();
+        }
+        if event.shift {
+            return match event.key {
+                Key::Char(c) if c.is_ascii_alphabetic() || fullwidth_punctuation(c).is_some() => {
+                    true
+                }
+                Key::Char(_) => false,
+                Key::Space => self.editor.clone().key(' ') != KeyResult::Ignored,
+                _ => false,
+            };
         }
         match event.key {
             Key::Char(c) => self.editor.clone().key(c) != KeyResult::Ignored,
@@ -314,15 +327,27 @@ impl<D: Dictionary> Composer<D> {
         let empty = self.is_empty();
         if event.latin() {
             if let Some(c) = event.typed() {
+                let c = if event.fullwidth { to_fullwidth(c) } else { c };
                 if empty {
+                    if event.fullwidth {
+                        return self.commit_with(c);
+                    }
                     return vec![Effect::PassThrough];
                 }
-                self.candidates = None;
-                self.lattice.insert_literal(&self.dict, self.cursor, c);
-                return self.inserted();
+                return self.insert_literal(c);
             }
-        } else if shifted_char(&event) {
-            return self.ignore(empty);
+        } else if event.shift {
+            if let Key::Char(c) = event.key {
+                if c.is_ascii_alphabetic() {
+                    let c = c.to_ascii_lowercase();
+                    let c = if event.fullwidth { to_fullwidth(c) } else { c };
+                    return self.insert_literal(c);
+                }
+                if let Some(punct) = fullwidth_punctuation(c) {
+                    return self.commit_with(punct);
+                }
+                return self.ignore(empty);
+            }
         }
         if self.candidates.is_some() {
             if let Some(effects) = self.selection_key(event.key) {
@@ -519,6 +544,13 @@ impl<D: Dictionary> Composer<D> {
         }
     }
 
+    /// 游標處插入一個不參與注音選字的字元（英數或全形英數）。
+    fn insert_literal(&mut self, c: char) -> Vec<Effect> {
+        self.candidates = None;
+        self.lattice.insert_literal(&self.dict, self.cursor, c);
+        self.inserted()
+    }
+
     /// 游標處剛插入一格：游標後移、重算整句，超過上限就送出最前段。
     fn inserted(&mut self) -> Vec<Effect> {
         self.cursor += 1;
@@ -547,6 +579,15 @@ impl<D: Dictionary> Composer<D> {
         if !text.is_empty() {
             effects.push(Effect::Commit(text));
         }
+        effects.extend(self.snapshot());
+        effects
+    }
+
+    fn commit_with(&mut self, tail: char) -> Vec<Effect> {
+        let mut text: String = self.segments.iter().map(|s| s.text.as_str()).collect();
+        text.push(tail);
+        self.clear();
+        let mut effects = vec![Effect::Commit(text)];
         effects.extend(self.snapshot());
         effects
     }
@@ -609,9 +650,33 @@ impl<D: Dictionary> Composer<D> {
     }
 }
 
-/// 中文模式下的 Shift 加字元（加字母、全形標點，屬於 14b）：還不組注音。
-fn shifted_char(event: &KeyEvent) -> bool {
-    event.shift && matches!(event.key, Key::Char(_))
+/// 把半形 ASCII 字元轉成對應的全形字元。
+fn to_fullwidth(c: char) -> char {
+    match c {
+        ' ' => '\u{3000}',
+        '!'..='~' => char::from_u32(c as u32 + 0xFEE0).unwrap_or(c),
+        _ => c,
+    }
+}
+
+/// 中文模式下 Shift 加標點鍵對應的全形標點。
+fn fullwidth_punctuation(c: char) -> Option<char> {
+    match c {
+        ',' => Some('，'),
+        '.' => Some('。'),
+        '/' => Some('？'),
+        '1' => Some('！'),
+        ';' => Some('：'),
+        '\'' => Some('、'),
+        '[' => Some('「'),
+        ']' => Some('」'),
+        '\\' => Some('；'),
+        '9' => Some('（'),
+        '0' => Some('）'),
+        '-' => Some('—'),
+        '`' => Some('～'),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -799,7 +864,7 @@ mod tests {
         ];
         for (state, lefts) in states {
             for &key in &keys {
-                for mods in 0..32u8 {
+                for mods in 0..64u8 {
                     let event = KeyEvent {
                         key,
                         shift: mods & 1 != 0,
@@ -807,6 +872,7 @@ mod tests {
                         alt: mods & 4 != 0,
                         caps_lock: mods & 8 != 0,
                         english: mods & 16 != 0,
+                        fullwidth: mods & 32 != 0,
                     };
                     let mut c = Composer::new(dict);
                     press(&mut c, state);
@@ -1298,5 +1364,123 @@ mod tests {
         let effects = press(&mut c, "g4");
         assert!(matches!(&effects[0], Effect::Commit(t) if t == "是"));
         assert_eq!(preedit(&effects).cursor, MAX_SYLLABLES);
+    }
+
+    fn shift(c: char) -> KeyEvent {
+        KeyEvent {
+            shift: true,
+            ..KeyEvent::plain(Key::Char(c))
+        }
+    }
+
+    #[test]
+    fn shift_letter_in_chinese_mode_inserts_lowercase_into_preedit() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        // 空組字區也會進組字區，插入小寫英文字母。
+        assert!(c.accepts(shift('a')));
+        let p = preedit(&c.key(shift('a'))).clone();
+        assert_eq!((p.text().as_str(), p.cursor), ("a", 1));
+        // 接著打中文再插 Shift+字母，Enter 一起送出。
+        press(&mut c, "su3");
+        let p = preedit(&c.key(shift('z'))).clone();
+        assert_eq!((p.text().as_str(), p.cursor), ("a你z", 3));
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("a你z".into()));
+    }
+
+    #[test]
+    fn shift_punctuation_commits_preedit_and_fullwidth_punctuation() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+
+        // 空組字區直接送出對應的全形標點。
+        let expected = [
+            (',', '，'),
+            ('.', '。'),
+            ('/', '？'),
+            ('1', '！'),
+            (';', '：'),
+            ('\'', '、'),
+            ('[', '「'),
+            (']', '」'),
+            ('\\', '；'),
+            ('9', '（'),
+            ('0', '）'),
+            ('-', '—'),
+            ('`', '～'),
+        ];
+        for (key, punct) in expected {
+            assert!(c.accepts(shift(key)), "should accept Shift+{key}");
+            let effects = c.key(shift(key));
+            assert_eq!(effects[0], Effect::Commit(punct.to_string()), "Shift+{key}");
+            assert!(c.is_empty());
+        }
+
+        // 有組字區時連同組字區一起送出，並清空組字區。
+        press(&mut c, "su3cl3");
+        let effects = c.key(shift('1'));
+        assert_eq!(effects[0], Effect::Commit("你好！".into()));
+        assert!(c.is_empty());
+
+        // 候選窗開著時也會關掉並送出。
+        press(&mut c, "su3cl3");
+        c.key(Key::Down);
+        let effects = c.key(shift('.'));
+        assert_eq!(effects[0], Effect::Commit("你好。".into()));
+        assert!(effects.contains(&Effect::HideCandidates));
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn fullwidth_mode_converts_latin_and_shift_letters() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+
+        // 英文模式 + 全形 + 空組字區：直接送出全形字元（不交還宿主）。
+        let fw_a = KeyEvent {
+            english: true,
+            fullwidth: true,
+            ..KeyEvent::plain(Key::Char('a'))
+        };
+        assert!(c.accepts(fw_a));
+        assert_eq!(c.key(fw_a)[0], Effect::Commit("ａ".into()));
+
+        let fw_upper = KeyEvent {
+            english: true,
+            shift: true,
+            fullwidth: true,
+            ..KeyEvent::plain(Key::Char('a'))
+        };
+        assert_eq!(c.key(fw_upper)[0], Effect::Commit("Ａ".into()));
+
+        let fw_digit = KeyEvent {
+            english: true,
+            fullwidth: true,
+            ..KeyEvent::plain(Key::Char('5'))
+        };
+        assert_eq!(c.key(fw_digit)[0], Effect::Commit("５".into()));
+
+        let fw_space = KeyEvent {
+            english: true,
+            fullwidth: true,
+            ..KeyEvent::plain(Key::Space)
+        };
+        assert_eq!(c.key(fw_space)[0], Effect::Commit("\u{3000}".into()));
+
+        // 有組字區時，英文全形與中文 Shift+字母都插入全形字元。
+        press(&mut c, "su3");
+        let fw_shift_z = KeyEvent {
+            shift: true,
+            fullwidth: true,
+            ..KeyEvent::plain(Key::Char('z'))
+        };
+        assert_eq!(preedit(&c.key(fw_shift_z)).text(), "你ｚ");
+        let fw_caps_b = KeyEvent {
+            caps_lock: true,
+            fullwidth: true,
+            ..KeyEvent::plain(Key::Char('b'))
+        };
+        assert_eq!(preedit(&c.key(fw_caps_b)).text(), "你ｚＢ");
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("你ｚＢ".into()));
     }
 }

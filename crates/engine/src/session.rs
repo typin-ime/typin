@@ -124,6 +124,7 @@ fn core_event(e: proto::KeyEvent) -> ime_core::KeyEvent {
         alt: e.alt,
         caps_lock: e.caps_lock,
         english: e.english,
+        fullwidth: e.fullwidth,
     }
 }
 

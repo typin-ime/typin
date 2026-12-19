@@ -6,17 +6,20 @@ use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::TextServices::{ITfCompartment, ITfThreadMgr};
 use windows_core::GUID;
 
-/// 這個輸入法自己的 compartment；值為非零的 VT_I4 表示英文模式。
+/// 這個輸入法自己的中英模式 compartment；值為非零的 VT_I4 表示英文模式。
 pub const GUID_MODE: GUID = GUID::from_u128(0x6f3b2c1e_9a47_4d8b_b2e5_1c7d9e4a8f30);
 
-/// 這個執行緒看得到的全域模式 compartment；拿不到時模式只存在這個程式裡。
-pub fn compartment(thread_mgr: &ITfThreadMgr) -> Option<ITfCompartment> {
+/// 這個輸入法自己的全半形 compartment；值為非零的 VT_I4 表示全形英數。
+pub const GUID_FULLWIDTH: GUID = GUID::from_u128(0x6f3b2c1e_9a47_4d8b_b2e5_1c7d9e4a8f31);
+
+/// 這個執行緒看得到的全域 compartment；拿不到時狀態只存在這個程式裡。
+pub fn compartment(thread_mgr: &ITfThreadMgr, guid: &GUID) -> Option<ITfCompartment> {
     // SAFETY: 介面指標有效；GUID 是常數。
     unsafe {
         thread_mgr
             .GetGlobalCompartment()
             .ok()?
-            .GetCompartment(&GUID_MODE)
+            .GetCompartment(guid)
             .ok()
     }
 }

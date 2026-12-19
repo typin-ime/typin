@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -48,6 +48,8 @@ pub struct KeyEvent {
     pub caps_lock: bool,
     /// 目前是英文模式（模式由薄殼持有，所有程式共用）。
     pub english: bool,
+    /// 目前是全形英數模式。
+    pub fullwidth: bool,
 }
 
 impl KeyEvent {
@@ -59,6 +61,7 @@ impl KeyEvent {
             alt: false,
             caps_lock: false,
             english: false,
+            fullwidth: false,
         }
     }
 }
@@ -502,7 +505,8 @@ fn put_key_event(w: &mut Vec<u8>, e: &KeyEvent) {
         | u8::from(e.ctrl) << 1
         | u8::from(e.alt) << 2
         | u8::from(e.caps_lock) << 3
-        | u8::from(e.english) << 4;
+        | u8::from(e.english) << 4
+        | u8::from(e.fullwidth) << 5;
     w.push(mods);
 }
 
@@ -595,7 +599,7 @@ impl Reader<'_> {
             c => return Err(invalid_owned(format!("unknown key code {c}"))),
         };
         let mods = self.u8()?;
-        if mods & !0b1_1111 != 0 {
+        if mods & !0b11_1111 != 0 {
             return Err(invalid("unknown modifier bits"));
         }
         Ok(KeyEvent {
@@ -605,6 +609,7 @@ impl Reader<'_> {
             alt: mods & 4 != 0,
             caps_lock: mods & 8 != 0,
             english: mods & 16 != 0,
+            fullwidth: mods & 32 != 0,
         })
     }
 
@@ -703,6 +708,7 @@ mod tests {
             alt: true,
             caps_lock: true,
             english: true,
+            fullwidth: true,
         };
         let reqs = [
             Request::Hello { version: VERSION },

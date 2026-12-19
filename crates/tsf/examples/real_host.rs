@@ -53,7 +53,7 @@ fn mode_test() -> Result<(), String> {
         let tm: ITfThreadMgr =
             unsafe { CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| e.to_string())?;
-        let c = mode::compartment(&tm).ok_or("拿不到全域中英模式")?;
+        let c = mode::compartment(&tm, &mode::GUID_MODE).ok_or("拿不到全域中英模式")?;
         let id = unsafe { tm.Activate() }.map_err(|e| e.to_string())?;
         let original = mode::read(&c);
         mode::write(&c, id, false);
@@ -151,7 +151,15 @@ fn dry(script: &str) {
             }
             _ => Request::Key {
                 context: ctx,
-                event: key_event(vk.0, modifiers, english).expect("不認得的鍵"),
+                event: key_event(
+                    vk.0,
+                    modifiers,
+                    ime_tsf::keys::Mode {
+                        english,
+                        fullwidth: false,
+                    },
+                )
+                .expect("不認得的鍵"),
             },
         };
         let r = c.call(&request).unwrap();

@@ -28,7 +28,7 @@ use windows::Win32::UI::TextServices::{
     ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadFocusSink,
     ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
     TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
-    TF_DEFAULT_SELECTION, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION,
+    TF_DEFAULT_SELECTION, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION,
     TF_SELECTIONSTYLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
@@ -37,9 +37,10 @@ use windows_core::{BOOL, ComObject, Error, GUID, IUnknownImpl, Interface, Ref, R
 use crate::attributes::{ATTRIBUTES, AttributeInfo, EnumAttributes};
 use crate::candidate::CandidateWindow;
 use crate::indicator::{Indicator, Look};
-use crate::keys::{Modifiers, ShiftTap, key_event};
+use crate::keys::{Mode, Modifiers, ShiftTap, is_fullwidth_toggle, key_event};
 use crate::link::Link;
 use crate::mode;
+use crate::password;
 use crate::pill::Pill;
 use crate::present::{self, Bounds, Marks};
 
@@ -79,8 +80,14 @@ struct State {
     tap: ShiftTap,
     /// 目前的中英模式（全域 compartment 的值，變動時由 OnChange 更新）。
     english: bool,
+    /// 目前的全半形英數模式（全域 compartment 的值）。
+    fullwidth: bool,
+    /// 焦點是否在密碼欄位（強制半形英文，離開後還原原本模式）。
+    password: bool,
     /// 所有程式共用的模式 compartment 與它的變動通知訂閱。
     compartment: Option<(ITfCompartment, u32)>,
+    /// 所有程式共用的全半形 compartment 與它的變動通知訂閱。
+    fullwidth_compartment: Option<(ITfCompartment, u32)>,
     /// 工作列指示器。
     indicator: Option<ComObject<Indicator>>,
 }
@@ -90,6 +97,8 @@ impl State {
         Look {
             english: self.english,
             caps_lock: modifiers().caps_lock,
+            fullwidth: self.fullwidth,
+            password: self.password,
             degraded: !self.link.is_up(),
         }
     }
@@ -126,7 +135,10 @@ impl TextService {
                 cookies: Vec::new(),
                 tap: ShiftTap::default(),
                 english: false,
+                fullwidth: false,
+                password: false,
                 compartment: None,
+                fullwidth_compartment: None,
                 indicator: None,
             })),
             composition: Sta(RefCell::new(None)),
@@ -199,17 +211,20 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         // 候選窗與小膠囊屬於這條執行緒，停用時一起收掉；失敗也要繼續取消下面的訂閱。
         let _ = with(&self.window, |w| *w = None);
         let _ = with(&self.pill, |p| *p = None);
-        let (thread_mgr, client_id, cookies, compartment, indicator) = with(&self.state, |s| {
-            s.link = Link::off();
-            (
-                s.thread_mgr.take(),
-                s.client_id,
-                std::mem::take(&mut s.cookies),
-                s.compartment.take(),
-                s.indicator.take(),
-            )
-        })?;
-        if let Some((compartment, cookie)) = compartment {
+        let (thread_mgr, client_id, cookies, compartment, fullwidth_compartment, indicator) =
+            with(&self.state, |s| {
+                s.link = Link::off();
+                (
+                    s.thread_mgr.take(),
+                    s.client_id,
+                    std::mem::take(&mut s.cookies),
+                    s.compartment.take(),
+                    s.fullwidth_compartment.take(),
+                    s.indicator.take(),
+                )
+            })?;
+        for entry in [compartment, fullwidth_compartment].into_iter().flatten() {
+            let (compartment, cookie) = entry;
             if let Ok(source) = compartment.cast::<ITfSource>() {
                 // SAFETY: cookie 是 ActivateEx 時 AdviseSink 給的。
                 let _ = unsafe { source.UnadviseSink(cookie) };
@@ -278,14 +293,23 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
         let link = Link::connect(crate::module_dir(), Instant::now());
         let atoms = register_atoms();
         // 模式所有程式共用：讀目前的值，並訂閱別的程式切換時的通知。
-        let compartment = mode::compartment(&tm).and_then(|c| {
-            let source: ITfSource = c.cast().ok()?;
-            let sink: ITfCompartmentEventSink = self.to_interface();
-            // SAFETY: 介面指標都是有效的 COM 物件。
-            let cookie = unsafe { source.AdviseSink(&ITfCompartmentEventSink::IID, &sink) }.ok()?;
-            Some((c, cookie))
-        });
+        let subscribe = |guid: &GUID| {
+            mode::compartment(&tm, guid).and_then(|c| {
+                let source: ITfSource = c.cast().ok()?;
+                let sink: ITfCompartmentEventSink = self.to_interface();
+                // SAFETY: 介面指標都是有效的 COM 物件。
+                let cookie =
+                    unsafe { source.AdviseSink(&ITfCompartmentEventSink::IID, &sink) }.ok()?;
+                Some((c, cookie))
+            })
+        };
+        let compartment = subscribe(&mode::GUID_MODE);
+        let fullwidth_compartment = subscribe(&mode::GUID_FULLWIDTH);
         let english = compartment.as_ref().is_some_and(|(c, _)| mode::read(c));
+        let fullwidth = fullwidth_compartment
+            .as_ref()
+            .is_some_and(|(c, _)| mode::read(c));
+        let hwnd_password = password::from_focused_hwnd();
         let indicator = with(&self.state, |s| {
             s.thread_mgr = Some(tm.clone());
             s.client_id = tid;
@@ -293,7 +317,10 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             s.atoms = atoms;
             s.cookies = cookies;
             s.english = english;
+            s.fullwidth = fullwidth;
+            s.password = hwnd_password;
             s.compartment = compartment;
+            s.fullwidth_compartment = fullwidth_compartment;
             let indicator = ComObject::new(Indicator::new(crate::CLSID, s.look()));
             s.indicator = Some(indicator.clone());
             indicator
@@ -305,6 +332,9 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             let item: ITfLangBarItemButton = indicator.to_interface();
             // SAFETY: 介面指標有效。
             let _ = unsafe { items.AddItem(&item) };
+        }
+        if !hwnd_password {
+            self.check_password(self.focused_context(), false);
         }
         Ok(())
     }
@@ -325,15 +355,18 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
 }
 
 impl ITfThreadFocusSink_Impl for TextService_Impl {
-    /// 宿主回到前景：候選窗還開著就照原樣顯示；離開期間 Caps Lock 或模式可能變了。
+    /// 宿主回到前景：候選窗還開著就照原樣顯示；離開期間 Caps Lock、模式或焦點欄位可能變了。
     fn OnSetThreadFocus(&self) -> Result<()> {
         self.with_window(CandidateWindow::resume);
         let _ = with(&self.state, |s| {
             if let Some((c, _)) = &s.compartment {
                 s.english = mode::read(c);
             }
+            if let Some((c, _)) = &s.fullwidth_compartment {
+                s.fullwidth = mode::read(c);
+            }
         });
-        self.refresh_indicator();
+        self.check_password(self.focused_context(), false);
         Ok(())
     }
 
@@ -354,17 +387,22 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
         Ok(())
     }
 
-    /// 同一個程式裡換到別的文件（例如另一個分頁或欄位）：候選窗關閉。
-    fn OnSetFocus(&self, _focus: Ref<ITfDocumentMgr>, _prev: Ref<ITfDocumentMgr>) -> Result<()> {
+    /// 同一個程式裡換到別的文件（例如另一個分頁或欄位）：候選窗關閉，並重檢是否為密碼欄位。
+    fn OnSetFocus(&self, focus: Ref<ITfDocumentMgr>, _prev: Ref<ITfDocumentMgr>) -> Result<()> {
         self.hide_candidates();
+        // SAFETY: TSF 傳入的文件管理員指標有效。
+        let context = focus.as_ref().and_then(|dm| unsafe { dm.GetTop().ok() });
+        self.check_password(context, false);
         Ok(())
     }
 
-    fn OnPushContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
+    fn OnPushContext(&self, pic: Ref<ITfContext>) -> Result<()> {
+        self.check_password(pic.cloned(), false);
         Ok(())
     }
 
     fn OnPopContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
+        self.check_password(self.focused_context(), false);
         Ok(())
     }
 }
@@ -399,14 +437,14 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         Ok(())
     }
 
-    fn OnTestKeyDown(
-        &self,
-        _pic: Ref<ITfContext>,
-        wparam: WPARAM,
-        _lparam: LPARAM,
-    ) -> Result<BOOL> {
-        let Some(event) = self.key_event(wparam)? else {
-            return Ok(FALSE);
+    fn OnTestKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+        // 每次按鍵都即時重查密碼欄位，避免同一個 ITfContext 內切換 <input> 或動態切換
+        // 顯示密碼樣式時用到舊快取。
+        self.check_password(pic.cloned(), true);
+        let event = match self.prepare_key_down(wparam)? {
+            KeyAction::PassThrough => return Ok(FALSE),
+            KeyAction::ToggleFullwidth => return Ok(TRUE),
+            KeyAction::Forward(event) => event,
         };
         let accepted = with(&self.state, |s| s.link.test_key(event, Instant::now()))?;
         settle_dropped_link(self);
@@ -415,8 +453,13 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     }
 
     fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
-        let Some(event) = self.key_event(wparam)? else {
-            return Ok(FALSE);
+        let event = match self.prepare_key_down(wparam)? {
+            KeyAction::PassThrough => return Ok(FALSE),
+            KeyAction::ToggleFullwidth => {
+                self.toggle_fullwidth();
+                return Ok(TRUE);
+            }
+            KeyAction::Forward(event) => event,
         };
         let effects = with(&self.state, |s| s.link.key(event, Instant::now()))?;
         settle_dropped_link(self);
@@ -475,34 +518,121 @@ impl ITfCompositionSink_Impl for TextService_Impl {
 }
 
 impl ITfCompartmentEventSink_Impl for TextService_Impl {
-    /// 別的程式（或自己）切換了中英模式。
+    /// 別的程式（或自己）切換了中英或全半形模式。
     fn OnChange(&self, rguid: *const GUID) -> Result<()> {
         // SAFETY: TSF 給的指標；空指標當成不相關。
-        if unsafe { rguid.as_ref() } != Some(&mode::GUID_MODE) {
-            return Ok(());
-        }
-        with(&self.state, |s| {
-            if let Some((c, _)) = &s.compartment {
-                s.english = mode::read(c);
+        let guid = unsafe { rguid.as_ref() };
+        let changed = with(&self.state, |s| {
+            if guid == Some(&mode::GUID_MODE) {
+                if let Some((c, _)) = &s.compartment {
+                    s.english = mode::read(c);
+                }
+                true
+            } else if guid == Some(&mode::GUID_FULLWIDTH) {
+                if let Some((c, _)) = &s.fullwidth_compartment {
+                    s.fullwidth = mode::read(c);
+                }
+                true
+            } else {
+                false
             }
         })?;
-        self.refresh_indicator();
+        if changed {
+            self.refresh_indicator();
+        }
         Ok(())
     }
 }
 
+enum KeyAction {
+    PassThrough,
+    ToggleFullwidth,
+    Forward(ime_protocol::KeyEvent),
+}
+
 impl TextService_Impl {
-    /// 記下這個按下的鍵（偵測單按 Shift），轉成要交給引擎的按鍵事件。
-    fn key_event(&self, wparam: WPARAM) -> Result<Option<ime_protocol::KeyEvent>> {
+    /// 統一處理按鍵按下前的密碼欄位攔截、單按 Shift 追蹤與 Shift+Space 全半形切換。
+    fn prepare_key_down(&self, wparam: WPARAM) -> Result<KeyAction> {
         let vk = wparam.0 as u16;
         let m = modifiers();
         with(&self.state, |s| {
+            if s.password {
+                s.tap = ShiftTap::default();
+                return KeyAction::PassThrough;
+            }
             s.tap.key_down(vk, chorded(m));
-            key_event(vk, m, s.english)
+            if is_fullwidth_toggle(vk, m) {
+                return KeyAction::ToggleFullwidth;
+            }
+            let mode = Mode {
+                english: s.english,
+                fullwidth: s.fullwidth,
+            };
+            match key_event(vk, m, mode) {
+                Some(event) => KeyAction::Forward(event),
+                None => KeyAction::PassThrough,
+            }
         })
     }
 
+    /// 套用密碼欄位狀態；若剛進入密碼欄位，清掉殘留的組字區與候選窗。
+    fn set_password(&self, is_pw: bool) {
+        let entered = with(&self.state, |s| {
+            let was = s.password;
+            s.password = is_pw;
+            if is_pw && !was {
+                s.tap = ShiftTap::default();
+                s.link.reset(Instant::now());
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+        if entered {
+            self.hide_candidates();
+            let _ = keep_composition_async(self);
+        }
+        self.refresh_indicator();
+    }
+
+    /// 更新密碼欄位狀態與工作列指示器。先查 Win32 視窗樣式，再視需要透過唯讀編輯工作階段查 InputScope。
+    fn check_password(&self, context: Option<ITfContext>, sync: bool) {
+        if password::from_focused_hwnd() {
+            self.set_password(true);
+            return;
+        }
+        let Some(context) = context else {
+            self.set_password(false);
+            return;
+        };
+        let Ok(client_id) = with(&self.state, |s| s.client_id) else {
+            return;
+        };
+        let session: ITfEditSession = PasswordSession {
+            service: Sta(self.to_object()),
+            context: Sta(context.clone()),
+        }
+        .into();
+        let flags = if sync {
+            TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0)
+        } else {
+            TF_ES_READ
+        };
+        // SAFETY: 唯讀編輯工作階段，用來查詢 GUID_PROP_INPUTSCOPE。
+        let requested = unsafe { context.RequestEditSession(client_id, &session, flags) }
+            .ok()
+            .is_some_and(|hr| hr.is_ok());
+        if !requested {
+            self.set_password(false);
+        }
+    }
+
     fn key_up(&self, context: Option<ITfContext>, vk: u16) {
+        if with(&self.state, |s| s.password).unwrap_or(false) {
+            let _ = with(&self.state, |s| s.tap = ShiftTap::default());
+            return;
+        }
         let tapped = with(&self.state, |s| s.tap.key_up(vk)).unwrap_or(false);
         if tapped {
             self.toggle_mode(context);
@@ -515,8 +645,11 @@ impl TextService_Impl {
     }
 
     /// 切換中英模式（單按 Shift、點工作列指示器）：所有程式一起切換，候選窗關掉，
-    /// 指示器更新，游標旁浮出小膠囊。
+    /// 指示器更新，游標旁浮出小膠囊。密碼欄位內不切換。
     fn toggle_mode(&self, context: Option<ITfContext>) {
+        if with(&self.state, |s| s.password).unwrap_or(false) {
+            return;
+        }
         let Ok((english, effects, compartment, client_id)) = with(&self.state, |s| {
             s.english = !s.english;
             let effects = s.link.mode_changed(Instant::now());
@@ -536,6 +669,27 @@ impl TextService_Impl {
         self.refresh_indicator();
         let look = with(&self.state, |s| s.look()).unwrap_or_default();
         self.announce(context, look.text(), effects);
+    }
+
+    /// 切換全形與半形英數（Shift+Space）：所有程式一起切換，並更新工作列提示文字。
+    fn toggle_fullwidth(&self) {
+        let Ok((fullwidth, compartment, client_id)) = with(&self.state, |s| {
+            if s.password {
+                return (s.fullwidth, None, s.client_id);
+            }
+            s.fullwidth = !s.fullwidth;
+            (
+                s.fullwidth,
+                s.fullwidth_compartment.as_ref().map(|(c, _)| c.clone()),
+                s.client_id,
+            )
+        }) else {
+            return;
+        };
+        if let Some(c) = compartment {
+            mode::write(&c, client_id, fullwidth);
+        }
+        self.refresh_indicator();
     }
 
     /// 套用 `effects`，再在游標旁浮出 `text` 的小膠囊。游標位置要在編輯工作階段裡才問得到；
@@ -570,6 +724,21 @@ impl TextService_Impl {
         let tm = with(&self.state, |s| s.thread_mgr.clone()).ok()??;
         // SAFETY: 介面指標有效。
         unsafe { tm.GetFocus().ok()?.GetTop().ok() }
+    }
+}
+
+/// 唯讀編輯工作階段：檢查焦點情境的 InputScope 是否為密碼欄位。
+#[implement(ITfEditSession)]
+struct PasswordSession {
+    service: Sta<ComObject<TextService>>,
+    context: Sta<ITfContext>,
+}
+
+impl ITfEditSession_Impl for PasswordSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let is_pw = password::from_context(ec, &self.context) || password::from_focused_hwnd();
+        self.service.set_password(is_pw);
+        Ok(())
     }
 }
 

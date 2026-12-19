@@ -2,7 +2,7 @@
 //! （docs/design/mockups/README.md）。
 //!
 //! ```text
-//! cargo run -p ime-tsf --example indicator_preview -- <4a|4b|4c|4e|4f|4g> <out.png>
+//! cargo run -p ime-tsf --example indicator_preview -- <4a|4b|4c|4d|4e|4f|4g> <out.png>
 //! ```
 //!
 //! 全部畫在記憶體裡，不開視窗、不截螢幕。背景板照 mockup 的 `.ph`：4a–4e 是一段工作列
@@ -13,7 +13,7 @@
 fn main() -> windows_core::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(id), Some(out)) = (args.first(), args.get(1)) else {
-        eprintln!("用法：indicator_preview <4a|4b|4c|4e|4f|4g> <out.png>");
+        eprintln!("用法：indicator_preview <4a|4b|4c|4d|4e|4f|4g> <out.png>");
         std::process::exit(2);
     };
     preview::run(id, out)
@@ -87,6 +87,14 @@ mod preview {
                 &f,
                 Look {
                     degraded: true,
+                    ..Look::default()
+                },
+                false,
+            )?,
+            "4d" => taskbar(
+                &f,
+                Look {
+                    password: true,
                     ..Look::default()
                 },
                 false,

@@ -3,8 +3,12 @@
 //! 每個按鍵事件都回傳完整的狀態快照，而不是增量差異，讓平台殼與測試都不必追蹤歷史。
 //! 詞庫以 [`Dictionary`] 注入，這裡不碰任何平台 API 或 I/O。
 //!
-//! 目前涵蓋最小路徑：組音節、整句重算、Backspace、Esc、Enter 送出，以及空組字區時把
-//! 無關按鍵交還宿主。游標移動、選字、候選窗與全形標點由後續 ticket 加上。
+//! 目前涵蓋：組音節、整句重算、在游標處插入與刪除音節（左右、Home、End、Backspace、Delete）、
+//! Esc、Enter 送出、超過上限時送出最前段，以及空組字區時把無關按鍵交還宿主。
+//! 選字、候選窗與全形標點由後續 ticket 加上。
+//!
+//! 游標以音節計，未完成的注音符號永遠在游標處。正在組注音時方向鍵不移動游標，
+//! 免得組到一半的符號跟著跑到別的位置。
 
 use crate::decoder::{Lattice, Segment};
 use crate::dict::Dictionary;
@@ -109,6 +113,8 @@ pub struct Composer<D> {
     lattice: Lattice,
     /// 目前的整句首選，每次網格改變後重新取出。
     segments: Vec<Segment>,
+    /// 游標位置，以音節計（0 = 最前面，`lattice.len()` = 最後面）。
+    cursor: usize,
 }
 
 impl<D: Dictionary> Composer<D> {
@@ -118,6 +124,7 @@ impl<D: Dictionary> Composer<D> {
             editor: SyllableEditor::new(),
             lattice: Lattice::new(),
             segments: Vec::new(),
+            cursor: 0,
         }
     }
 
@@ -164,19 +171,39 @@ impl<D: Dictionary> Composer<D> {
         match event.key {
             Key::Char(c) => self.zhuyin_key(c, empty),
             Key::Space => self.zhuyin_key(' ', empty),
-            Key::Enter if !empty => self.commit_all(),
-            Key::Backspace if !empty => {
-                if !self.editor.backspace() {
-                    self.lattice.pop();
+            _ if empty => vec![Effect::PassThrough],
+            Key::Enter => self.commit_all(),
+            Key::Backspace => {
+                // 先刪未完成的注音符號，沒有時刪游標前的音節。
+                if !self.editor.backspace() && self.cursor > 0 {
+                    self.cursor -= 1;
+                    self.lattice.remove(&self.dict, self.cursor);
                     self.refresh();
                 }
                 vec![self.snapshot()]
             }
-            Key::Esc if !empty => {
+            Key::Delete => {
+                if self.lattice.remove(&self.dict, self.cursor).is_some() {
+                    self.refresh();
+                }
+                vec![self.snapshot()]
+            }
+            Key::Esc => {
                 self.clear();
                 vec![self.snapshot()]
             }
-            _ => self.ignore(empty),
+            Key::Left | Key::Right | Key::Home | Key::End => {
+                if self.editor.pending().is_empty() {
+                    self.cursor = match event.key {
+                        Key::Left => self.cursor.saturating_sub(1),
+                        Key::Right => (self.cursor + 1).min(self.lattice.len()),
+                        Key::Home => 0,
+                        _ => self.lattice.len(),
+                    };
+                }
+                vec![self.snapshot()]
+            }
+            _ => vec![self.snapshot()],
         }
     }
 
@@ -184,7 +211,8 @@ impl<D: Dictionary> Composer<D> {
         match self.editor.key(c) {
             KeyResult::Absorbed => vec![self.snapshot()],
             KeyResult::Completed(syllable) => {
-                self.lattice.push(&self.dict, syllable);
+                self.lattice.insert(&self.dict, self.cursor, syllable);
+                self.cursor += 1;
                 self.refresh();
                 let mut effects = Vec::new();
                 if self.lattice.len() > MAX_SYLLABLES {
@@ -220,6 +248,7 @@ impl<D: Dictionary> Composer<D> {
     fn commit_first_segment(&mut self) -> Effect {
         let first = self.segments.remove(0);
         self.lattice.drain_front(&self.dict, first.syllables);
+        self.cursor = self.cursor.saturating_sub(first.syllables);
         self.refresh();
         Effect::Commit(first.text)
     }
@@ -228,6 +257,7 @@ impl<D: Dictionary> Composer<D> {
         self.editor = SyllableEditor::new();
         self.lattice.clear();
         self.segments.clear();
+        self.cursor = 0;
     }
 
     fn refresh(&mut self) {
@@ -246,7 +276,7 @@ impl<D: Dictionary> Composer<D> {
                     pinned: false,
                 })
                 .collect(),
-            cursor: self.lattice.len(),
+            cursor: self.cursor,
             pending: if pending.is_empty() {
                 String::new()
             } else {
@@ -376,6 +406,10 @@ mod tests {
             KeyEvent::plain(Key::Backspace),
             KeyEvent::plain(Key::Esc),
             KeyEvent::plain(Key::Left),
+            KeyEvent::plain(Key::Right),
+            KeyEvent::plain(Key::Home),
+            KeyEvent::plain(Key::End),
+            KeyEvent::plain(Key::Delete),
             KeyEvent::plain(Key::Char('[')),
             KeyEvent::plain(Key::Char('3')),
             KeyEvent::plain(Key::Space),
@@ -415,7 +449,17 @@ mod tests {
             Key::PageUp,
             Key::PageDown,
         ]);
-        for state in ["", "s", "su", "su3", "su3cl"] {
+        // 第二個欄位：先按幾次 Left，讓游標停在組字區中間或最前面。
+        let states = [
+            ("", 0),
+            ("s", 0),
+            ("su", 0),
+            ("su3", 0),
+            ("su3", 1),
+            ("su3cl", 0),
+            ("su3cl3", 1),
+        ];
+        for (state, lefts) in states {
             for &key in &keys {
                 for mods in 0..16u8 {
                     let event = KeyEvent {
@@ -427,6 +471,9 @@ mod tests {
                     };
                     let mut c = Composer::new(dict);
                     press(&mut c, state);
+                    for _ in 0..lefts {
+                        c.key(Key::Left);
+                    }
                     let accepted = c.accepts(event);
                     let passed = c.key(event) == [Effect::PassThrough];
                     assert_eq!(accepted, !passed, "state {state:?}, {event:?}");
@@ -463,6 +510,109 @@ mod tests {
         press(&mut c, "su3c");
         assert!(preedit(&c.key(Key::Esc)).is_empty());
         assert!(c.is_empty());
+    }
+
+    #[test]
+    fn typing_after_moving_the_cursor_inserts_there() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        assert_eq!(preedit(&press(&mut c, "g4cl3")).text(), "是好");
+        assert_eq!(preedit(&c.key(Key::Left)).cursor, 1);
+        // 插在「是」與「好」之間；整句重算後「是」變成「市」。
+        let p = preedit(&press(&mut c, "t;3")).clone();
+        assert_eq!(p.text(), "市場好");
+        assert_eq!(p.cursor, 2);
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("市場好".into()));
+    }
+
+    #[test]
+    fn cursor_moves_within_bounds() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3cl3");
+        assert_eq!(preedit(&c.key(Key::Right)).cursor, 2, "already at the end");
+        assert_eq!(preedit(&c.key(Key::Home)).cursor, 0);
+        assert_eq!(preedit(&c.key(Key::Left)).cursor, 0, "already at the start");
+        assert_eq!(preedit(&c.key(Key::Right)).cursor, 1);
+        assert_eq!(preedit(&c.key(Key::End)).cursor, 2);
+    }
+
+    #[test]
+    fn arrows_do_not_move_half_typed_symbols() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3c");
+        for key in [Key::Left, Key::Home] {
+            let p = preedit(&c.key(key)).clone();
+            assert_eq!((p.cursor, p.pending.as_str()), (1, "ㄏ"), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn backspace_and_delete_work_at_the_cursor() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "g4t;3cl3");
+        c.key(Key::Left);
+        // 游標在「場」之後：退格刪「場」，「市」回到「是」。
+        let p = preedit(&c.key(Key::Backspace)).clone();
+        assert_eq!((p.text().as_str(), p.cursor), ("是好", 1));
+        // Delete 刪游標後的「好」。
+        let p = preedit(&c.key(Key::Delete)).clone();
+        assert_eq!((p.text().as_str(), p.cursor), ("是", 1));
+        // 游標在尾端時 Delete 沒有作用，但組字區非空，按鍵仍被吞下。
+        assert_eq!(preedit(&c.key(Key::Delete)).text(), "是");
+        // 游標在最前面時退格沒有作用。
+        c.key(Key::Home);
+        assert_eq!(preedit(&c.key(Key::Backspace)).text(), "是");
+    }
+
+    #[test]
+    fn backspace_removes_pending_symbols_before_syllables_mid_sentence() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3cl3");
+        c.key(Key::Left);
+        press(&mut c, "g");
+        let p = preedit(&c.key(Key::Backspace)).clone();
+        assert_eq!(
+            (p.text().as_str(), p.pending.as_str(), p.cursor),
+            ("你好", "", 1)
+        );
+        let p = preedit(&c.key(Key::Backspace)).clone();
+        assert_eq!((p.text().as_str(), p.cursor), ("好", 0));
+    }
+
+    #[test]
+    fn esc_does_not_commit_anything() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3cl3");
+        c.key(Key::Left);
+        assert_eq!(c.key(Key::Esc), [Effect::Preedit(Preedit::default())]);
+        // 清空後游標回到起點，再打字從頭開始。
+        assert_eq!(preedit(&press(&mut c, "g4")).cursor, 1);
+    }
+
+    #[test]
+    fn overflow_with_the_cursor_in_the_middle() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        for _ in 0..MAX_SYLLABLES {
+            press(&mut c, "g4");
+        }
+        c.key(Key::Home);
+        c.key(Key::Right);
+        let effects = press(&mut c, "su3");
+        // 最前面的「是」被送出；剛打的「你」仍在游標前。
+        assert_eq!(effects[0], Effect::Commit("是".into()));
+        let p = preedit(&effects);
+        assert_eq!(p.cursor, 1);
+        assert_eq!(
+            p.segments.iter().map(|s| s.syllables).sum::<usize>(),
+            MAX_SYLLABLES
+        );
+        assert!(p.text().starts_with('你'), "{}", p.text());
     }
 
     #[test]

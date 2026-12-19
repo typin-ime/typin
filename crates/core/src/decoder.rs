@@ -193,6 +193,37 @@ impl Lattice {
         }
     }
 
+    /// 在第 `at` 個音節之前插入一個音節（`at == len()` 等同 [`push`](Self::push)）。
+    ///
+    /// 結尾在 `at` 之前的欄不受影響，只重算其後的欄，所以成本與插入點之後的長度成正比。
+    pub fn insert(&mut self, dict: &impl Dictionary, at: usize, syllable: Syllable) {
+        let at = at.min(self.syllables.len());
+        let rest = self.truncate(at);
+        self.push(dict, syllable);
+        for s in rest {
+            self.push(dict, s);
+        }
+    }
+
+    /// 刪掉第 `at` 個音節（0 起算），回傳被刪的音節；超出範圍時不做事。
+    pub fn remove(&mut self, dict: &impl Dictionary, at: usize) -> Option<Syllable> {
+        if at >= self.syllables.len() {
+            return None;
+        }
+        let mut rest = self.truncate(at).into_iter();
+        let removed = rest.next();
+        for s in rest {
+            self.push(dict, s);
+        }
+        removed
+    }
+
+    /// 只留前 `len` 個音節，回傳被切掉的部分。
+    fn truncate(&mut self, len: usize) -> Vec<Syllable> {
+        self.nodes.truncate(len + 1);
+        self.syllables.split_off(len)
+    }
+
     /// 目前分數最高的整句。
     pub fn best(&self) -> Vec<Segment> {
         let mut end = self.syllables.len();
@@ -485,6 +516,34 @@ mod tests {
         lattice.drain_front(&dict, 2);
         assert_eq!(texts(&lattice.best()), ["好"]);
         assert_eq!(lattice.len(), 1);
+    }
+
+    #[test]
+    fn insert_and_remove_match_full_decode() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let mut lattice = Lattice::new();
+        for s in syl("ㄕˋ ㄏㄠˇ") {
+            lattice.push(&dict, s);
+        }
+        // 中間插入：前面的欄照舊，後面的欄重算，結果要和從頭解碼一樣。
+        lattice.insert(&dict, 1, syl("ㄔㄤˇ")[0]);
+        assert_eq!(lattice.syllables(), syl("ㄕˋ ㄔㄤˇ ㄏㄠˇ"));
+        assert_eq!(lattice.best(), decode(&dict, &syl("ㄕˋ ㄔㄤˇ ㄏㄠˇ")));
+        lattice.insert(&dict, 0, syl("ㄋㄧˇ")[0]);
+        assert_eq!(lattice.best(), decode(&dict, &syl("ㄋㄧˇ ㄕˋ ㄔㄤˇ ㄏㄠˇ")));
+
+        assert_eq!(lattice.remove(&dict, 1), Some(syl("ㄕˋ")[0]));
+        assert_eq!(lattice.best(), decode(&dict, &syl("ㄋㄧˇ ㄔㄤˇ ㄏㄠˇ")));
+        assert_eq!(lattice.remove(&dict, 3), None, "out of range");
+        assert_eq!(lattice.remove(&dict, 2), Some(syl("ㄏㄠˇ")[0]));
+        assert_eq!(lattice.best(), decode(&dict, &syl("ㄋㄧˇ ㄔㄤˇ")));
+        lattice.insert(&dict, 99, syl("ㄏㄠˇ")[0]);
+        assert_eq!(
+            lattice.syllables(),
+            syl("ㄋㄧˇ ㄔㄤˇ ㄏㄠˇ"),
+            "clamped to the end"
+        );
     }
 
     #[test]

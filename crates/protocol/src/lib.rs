@@ -81,11 +81,49 @@ impl Preedit {
         self.segments.is_empty() && self.pending.is_empty()
     }
 
-    /// 宿主要顯示的組字區文字：各段文字，加上未完成的注音符號。
+    /// 宿主要顯示的組字區文字：各段文字，未完成的注音符號插在游標處。
     pub fn display(&self) -> String {
-        let mut s: String = self.segments.iter().map(|x| x.text.as_str()).collect();
-        s.push_str(&self.pending);
-        s
+        self.layout().0
+    }
+
+    /// 組字區文字，以及插入點在其中的位置（以 UTF-16 code unit 計，TSF 的單位）。
+    ///
+    /// 插入點在未完成的注音符號之後。游標落在一個多音節詞的中間時，若詞的字數等於音節數
+    /// 就從中間切開，否則（例如以注音佔位的音節）放在這個詞之後。
+    pub fn layout(&self) -> (String, usize) {
+        // 接上未完成的注音符號，回傳插入點。
+        let put_caret = |text: &mut String| {
+            text.push_str(&self.pending);
+            text.encode_utf16().count()
+        };
+        let mut text = String::new();
+        let mut caret = None;
+        let cursor = self.cursor as usize;
+        let mut pos = 0usize;
+        for seg in &self.segments {
+            let n = seg.syllables as usize;
+            if caret.is_none() && cursor <= pos {
+                caret = Some(put_caret(&mut text));
+            }
+            if caret.is_none() && cursor < pos + n && seg.text.chars().count() == n {
+                let split = seg
+                    .text
+                    .char_indices()
+                    .nth(cursor - pos)
+                    .map_or(seg.text.len(), |(i, _)| i);
+                text.push_str(&seg.text[..split]);
+                caret = Some(put_caret(&mut text));
+                text.push_str(&seg.text[split..]);
+            } else {
+                text.push_str(&seg.text);
+            }
+            pos += n;
+        }
+        let caret = match caret {
+            Some(c) => c,
+            None => put_caret(&mut text),
+        };
+        (text, caret)
     }
 }
 
@@ -584,5 +622,42 @@ mod tests {
     fn preedit_display_appends_pending_symbols() {
         assert_eq!(sample_preedit().display(), "你好ㄅㄚㄋㄧ");
         assert!(Preedit::default().is_empty());
+    }
+
+    fn preedit(segments: &[(&str, u32)], cursor: u32, pending: &str) -> Preedit {
+        Preedit {
+            segments: segments
+                .iter()
+                .map(|&(text, syllables)| PreeditSegment {
+                    text: text.into(),
+                    syllables,
+                    pinned: false,
+                })
+                .collect(),
+            cursor,
+            pending: pending.into(),
+        }
+    }
+
+    #[test]
+    fn layout_puts_pending_symbols_and_caret_at_the_cursor() {
+        let segs = [("市場", 2), ("好", 1)];
+        assert_eq!(preedit(&segs, 3, "").layout(), ("市場好".into(), 3));
+        assert_eq!(preedit(&segs, 0, "ㄋ").layout(), ("ㄋ市場好".into(), 1));
+        assert_eq!(preedit(&segs, 2, "ㄋ").layout(), ("市場ㄋ好".into(), 3));
+        // 游標在「市場」中間：從字中間切開。
+        assert_eq!(preedit(&segs, 1, "ㄋ").layout(), ("市ㄋ場好".into(), 2));
+        assert_eq!(preedit(&segs, 1, "").layout(), ("市場好".into(), 1));
+        // 注音佔位的音節字數和音節數不同：游標放在它之後。
+        let unknown = [("ㄅㄚ", 1), ("好", 1)];
+        assert_eq!(preedit(&unknown, 1, "").layout(), ("ㄅㄚ好".into(), 2));
+        assert_eq!(preedit(&[], 0, "ㄋㄧ").layout(), ("ㄋㄧ".into(), 2));
+    }
+
+    #[test]
+    fn layout_counts_utf16_units() {
+        // 擴充區漢字在 UTF-16 佔兩個單位。
+        let p = preedit(&[("𠀀", 1), ("好", 1)], 1, "");
+        assert_eq!(p.layout(), ("𠀀好".into(), 2));
     }
 }

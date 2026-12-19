@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
 
-use ime_protocol::Effect;
+use ime_protocol::{Effect, Preedit};
 use windows::Win32::Foundation::{FALSE, LPARAM, TRUE, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT,
@@ -14,8 +14,8 @@ use windows::Win32::UI::TextServices::{
     ITfContext, ITfContextComposition, ITfEditSession, ITfEditSession_Impl, ITfInsertAtSelection,
     ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfTextInputProcessor_Impl,
     ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr, TF_AE_NONE, TF_ANCHOR_END,
-    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION,
-    TF_SELECTIONSTYLE,
+    TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY,
+    TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows_core::{BOOL, ComObject, Error, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
@@ -243,7 +243,7 @@ impl ITfEditSession_Impl for EditSession_Impl {
         for effect in &inner.effects {
             match effect {
                 Effect::Commit(text) => inner.commit(ec, text)?,
-                Effect::Preedit(p) => inner.show(ec, &p.display())?,
+                Effect::Preedit(p) => inner.show(ec, p)?,
                 Effect::PassThrough => {}
             }
         }
@@ -268,7 +268,7 @@ impl Inner {
                 Some(composition) => {
                     let range = composition.GetRange()?;
                     range.SetText(ec, 0, &wide(text))?;
-                    self.caret_to_end(ec, &range)?;
+                    self.place_caret(ec, &range, None)?;
                     composition.EndComposition(ec)
                 }
                 None => {
@@ -278,14 +278,15 @@ impl Inner {
                         INSERT_TEXT_AT_SELECTION_FLAGS(0),
                         &wide(text),
                     )?;
-                    self.caret_to_end(ec, &range)
+                    self.place_caret(ec, &range, None)
                 }
             }
         }
     }
 
-    /// 顯示組字區；內容是空的就結束組字。
-    fn show(&self, ec: u32, text: &str) -> Result<()> {
+    /// 顯示組字區，插入點放在游標處；內容是空的就結束組字。
+    fn show(&self, ec: u32, preedit: &Preedit) -> Result<()> {
+        let (text, caret) = preedit.layout();
         // SAFETY: 都在 TSF 給的編輯工作階段 `ec` 之內。
         unsafe {
             if text.is_empty() {
@@ -309,15 +310,21 @@ impl Inner {
                 }
             };
             let range = composition.GetRange()?;
-            range.SetText(ec, 0, &wide(text))?;
-            self.caret_to_end(ec, &range)
+            range.SetText(ec, 0, &wide(&text))?;
+            self.place_caret(ec, &range, Some(caret))
         }
     }
 
-    fn caret_to_end(&self, ec: u32, range: &ITfRange) -> Result<()> {
+    /// 把宿主的插入點放在 `range` 開頭往後 `offset` 個 UTF-16 單位處；`None` 表示放在尾端。
+    fn place_caret(&self, ec: u32, range: &ITfRange, offset: Option<usize>) -> Result<()> {
         // SAFETY: 在編輯工作階段 `ec` 之內；選取範圍用完後釋放。
         unsafe {
             let caret = range.Clone()?;
+            if let Some(offset) = offset {
+                caret.Collapse(ec, TF_ANCHOR_START)?;
+                let mut moved = 0;
+                caret.ShiftEnd(ec, offset as i32, &mut moved, std::ptr::null())?;
+            }
             caret.Collapse(ec, TF_ANCHOR_END)?;
             let selection = TF_SELECTION {
                 range: ManuallyDrop::new(Some(caret)),

@@ -130,16 +130,35 @@ impl<D: Dictionary> Composer<D> {
         self.lattice.is_empty() && self.editor.pending().is_empty()
     }
 
+    /// 丟掉組字區，不送出任何文字（例如焦點離開、宿主結束組字）。
+    pub fn reset(&mut self) {
+        self.clear();
+    }
+
+    /// 這個按鍵會不會被輸入法處理（不會交還宿主）。不改變任何狀態。
+    ///
+    /// 平台殼要先回答宿主「這個鍵你要不要」（例如 TSF 的 OnTestKeyDown），才真的送出按鍵；
+    /// 答案必須和之後 [`key`](Self::key) 是否回傳 [`Effect::PassThrough`] 一致。
+    pub fn accepts(&self, event: impl Into<KeyEvent>) -> bool {
+        let event = event.into();
+        if !self.is_empty() {
+            return true;
+        }
+        if not_zhuyin(&event) {
+            return false;
+        }
+        match event.key {
+            Key::Char(c) => self.editor.clone().key(c) != KeyResult::Ignored,
+            Key::Space => self.editor.clone().key(' ') != KeyResult::Ignored,
+            _ => false,
+        }
+    }
+
     /// 處理一個按鍵事件。
     pub fn key(&mut self, event: impl Into<KeyEvent>) -> Vec<Effect> {
         let event = event.into();
         let empty = self.is_empty();
-        // 修飾鍵組合、Caps Lock（英文）與 Shift 加字元（全形標點，尚未實作）都不組注音。
-        let not_zhuyin = event.ctrl
-            || event.alt
-            || event.caps_lock
-            || (event.shift && matches!(event.key, Key::Char(_)));
-        if not_zhuyin {
+        if not_zhuyin(&event) {
             return self.ignore(empty);
         }
         match event.key {
@@ -235,6 +254,11 @@ impl<D: Dictionary> Composer<D> {
             },
         })
     }
+}
+
+/// 修飾鍵組合、Caps Lock（英文）與 Shift 加字元（全形標點，尚未實作）都不組注音。
+fn not_zhuyin(event: &KeyEvent) -> bool {
+    event.ctrl || event.alt || event.caps_lock || (event.shift && matches!(event.key, Key::Char(_)))
 }
 
 #[cfg(test)]
@@ -366,6 +390,48 @@ mod tests {
             },
         ] {
             assert_eq!(c.key(event), [Effect::PassThrough], "{event:?}");
+        }
+    }
+
+    #[test]
+    fn accepts_agrees_with_key() {
+        // 平台殼先問 accepts 再送 key；兩者對「交不交還宿主」的判斷必須一致。
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let mut keys: Vec<Key> = (' '..='~').map(Key::Char).collect();
+        keys.extend([
+            Key::Space,
+            Key::Enter,
+            Key::Backspace,
+            Key::Delete,
+            Key::Esc,
+            Key::Tab,
+            Key::Left,
+            Key::Right,
+            Key::Up,
+            Key::Down,
+            Key::Home,
+            Key::End,
+            Key::PageUp,
+            Key::PageDown,
+        ]);
+        for state in ["", "s", "su", "su3", "su3cl"] {
+            for &key in &keys {
+                for mods in 0..16u8 {
+                    let event = KeyEvent {
+                        key,
+                        shift: mods & 1 != 0,
+                        ctrl: mods & 2 != 0,
+                        alt: mods & 4 != 0,
+                        caps_lock: mods & 8 != 0,
+                    };
+                    let mut c = Composer::new(dict);
+                    press(&mut c, state);
+                    let accepted = c.accepts(event);
+                    let passed = c.key(event) == [Effect::PassThrough];
+                    assert_eq!(accepted, !passed, "state {state:?}, {event:?}");
+                }
+            }
         }
     }
 

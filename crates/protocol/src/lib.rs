@@ -1,0 +1,588 @@
+//! TSF 薄殼與引擎程序之間的 IPC 協定（Seam B，ADR 0003）。
+//!
+//! 每則訊息是一個框：4 位元組小端序長度，接著是內容。內容第一個位元組是訊息種類，
+//! 其後依種類編碼欄位：整數一律小端序，字串是 4 位元組長度加 UTF-8，布林是一個位元組。
+//!
+//! 對話流程：客戶端連上後先送 [`Request::Hello`]，引擎回 [`Response::Hello`] 帶自己的版本；
+//! 版本不同時引擎在回應後關閉連線，客戶端應停用中文並把按鍵交還宿主。之後每個請求恰好
+//! 對應一個回應。
+//!
+//! 這個 crate 不依賴 `ime-core`：薄殼只認得這裡的型別，不會連結任何選字邏輯。
+
+#[cfg(windows)]
+pub mod client;
+
+use std::io::{self, Read, Write};
+
+/// 協定版本。訊息格式有任何不相容的改變都要加一。
+pub const VERSION: u32 = 1;
+/// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
+pub const MAX_FRAME: usize = 1 << 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Space,
+    Enter,
+    Backspace,
+    Delete,
+    Esc,
+    Tab,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyEvent {
+    pub key: Key,
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub caps_lock: bool,
+}
+
+impl KeyEvent {
+    pub const fn plain(key: Key) -> Self {
+        Self {
+            key,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            caps_lock: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreeditSegment {
+    pub text: String,
+    pub syllables: u32,
+    pub pinned: bool,
+}
+
+/// 組字區的完整快照。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Preedit {
+    pub segments: Vec<PreeditSegment>,
+    /// 游標位置，以音節計。
+    pub cursor: u32,
+    /// 游標處尚未完成的注音符號。
+    pub pending: String,
+}
+
+impl Preedit {
+    pub fn is_empty(&self) -> bool {
+        self.segments.is_empty() && self.pending.is_empty()
+    }
+
+    /// 宿主要顯示的組字區文字：各段文字，加上未完成的注音符號。
+    pub fn display(&self) -> String {
+        let mut s: String = self.segments.iter().map(|x| x.text.as_str()).collect();
+        s.push_str(&self.pending);
+        s
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    Preedit(Preedit),
+    Commit(String),
+    PassThrough,
+}
+
+/// 輸入情境的編號，由客戶端在同一條連線內自行分配。
+pub type ContextId = u32;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    Hello {
+        version: u32,
+    },
+    CreateContext {
+        context: ContextId,
+    },
+    DestroyContext {
+        context: ContextId,
+    },
+    /// 清空組字區，不送出任何文字（例如焦點離開）。
+    Reset {
+        context: ContextId,
+    },
+    /// 只問引擎會不會處理這個按鍵，不改變狀態。
+    TestKey {
+        context: ContextId,
+        event: KeyEvent,
+    },
+    Key {
+        context: ContextId,
+        event: KeyEvent,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Response {
+    Hello { version: u32, engine: String },
+    Ok,
+    TestKey { accepted: bool },
+    Effects(Vec<Effect>),
+    Error(String),
+}
+
+// ---- 框 ----
+
+/// 寫出一個框（長度＋內容）。
+pub fn write_frame(w: &mut impl Write, payload: &[u8]) -> io::Result<()> {
+    if payload.len() > MAX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "frame too large",
+        ));
+    }
+    let mut buf = Vec::with_capacity(4 + payload.len());
+    buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    buf.extend_from_slice(payload);
+    // 一次寫出，避免長度和內容分成兩次系統呼叫。
+    w.write_all(&buf)?;
+    w.flush()
+}
+
+/// 讀一個框；對方關閉連線時回傳 `UnexpectedEof`。
+pub fn read_frame(r: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > MAX_FRAME {
+        return Err(invalid("frame too large"));
+    }
+    let mut payload = vec![0u8; len];
+    r.read_exact(&mut payload)?;
+    Ok(payload)
+}
+
+pub fn send_request(w: &mut impl Write, req: &Request) -> io::Result<()> {
+    write_frame(w, &encode_request(req))
+}
+
+pub fn recv_request(r: &mut impl Read) -> io::Result<Request> {
+    decode_request(&read_frame(r)?)
+}
+
+pub fn send_response(w: &mut impl Write, resp: &Response) -> io::Result<()> {
+    write_frame(w, &encode_response(resp))
+}
+
+pub fn recv_response(r: &mut impl Read) -> io::Result<Response> {
+    decode_response(&read_frame(r)?)
+}
+
+// ---- 編碼 ----
+
+mod tag {
+    pub const HELLO: u8 = 1;
+    pub const CREATE_CONTEXT: u8 = 2;
+    pub const DESTROY_CONTEXT: u8 = 3;
+    pub const RESET: u8 = 4;
+    pub const TEST_KEY: u8 = 5;
+    pub const KEY: u8 = 6;
+
+    pub const R_HELLO: u8 = 101;
+    pub const R_OK: u8 = 102;
+    pub const R_TEST_KEY: u8 = 103;
+    pub const R_EFFECTS: u8 = 104;
+    pub const R_ERROR: u8 = 105;
+
+    pub const E_PREEDIT: u8 = 1;
+    pub const E_COMMIT: u8 = 2;
+    pub const E_PASS_THROUGH: u8 = 3;
+}
+
+pub fn encode_request(req: &Request) -> Vec<u8> {
+    let mut w = Vec::new();
+    match req {
+        Request::Hello { version } => {
+            w.push(tag::HELLO);
+            put_u32(&mut w, *version);
+        }
+        Request::CreateContext { context } => {
+            w.push(tag::CREATE_CONTEXT);
+            put_u32(&mut w, *context);
+        }
+        Request::DestroyContext { context } => {
+            w.push(tag::DESTROY_CONTEXT);
+            put_u32(&mut w, *context);
+        }
+        Request::Reset { context } => {
+            w.push(tag::RESET);
+            put_u32(&mut w, *context);
+        }
+        Request::TestKey { context, event } => {
+            w.push(tag::TEST_KEY);
+            put_u32(&mut w, *context);
+            put_key_event(&mut w, event);
+        }
+        Request::Key { context, event } => {
+            w.push(tag::KEY);
+            put_u32(&mut w, *context);
+            put_key_event(&mut w, event);
+        }
+    }
+    w
+}
+
+pub fn decode_request(buf: &[u8]) -> io::Result<Request> {
+    let mut r = Reader(buf);
+    let req = match r.u8()? {
+        tag::HELLO => Request::Hello { version: r.u32()? },
+        tag::CREATE_CONTEXT => Request::CreateContext { context: r.u32()? },
+        tag::DESTROY_CONTEXT => Request::DestroyContext { context: r.u32()? },
+        tag::RESET => Request::Reset { context: r.u32()? },
+        tag::TEST_KEY => Request::TestKey {
+            context: r.u32()?,
+            event: r.key_event()?,
+        },
+        tag::KEY => Request::Key {
+            context: r.u32()?,
+            event: r.key_event()?,
+        },
+        t => return Err(invalid_owned(format!("unknown request tag {t}"))),
+    };
+    r.finish()?;
+    Ok(req)
+}
+
+pub fn encode_response(resp: &Response) -> Vec<u8> {
+    let mut w = Vec::new();
+    match resp {
+        Response::Hello { version, engine } => {
+            w.push(tag::R_HELLO);
+            put_u32(&mut w, *version);
+            put_str(&mut w, engine);
+        }
+        Response::Ok => w.push(tag::R_OK),
+        Response::TestKey { accepted } => {
+            w.push(tag::R_TEST_KEY);
+            w.push(u8::from(*accepted));
+        }
+        Response::Effects(effects) => {
+            w.push(tag::R_EFFECTS);
+            put_u32(&mut w, effects.len() as u32);
+            for e in effects {
+                put_effect(&mut w, e);
+            }
+        }
+        Response::Error(msg) => {
+            w.push(tag::R_ERROR);
+            put_str(&mut w, msg);
+        }
+    }
+    w
+}
+
+pub fn decode_response(buf: &[u8]) -> io::Result<Response> {
+    let mut r = Reader(buf);
+    let resp = match r.u8()? {
+        tag::R_HELLO => Response::Hello {
+            version: r.u32()?,
+            engine: r.string()?,
+        },
+        tag::R_OK => Response::Ok,
+        tag::R_TEST_KEY => Response::TestKey {
+            accepted: r.bool()?,
+        },
+        tag::R_EFFECTS => {
+            let n = r.u32()? as usize;
+            let mut effects = Vec::with_capacity(n.min(16));
+            for _ in 0..n {
+                effects.push(r.effect()?);
+            }
+            Response::Effects(effects)
+        }
+        tag::R_ERROR => Response::Error(r.string()?),
+        t => return Err(invalid_owned(format!("unknown response tag {t}"))),
+    };
+    r.finish()?;
+    Ok(resp)
+}
+
+fn put_u32(w: &mut Vec<u8>, v: u32) {
+    w.extend_from_slice(&v.to_le_bytes());
+}
+
+fn put_str(w: &mut Vec<u8>, s: &str) {
+    put_u32(w, s.len() as u32);
+    w.extend_from_slice(s.as_bytes());
+}
+
+fn put_key_event(w: &mut Vec<u8>, e: &KeyEvent) {
+    let (code, ch) = match e.key {
+        Key::Char(c) => (0u8, c as u32),
+        Key::Space => (1, 0),
+        Key::Enter => (2, 0),
+        Key::Backspace => (3, 0),
+        Key::Delete => (4, 0),
+        Key::Esc => (5, 0),
+        Key::Tab => (6, 0),
+        Key::Left => (7, 0),
+        Key::Right => (8, 0),
+        Key::Up => (9, 0),
+        Key::Down => (10, 0),
+        Key::Home => (11, 0),
+        Key::End => (12, 0),
+        Key::PageUp => (13, 0),
+        Key::PageDown => (14, 0),
+    };
+    w.push(code);
+    put_u32(w, ch);
+    let mods = u8::from(e.shift)
+        | u8::from(e.ctrl) << 1
+        | u8::from(e.alt) << 2
+        | u8::from(e.caps_lock) << 3;
+    w.push(mods);
+}
+
+fn put_effect(w: &mut Vec<u8>, e: &Effect) {
+    match e {
+        Effect::Preedit(p) => {
+            w.push(tag::E_PREEDIT);
+            put_u32(w, p.segments.len() as u32);
+            for s in &p.segments {
+                put_str(w, &s.text);
+                put_u32(w, s.syllables);
+                w.push(u8::from(s.pinned));
+            }
+            put_u32(w, p.cursor);
+            put_str(w, &p.pending);
+        }
+        Effect::Commit(text) => {
+            w.push(tag::E_COMMIT);
+            put_str(w, text);
+        }
+        Effect::PassThrough => w.push(tag::E_PASS_THROUGH),
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take(&mut self, n: usize) -> io::Result<&[u8]> {
+        if self.0.len() < n {
+            return Err(invalid("truncated message"));
+        }
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Ok(head)
+    }
+
+    fn u8(&mut self) -> io::Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn bool(&mut self) -> io::Result<bool> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            v => Err(invalid_owned(format!("invalid bool {v}"))),
+        }
+    }
+
+    fn u32(&mut self) -> io::Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+
+    fn string(&mut self) -> io::Result<String> {
+        let n = self.u32()? as usize;
+        let bytes = self.take(n)?.to_vec();
+        String::from_utf8(bytes).map_err(|_| invalid("invalid UTF-8"))
+    }
+
+    fn key_event(&mut self) -> io::Result<KeyEvent> {
+        let code = self.u8()?;
+        let ch = self.u32()?;
+        let key = match code {
+            0 => Key::Char(char::from_u32(ch).ok_or_else(|| invalid("invalid char"))?),
+            1 => Key::Space,
+            2 => Key::Enter,
+            3 => Key::Backspace,
+            4 => Key::Delete,
+            5 => Key::Esc,
+            6 => Key::Tab,
+            7 => Key::Left,
+            8 => Key::Right,
+            9 => Key::Up,
+            10 => Key::Down,
+            11 => Key::Home,
+            12 => Key::End,
+            13 => Key::PageUp,
+            14 => Key::PageDown,
+            c => return Err(invalid_owned(format!("unknown key code {c}"))),
+        };
+        let mods = self.u8()?;
+        if mods & !0b1111 != 0 {
+            return Err(invalid("unknown modifier bits"));
+        }
+        Ok(KeyEvent {
+            key,
+            shift: mods & 1 != 0,
+            ctrl: mods & 2 != 0,
+            alt: mods & 4 != 0,
+            caps_lock: mods & 8 != 0,
+        })
+    }
+
+    fn effect(&mut self) -> io::Result<Effect> {
+        Ok(match self.u8()? {
+            tag::E_PREEDIT => {
+                let n = self.u32()? as usize;
+                let mut segments = Vec::with_capacity(n.min(64));
+                for _ in 0..n {
+                    segments.push(PreeditSegment {
+                        text: self.string()?,
+                        syllables: self.u32()?,
+                        pinned: self.bool()?,
+                    });
+                }
+                Effect::Preedit(Preedit {
+                    segments,
+                    cursor: self.u32()?,
+                    pending: self.string()?,
+                })
+            }
+            tag::E_COMMIT => Effect::Commit(self.string()?),
+            tag::E_PASS_THROUGH => Effect::PassThrough,
+            t => return Err(invalid_owned(format!("unknown effect tag {t}"))),
+        })
+    }
+
+    fn finish(&self) -> io::Result<()> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid("trailing bytes"))
+        }
+    }
+}
+
+fn invalid(msg: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+fn invalid_owned(msg: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_preedit() -> Preedit {
+        Preedit {
+            segments: vec![
+                PreeditSegment {
+                    text: "你好".into(),
+                    syllables: 2,
+                    pinned: false,
+                },
+                PreeditSegment {
+                    text: "ㄅㄚ".into(),
+                    syllables: 1,
+                    pinned: true,
+                },
+            ],
+            cursor: 3,
+            pending: "ㄋㄧ".into(),
+        }
+    }
+
+    #[test]
+    fn requests_round_trip() {
+        let event = KeyEvent {
+            key: Key::Char('ㄅ'),
+            shift: true,
+            ctrl: false,
+            alt: true,
+            caps_lock: true,
+        };
+        let reqs = [
+            Request::Hello { version: VERSION },
+            Request::CreateContext { context: 7 },
+            Request::DestroyContext { context: 7 },
+            Request::Reset { context: u32::MAX },
+            Request::TestKey { context: 1, event },
+            Request::Key {
+                context: 2,
+                event: KeyEvent::plain(Key::PageDown),
+            },
+        ];
+        for req in reqs {
+            assert_eq!(decode_request(&encode_request(&req)).unwrap(), req);
+        }
+    }
+
+    #[test]
+    fn responses_round_trip() {
+        let resps = [
+            Response::Hello {
+                version: VERSION,
+                engine: "ime-engine 0.0.1".into(),
+            },
+            Response::Ok,
+            Response::TestKey { accepted: true },
+            Response::Effects(vec![
+                Effect::Commit("市場".into()),
+                Effect::Preedit(sample_preedit()),
+                Effect::PassThrough,
+            ]),
+            Response::Effects(vec![]),
+            Response::Error("no such context".into()),
+        ];
+        for resp in resps {
+            assert_eq!(decode_response(&encode_response(&resp)).unwrap(), resp);
+        }
+    }
+
+    #[test]
+    fn frames_round_trip_over_a_stream() {
+        let mut buf = Vec::new();
+        send_request(&mut buf, &Request::Hello { version: 1 }).unwrap();
+        send_response(&mut buf, &Response::Ok).unwrap();
+        let mut r = buf.as_slice();
+        assert_eq!(recv_request(&mut r).unwrap(), Request::Hello { version: 1 });
+        assert_eq!(recv_response(&mut r).unwrap(), Response::Ok);
+        assert_eq!(
+            read_frame(&mut r).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    fn malformed_messages_are_rejected() {
+        assert!(decode_request(&[]).is_err());
+        assert!(decode_request(&[99]).is_err(), "unknown tag");
+        assert!(decode_request(&[tag::HELLO, 1, 0]).is_err(), "truncated");
+        let mut extra = encode_request(&Request::Reset { context: 1 });
+        extra.push(0);
+        assert!(decode_request(&extra).is_err(), "trailing bytes");
+        // 損壞的長度欄位不能讓對方配置大量記憶體。
+        let huge = (MAX_FRAME as u32 + 1).to_le_bytes();
+        assert!(read_frame(&mut huge.as_slice()).is_err());
+        // 無效的字元碼點。
+        let mut bad = vec![tag::KEY];
+        bad.extend_from_slice(&1u32.to_le_bytes());
+        bad.push(0);
+        bad.extend_from_slice(&0xD800u32.to_le_bytes());
+        bad.push(0);
+        assert!(decode_request(&bad).is_err());
+    }
+
+    #[test]
+    fn preedit_display_appends_pending_symbols() {
+        assert_eq!(sample_preedit().display(), "你好ㄅㄚㄋㄧ");
+        assert!(Preedit::default().is_empty());
+    }
+}

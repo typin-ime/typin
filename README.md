@@ -14,6 +14,7 @@ crates/
   neural/   小型語言模型推論（INT8、KV cache）
   learn/    使用者層：計數、修正、衰減、上限
   engine/   常駐引擎程序：IPC、狀態機、載入模型與詞庫
+  protocol/ 薄殼與引擎之間的 IPC 協定（Seam B）
   tsf/      Windows TSF 薄殼 DLL 與候選窗
   bench/    評測基準 CLI
   tools/    資料管線：語料清洗、G2P、詞頻、模型匯出
@@ -40,6 +41,19 @@ cargo run --release -p ime-bench -- type "su3cl3"
 `type` 走完整的組字狀態機（大千按鍵 → 音節 → 整句首選 → Enter 送出），並在 stderr 印出斷詞與每鍵延遲。
 
 `build-dict` 會同時寫出 `data/base.dict.NOTICE.txt`（授權與出處），詞庫檔散佈時必須附上。
+
+### 在 Windows 上試打（開發用安裝）
+
+先照上面建好 `data/base.dict`，然後：
+
+```powershell
+./scripts/tsf-install.ps1     # 建置、裝到 C:\Program Files\Typin、註冊並加進輸入法清單（跳一次 UAC）
+./scripts/tsf-uninstall.ps1   # 取消註冊、從清單移除、刪除安裝目錄（跳一次 UAC）
+```
+
+裝好後在記事本按 Win+Space 切到「Typin」，用大千配列打字、Enter 送出。
+第一次用時薄殼會在背景啟動 `ime-engine.exe`，之後同一個登入工作階段的所有程式共用它。
+目前只有組字區與送出，還沒有候選窗；只裝 64 位元 DLL。
 
 ### 評測
 

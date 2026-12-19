@@ -1,0 +1,136 @@
+//! `regsvr32` 用的註冊與取消註冊：COM 類別、TSF 輸入法設定檔與類別。
+
+use std::path::Path;
+
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoUninitialize,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
+use windows::Win32::UI::TextServices::{
+    CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD,
+    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, ITfCategoryMgr,
+    ITfInputProcessorProfileMgr,
+};
+use windows_core::{GUID, Result};
+
+use crate::{CLSID, DISPLAY_NAME, LANGID_ZH_TW, PROFILE};
+
+/// 鍵盤輸入法；可在 Windows 市集 App 與系統匣使用。
+const CATEGORIES: [GUID; 3] = [
+    GUID_TFCAT_TIP_KEYBOARD,
+    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+    GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+];
+
+fn clsid_key() -> String {
+    format!(r"SOFTWARE\Classes\CLSID\{{{CLSID:?}}}")
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+/// 呼叫期間保持 COM 已初始化。宿主（regsvr32）已初始化過時沿用它的設定。
+struct Com(bool);
+
+impl Com {
+    fn init() -> Self {
+        // SAFETY: 與下面的 CoUninitialize 成對。
+        Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: 對應上面成功的 CoInitializeEx。
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+pub fn register(dll: &Path) -> Result<()> {
+    let dll = dll.to_string_lossy();
+    let key = windows_registry::LOCAL_MACHINE.create(clsid_key())?;
+    key.set_string("", DISPLAY_NAME)?;
+    let server = key.create("InprocServer32")?;
+    server.set_string("", &*dll)?;
+    server.set_string("ThreadingModel", "Apartment")?;
+
+    let _com = Com::init();
+    // SAFETY: 標準的 TSF 系統物件，參數都是有效的 GUID 與字串。
+    unsafe {
+        let profiles: ITfInputProcessorProfileMgr =
+            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
+        profiles.RegisterProfile(
+            &CLSID,
+            LANGID_ZH_TW,
+            &PROFILE,
+            &wide(DISPLAY_NAME),
+            &wide(&dll),
+            0,
+            HKL::default(),
+            0,
+            true,
+            0,
+        )?;
+        let categories: ITfCategoryMgr =
+            CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
+        for category in &CATEGORIES {
+            categories.RegisterCategory(&CLSID, category, &CLSID)?;
+        }
+    }
+    Ok(())
+}
+
+/// 盡量把每一步都做完：前一步失敗（例如本來就沒註冊）不影響後面的清理。
+pub fn unregister() -> Result<()> {
+    let _com = Com::init();
+    let mut first_error = None;
+    let mut note = |r: Result<()>| {
+        if let Err(e) = r {
+            first_error.get_or_insert(e);
+        }
+    };
+    // SAFETY: 同 register。
+    unsafe {
+        match CoCreateInstance::<_, ITfCategoryMgr>(
+            &CLSID_TF_CategoryMgr,
+            None,
+            CLSCTX_INPROC_SERVER,
+        ) {
+            Ok(categories) => {
+                for category in &CATEGORIES {
+                    let _ = categories.UnregisterCategory(&CLSID, category, &CLSID);
+                }
+            }
+            Err(e) => note(Err(e)),
+        }
+        match CoCreateInstance::<_, ITfInputProcessorProfileMgr>(
+            &CLSID_TF_InputProcessorProfiles,
+            None,
+            CLSCTX_INPROC_SERVER,
+        ) {
+            Ok(profiles) => note(profiles.UnregisterProfile(&CLSID, LANGID_ZH_TW, &PROFILE, 0)),
+            Err(e) => note(Err(e)),
+        }
+    }
+    note(windows_registry::LOCAL_MACHINE.remove_tree(clsid_key()));
+    first_error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clsid_key_uses_registry_guid_format() {
+        let key = clsid_key();
+        assert!(key.starts_with(r"SOFTWARE\Classes\CLSID\{"), "{key}");
+        assert!(key.ends_with('}'), "{key}");
+        let guid = &key[key.len() - 37..key.len() - 1];
+        assert_eq!(guid.len(), 36, "{key}");
+        assert_eq!(guid.matches('-').count(), 4, "{key}");
+    }
+}

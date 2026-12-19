@@ -1,0 +1,298 @@
+//! Seam B 整合測試：啟動真的引擎程序，假客戶端經 named pipe 握手、送按鍵、檢查效果。
+#![cfg(windows)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use ime_core::{DictBuilder, Syllable, Variant};
+use ime_protocol::client::{Client, Handshake};
+use ime_protocol::{Effect, Key, KeyEvent, Request, Response, VERSION};
+
+const CONTEXT: u32 = 1;
+
+fn unique(kind: &str) -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    format!(
+        "typin-test-{kind}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn test_dict() -> PathBuf {
+    let syl =
+        |s: &str| -> Vec<Syllable> { s.split_whitespace().map(|x| x.parse().unwrap()).collect() };
+    let mut b = DictBuilder::new();
+    b.add_phrase("你", &syl("ㄋㄧˇ"), -2.5, Variant::Primary);
+    b.add_phrase("好", &syl("ㄏㄠˇ"), -2.4, Variant::Primary);
+    b.add_phrase("你好", &syl("ㄋㄧˇ ㄏㄠˇ"), -4.0, Variant::Primary);
+    b.add_phrase("是", &syl("ㄕˋ"), -1.5, Variant::Primary);
+    b.add_phrase("市", &syl("ㄕˋ"), -3.5, Variant::Primary);
+    b.add_phrase("場", &syl("ㄔㄤˇ"), -3.0, Variant::Primary);
+    b.add_bigram("市", "場", -0.3);
+    let path = std::env::temp_dir().join(format!("{}.dict", unique("dict")));
+    std::fs::write(&path, b.build()).unwrap();
+    path
+}
+
+/// 測試結束時一定收掉的引擎程序。
+struct Engine {
+    child: Child,
+    pipe: String,
+}
+
+impl Engine {
+    fn start(dict: &Path) -> Self {
+        let pipe = format!(r"\\.\pipe\{}", unique("engine"));
+        let child = spawn(dict, &pipe);
+        Self { child, pipe }
+    }
+
+    fn connect(&self) -> Client {
+        Client::connect(&self.pipe, Duration::from_secs(10)).expect("engine did not come up")
+    }
+
+    /// 連上、握手、建立一個輸入情境。
+    fn session(&self) -> Client {
+        let mut c = self.connect();
+        assert!(matches!(c.handshake().unwrap(), Handshake::Ready { .. }));
+        assert_eq!(
+            c.call(&Request::CreateContext { context: CONTEXT })
+                .unwrap(),
+            Response::Ok
+        );
+        c
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn spawn(dict: &Path, pipe: &str) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_ime-engine"))
+        .arg("--dict")
+        .arg(dict)
+        .arg("--pipe")
+        .arg(pipe)
+        .spawn()
+        .unwrap()
+}
+
+fn key(c: &mut Client, key: Key) -> Vec<Effect> {
+    match c
+        .call(&Request::Key {
+            context: CONTEXT,
+            event: KeyEvent::plain(key),
+        })
+        .unwrap()
+    {
+        Response::Effects(e) => e,
+        other => panic!("unexpected response {other:?}"),
+    }
+}
+
+/// 打一串大千按鍵再按 Enter，回傳送出的文字。
+fn type_sentence(c: &mut Client, keys: &str) -> String {
+    for ch in keys.chars() {
+        let k = if ch == ' ' { Key::Space } else { Key::Char(ch) };
+        key(c, k);
+    }
+    key(c, Key::Enter)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Commit(t) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn types_and_commits_a_sentence() {
+    let dict = test_dict();
+    let engine = Engine::start(&dict);
+    let mut c = engine.session();
+
+    let effects = key(&mut c, Key::Char('s'));
+    let Some(Effect::Preedit(p)) = effects.last() else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(p.pending, "ㄋ");
+
+    assert_eq!(type_sentence(&mut c, "u3cl3"), "你好");
+    assert_eq!(type_sentence(&mut c, "g4t;3"), "市場");
+    // 空組字區時，無關的鍵交還宿主。
+    assert_eq!(key(&mut c, Key::Enter), vec![Effect::PassThrough]);
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+}
+
+#[test]
+fn test_key_matches_key() {
+    let dict = test_dict();
+    let engine = Engine::start(&dict);
+    let mut c = engine.session();
+    // 依序送出，前面的鍵會改變狀態：'s' 之後組字區非空，連 '[' 也要吞下。
+    for (k, accepted) in [
+        (Key::Char('['), false),
+        (Key::Enter, false),
+        (Key::Char('s'), true),
+        (Key::Char('['), true),
+    ] {
+        let resp = c
+            .call(&Request::TestKey {
+                context: CONTEXT,
+                event: KeyEvent::plain(k),
+            })
+            .unwrap();
+        assert_eq!(resp, Response::TestKey { accepted }, "{k:?}");
+        let passed = key(&mut c, k) == vec![Effect::PassThrough];
+        assert_eq!(passed, !accepted, "{k:?}");
+    }
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+}
+
+#[test]
+fn version_mismatch_is_reported_then_closed() {
+    let dict = test_dict();
+    let engine = Engine::start(&dict);
+    // 不走 Client 的握手，自己送一個錯的版本。
+    let mut c = engine.connect();
+    match c
+        .call(&Request::Hello {
+            version: VERSION + 1,
+        })
+        .unwrap()
+    {
+        Response::Hello { version, .. } => assert_eq!(version, VERSION),
+        other => panic!("{other:?}"),
+    }
+    // 引擎在回應後關閉連線。
+    assert!(c.call(&Request::Reset { context: CONTEXT }).is_err());
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+}
+
+#[test]
+fn second_engine_on_the_same_pipe_exits() {
+    let dict = test_dict();
+    let engine = Engine::start(&dict);
+    drop(engine.connect()); // 確定第一個已經擁有 pipe。
+    let mut second = spawn(&dict, &engine.pipe);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(s) = second.try_wait().unwrap() {
+            break s;
+        }
+        assert!(Instant::now() < deadline, "second engine kept running");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(status.success());
+    // 第一個照常服務。
+    let mut c = engine.session();
+    assert_eq!(type_sentence(&mut c, "su3cl3"), "你好");
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+}
+
+#[test]
+fn clients_are_served_concurrently() {
+    let dict = test_dict();
+    let engine = Engine::start(&dict);
+    let mut a = engine.session();
+    let mut b = engine.session();
+    // 兩條連線各自的情境 1 互不干擾。
+    key(&mut a, Key::Char('s'));
+    assert_eq!(type_sentence(&mut b, "g4t;3"), "市場");
+    assert_eq!(type_sentence(&mut a, "u3cl3"), "你好");
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+}
+
+fn percentile(sorted: &[Duration], p: f64) -> Duration {
+    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
+}
+
+/// 量一個按鍵的來回延遲（客戶端送出到收到效果），印出 p50 / p99。
+fn measure(c: &mut Client, sentences: &[&str], rounds: usize) -> (Duration, Duration) {
+    let mut samples = Vec::new();
+    for _ in 0..rounds {
+        for s in sentences {
+            for ch in s.chars().chain(Some('\n')) {
+                let k = match ch {
+                    ' ' => Key::Space,
+                    '\n' => Key::Enter,
+                    c => Key::Char(c),
+                };
+                let start = Instant::now();
+                key(c, k);
+                samples.push(start.elapsed());
+            }
+        }
+    }
+    samples.sort();
+    (percentile(&samples, 0.5), percentile(&samples, 0.99))
+}
+
+#[test]
+fn key_round_trip_latency() {
+    let dict = test_dict();
+    let engine = Engine::start(&dict);
+    let mut c = engine.session();
+    measure(&mut c, &["su3cl3"], 50); // 暖身
+    let (p50, p99) = measure(&mut c, &["su3cl3", "g4t;3"], 500);
+    println!("Seam B 按鍵來回（測試詞庫）：p50 {p50:?}，p99 {p99:?}");
+
+    // TestKey 幾乎不做事，量到的就是 IPC 本身的來回成本（ADR 0003 預算的對象）。
+    let mut samples: Vec<Duration> = (0..5000)
+        .map(|_| {
+            let start = Instant::now();
+            c.call(&Request::TestKey {
+                context: CONTEXT,
+                event: KeyEvent::plain(Key::Char('s')),
+            })
+            .unwrap();
+            start.elapsed()
+        })
+        .collect();
+    samples.sort();
+    let (t50, t99) = (percentile(&samples, 0.5), percentile(&samples, 0.99));
+    println!("Seam B IPC 來回（TestKey）：p50 {t50:?}，p99 {t99:?}");
+    // 預算是 0.1 ms；CI 機器吵雜，這裡只擋明顯的退化，實際數字記在文件裡。
+    assert!(p50 < Duration::from_millis(1), "p50 {p50:?}");
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+}
+
+/// 用真實詞庫量延遲；沒有 data/base.dict 時略過。
+#[test]
+fn key_round_trip_latency_with_real_dict() {
+    let dict = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/base.dict");
+    if !dict.exists() {
+        eprintln!("略過：沒有 {}", dict.display());
+        return;
+    }
+    let engine = Engine::start(&dict);
+    let mut c = engine.session();
+    // 長句才會讓解碼成本顯現出來。
+    let keys = |zhuyin: &str| -> String {
+        zhuyin
+            .split_whitespace()
+            .map(|s| ime_core::daqian_keys(&s.parse().unwrap()))
+            .collect()
+    };
+    let owned = [
+        keys("ㄐㄧㄣ ㄊㄧㄢ ㄊㄧㄢ ㄑㄧˋ ㄏㄣˇ ㄏㄠˇ ㄨㄛˇ ㄇㄣ˙ ㄧˋ ㄑㄧˇ ㄑㄩˋ ㄔ ㄈㄢˋ"),
+        keys("ㄊㄞˊ ㄅㄟˇ ㄕˋ ㄉㄜ˙ ㄐㄧㄠ ㄊㄨㄥ ㄧˊ ㄓˊ ㄏㄣˇ ㄩㄥˇ ㄐㄧˇ"),
+    ];
+    let sentences: Vec<&str> = owned.iter().map(String::as_str).collect();
+    measure(&mut c, &sentences, 20);
+    let (p50, p99) = measure(&mut c, &sentences, 200);
+    println!("Seam B 按鍵來回（真實詞庫）：p50 {p50:?}，p99 {p99:?}");
+}

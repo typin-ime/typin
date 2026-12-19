@@ -1,0 +1,13 @@
+[package]
+name = "ime-protocol"
+description = "TSF 薄殼與引擎程序之間的 IPC 協定（Seam B）：訊息、編解碼、named pipe 客戶端。不含任何選字邏輯。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_System_RemoteDesktop", "Win32_System_Threading"] }
+
+[lints]
+workspace = true

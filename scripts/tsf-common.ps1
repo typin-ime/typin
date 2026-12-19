@@ -1,0 +1,59 @@
+# tsf-install.ps1 與 tsf-uninstall.ps1 共用的設定與函式（以 dot-source 載入）。
+
+$Root = Resolve-Path (Join-Path $PSScriptRoot '..')
+$InstallDir = Join-Path $env:ProgramFiles 'Typin Dev'
+# 與 crates/tsf/src/lib.rs 的 CLSID、PROFILE 一致。
+$Clsid = '{ACA3C062-7FD5-4018-9366-9AD488F2158E}'
+$ProfileGuid = '{CBA806E1-1C14-48AB-B35D-5D1584AD0598}'
+$Artifacts = @(
+    (Join-Path $Root 'target\release\ime_tsf.dll'),
+    (Join-Path $Root 'target\release\ime-engine.exe'),
+    (Join-Path $Root 'data\base.dict')
+)
+
+function Invoke-Native {
+    $exe, $rest = $args
+    & $exe @rest
+    if ($LASTEXITCODE -ne 0) { throw "$exe $rest failed ($LASTEXITCODE)" }
+}
+
+# regsvr32 是視窗程式，PowerShell 不會等它；用 Start-Process 等它結束並檢查結果。
+function Invoke-Regsvr32([string]$Dll, [switch]$Unregister) {
+    $argv = @('/s')
+    if ($Unregister) { $argv += '/u' }
+    $argv += "`"$Dll`""
+    $p = Start-Process regsvr32 -ArgumentList $argv -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw "regsvr32 $argv failed ($($p.ExitCode))" }
+}
+
+# 以系統管理員身分在新視窗重新執行目前的腳本，等它結束。
+function Start-ElevatedSelf([string]$Script, [string[]]$Arguments) {
+    $shell = (Get-Process -Id $PID).Path
+    $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Script`"") + $Arguments
+    $p = Start-Process $shell -Verb RunAs -Wait -PassThru -ArgumentList $argv
+    if ($p.ExitCode -ne 0) { throw "系統管理員步驟失敗（$($p.ExitCode)），細節見剛才的視窗。" }
+}
+
+# 系統管理員視窗裡執行；失敗時停住讓使用者看得到錯誤。
+function Invoke-Elevated([scriptblock]$Body) {
+    try {
+        & $Body
+    } catch {
+        Write-Host $_ -ForegroundColor Red
+        Read-Host '失敗了，按 Enter 關閉'
+        exit 1
+    }
+}
+
+# 把輸入法加進（或移出）目前使用者的輸入法清單。
+function Set-InputMethod([switch]$Install, [switch]$Uninstall) {
+    if (-not ('Typin.Input' -as [type])) {
+        Add-Type -Namespace Typin -Name Input -MemberDefinition @'
+[DllImport("input.dll", CharSet = CharSet.Unicode)]
+public static extern bool InstallLayoutOrTip(string profile, uint flags);
+'@
+    }
+    $ILOT_UNINSTALL = 0x1
+    $flags = if ($Uninstall) { $ILOT_UNINSTALL } else { 0 }
+    [Typin.Input]::InstallLayoutOrTip("0404:$Clsid$ProfileGuid", $flags)
+}

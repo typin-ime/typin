@@ -1,0 +1,49 @@
+# 開發用安裝：建置 TSF 薄殼與引擎，裝到 Program Files，註冊成「中文（台灣）」的輸入法，
+# 並加進目前使用者的輸入法清單。複製與註冊需要系統管理員權限，會跳出一次 UAC。
+#
+#   pwsh scripts/tsf-install.ps1            # 建置 release 後安裝
+#   pwsh scripts/tsf-install.ps1 -NoBuild   # 直接用現有的 target/release 產物
+#
+# 需要先有 data/base.dict（cargo run -p ime-tools --release -- build-dict）。
+# 只裝 64 位元 DLL：32 位元的程式暫時用不到這個輸入法。
+# 移除：pwsh scripts/tsf-uninstall.ps1
+
+param(
+    [switch]$NoBuild,
+    # 內部使用：以系統管理員身分重新執行自己，負責複製與註冊。
+    [switch]$Elevated
+)
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'tsf-common.ps1')
+
+if ($Elevated) {
+    Invoke-Elevated {
+        # 舊的引擎還在跑的話先停掉，否則換不掉執行檔，新的 DLL 也會連到舊引擎。
+        Get-Process -Name ime-engine -ErrorAction SilentlyContinue | Stop-Process -Force
+        New-Item -ItemType Directory -Force $InstallDir | Out-Null
+        # 已載入的 DLL 不能覆蓋但可以改名：把舊的移開，下次安裝時再刪。
+        Get-ChildItem $InstallDir -Filter 'ime_tsf.dll.old-*' | Remove-Item -ErrorAction SilentlyContinue
+        $dll = Join-Path $InstallDir 'ime_tsf.dll'
+        if (Test-Path $dll) {
+            Rename-Item $dll "ime_tsf.dll.old-$(Get-Date -Format yyyyMMddHHmmss)"
+        }
+        foreach ($f in $Artifacts) { Copy-Item $f $InstallDir -Force }
+        Invoke-Regsvr32 $dll
+    }
+    return
+}
+
+if (-not $NoBuild) {
+    Invoke-Native cargo build --release -p ime-engine -p ime-tsf
+}
+foreach ($f in $Artifacts) {
+    if (-not (Test-Path $f)) { throw "找不到 $f" }
+}
+
+Start-ElevatedSelf -Script $PSCommandPath -Arguments @('-Elevated')
+# 加進目前使用者的輸入法清單；必須以使用者本人（非系統管理員視窗）執行才會加到對的帳號。
+if (-not (Set-InputMethod -Install)) { throw 'InstallLayoutOrTip 失敗' }
+
+Write-Host "已安裝到 $InstallDir。"
+Write-Host '在記事本按 Win+Space 切到「Typin」即可打字；組字區按 Enter 送出。'

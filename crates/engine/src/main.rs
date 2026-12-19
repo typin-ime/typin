@@ -1,5 +1,121 @@
-//! 常駐引擎程序（ADR 0003）。目前只是佔位，等 TSF hello world 時接上 IPC。
+//! 常駐引擎程序（ADR 0003）：每個使用者工作階段一個，經 named pipe 服務所有 TSF 薄殼。
+//!
+//! 用法：`ime-engine [--dict PATH] [--pipe NAME]`。預設詞庫是執行檔旁的 `base.dict`，
+//! 預設 pipe 是 [`ime_protocol::client::pipe_name`]。同一個 pipe 已經有引擎在跑時直接結束。
 
-fn main() {
-    eprintln!("ime-engine: not implemented yet");
+mod session;
+
+#[cfg(windows)]
+mod pipe;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[cfg(windows)]
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("ime-engine: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn main() -> ExitCode {
+    eprintln!("ime-engine: only Windows is supported for now");
+    ExitCode::FAILURE
+}
+
+struct Args {
+    dict: PathBuf,
+    pipe: String,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut dict = None;
+    let mut pipe = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(flag) = args.next() {
+        let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--dict" => dict = Some(PathBuf::from(value()?)),
+            "--pipe" => pipe = Some(value()?),
+            _ => return Err(format!("unknown argument {flag}")),
+        }
+    }
+    let dict = match dict {
+        Some(d) => d,
+        None => {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            exe.with_file_name("base.dict")
+        }
+    };
+    #[cfg(windows)]
+    let pipe = pipe.unwrap_or_else(ime_protocol::client::pipe_name);
+    #[cfg(not(windows))]
+    let pipe = pipe.unwrap_or_default();
+    Ok(Args { dict, pipe })
+}
+
+#[cfg(windows)]
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    use ime_core::BaseDict;
+
+    let args = parse_args()?;
+    let Some(mut server) = pipe::PipeServer::bind(&args.pipe)? else {
+        // 另一個引擎已經在服務這個工作階段。
+        return Ok(());
+    };
+    let file =
+        std::fs::File::open(&args.dict).map_err(|e| format!("{}: {e}", args.dict.display()))?;
+    // SAFETY: 詞庫檔在執行期間不會被修改；若被外部改寫，最壞情況是查詢結果錯誤或 panic。
+    let map = unsafe { memmap2::Mmap::map(&file)? };
+    // 詞庫在整個程序存活期間共用，所以直接讓它活到程序結束。
+    let map: &'static memmap2::Mmap = Box::leak(Box::new(map));
+    let dict = BaseDict::from_bytes(map)?;
+
+    loop {
+        match server.accept() {
+            Ok(conn) => {
+                std::thread::spawn(move || serve(conn, dict));
+            }
+            Err(e) => {
+                eprintln!("ime-engine: accept failed: {e}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn serve(mut conn: std::fs::File, dict: ime_core::BaseDict<'static>) {
+    use ime_protocol::{Response, recv_request, send_response};
+    use session::{Flow, Session};
+    use std::io::ErrorKind;
+
+    let mut session = Session::new(dict);
+    loop {
+        let (resp, flow) = match recv_request(&mut conn) {
+            Ok(req) => session.handle(req),
+            // 客戶端關閉連線（宿主程式結束、輸入法被停用）。
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => return,
+            Err(e) if e.kind() == ErrorKind::InvalidData => {
+                (Response::Error(e.to_string()), Flow::Close)
+            }
+            Err(e) => {
+                eprintln!("ime-engine: read failed: {e}");
+                return;
+            }
+        };
+        if send_response(&mut conn, &resp).is_err() {
+            return;
+        }
+        if flow == Flow::Close {
+            // 等客戶端讀完最後一個回應再關閉，否則它可能讀不到。
+            let _ = conn.sync_all();
+            return;
+        }
+    }
 }

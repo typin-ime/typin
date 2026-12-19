@@ -30,3 +30,6 @@ jobs:
       - name: 測試
         # 真實詞庫的冒煙測試需要 data/base.dict，CI 上沒有，會自動略過。
         run: cargo test --workspace
+      - name: 引擎不依賴網路 crate（ADR 0007）
+        shell: pwsh
+        run: ./scripts/check-engine-offline.ps1

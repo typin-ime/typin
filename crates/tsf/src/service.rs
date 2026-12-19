@@ -244,7 +244,8 @@ impl ITfEditSession_Impl for EditSession_Impl {
             match effect {
                 Effect::Commit(text) => inner.commit(ec, text)?,
                 Effect::Preedit(p) => inner.show(ec, p)?,
-                Effect::PassThrough => {}
+                // 候選窗還沒畫出來；選字照常運作，只是看不到候選。
+                Effect::PassThrough | Effect::Candidates(_) | Effect::HideCandidates => {}
             }
         }
         Ok(())

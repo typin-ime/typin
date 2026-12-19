@@ -15,7 +15,7 @@ pub mod client;
 use std::io::{self, Read, Write};
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -127,9 +127,57 @@ impl Preedit {
     }
 }
 
+/// 一個候選：取代組字區中 `[start, start + syllables)` 的詞。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub text: String,
+    pub start: u32,
+    pub syllables: u32,
+}
+
+/// 候選窗的完整狀態，足以畫候選窗、提供 TSF 候選清單 UI element 與螢幕報讀器。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateList {
+    /// 全部候選，長詞在前。
+    pub items: Vec<Candidate>,
+    /// 選取的候選在 `items` 中的索引；目前頁由它決定。
+    pub selected: u32,
+    pub page_size: u32,
+}
+
+impl CandidateList {
+    /// 目前頁（0 起算）。
+    pub fn page(&self) -> usize {
+        (self.selected / self.page_size.max(1)) as usize
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.items.len().div_ceil(self.page_size.max(1) as usize)
+    }
+
+    /// 目前頁的候選。
+    pub fn page_items(&self) -> &[Candidate] {
+        let size = self.page_size.max(1) as usize;
+        let start = (self.page() * size).min(self.items.len());
+        &self.items[start..(start + size).min(self.items.len())]
+    }
+
+    pub fn has_previous_page(&self) -> bool {
+        self.page() > 0
+    }
+
+    pub fn has_next_page(&self) -> bool {
+        self.page() + 1 < self.page_count()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     Preedit(Preedit),
+    /// 候選窗開著時，每個被處理的按鍵都附上完整狀態。
+    Candidates(CandidateList),
+    /// 候選窗在這個按鍵關閉。
+    HideCandidates,
     Commit(String),
     PassThrough,
 }
@@ -238,6 +286,8 @@ mod tag {
     pub const E_PREEDIT: u8 = 1;
     pub const E_COMMIT: u8 = 2;
     pub const E_PASS_THROUGH: u8 = 3;
+    pub const E_CANDIDATES: u8 = 4;
+    pub const E_HIDE_CANDIDATES: u8 = 5;
 }
 
 pub fn encode_request(req: &Request) -> Vec<u8> {
@@ -402,6 +452,18 @@ fn put_effect(w: &mut Vec<u8>, e: &Effect) {
             put_str(w, text);
         }
         Effect::PassThrough => w.push(tag::E_PASS_THROUGH),
+        Effect::Candidates(list) => {
+            w.push(tag::E_CANDIDATES);
+            put_u32(w, list.items.len() as u32);
+            for c in &list.items {
+                put_str(w, &c.text);
+                put_u32(w, c.start);
+                put_u32(w, c.syllables);
+            }
+            put_u32(w, list.selected);
+            put_u32(w, list.page_size);
+        }
+        Effect::HideCandidates => w.push(tag::E_HIDE_CANDIDATES),
     }
 }
 
@@ -493,6 +555,28 @@ impl Reader<'_> {
             }
             tag::E_COMMIT => Effect::Commit(self.string()?),
             tag::E_PASS_THROUGH => Effect::PassThrough,
+            tag::E_CANDIDATES => {
+                let n = self.u32()? as usize;
+                let mut items = Vec::with_capacity(n.min(256));
+                for _ in 0..n {
+                    items.push(Candidate {
+                        text: self.string()?,
+                        start: self.u32()?,
+                        syllables: self.u32()?,
+                    });
+                }
+                let selected = self.u32()?;
+                let page_size = self.u32()?;
+                if page_size == 0 || (selected as usize) >= items.len() {
+                    return Err(invalid("invalid candidate list"));
+                }
+                Effect::Candidates(CandidateList {
+                    items,
+                    selected,
+                    page_size,
+                })
+            }
+            tag::E_HIDE_CANDIDATES => Effect::HideCandidates,
             t => return Err(invalid_owned(format!("unknown effect tag {t}"))),
         })
     }
@@ -575,6 +659,8 @@ mod tests {
                 Effect::Commit("市場".into()),
                 Effect::Preedit(sample_preedit()),
                 Effect::PassThrough,
+                Effect::Candidates(sample_candidates()),
+                Effect::HideCandidates,
             ]),
             Response::Effects(vec![]),
             Response::Error("no such context".into()),
@@ -652,6 +738,41 @@ mod tests {
         let unknown = [("ㄅㄚ", 1), ("好", 1)];
         assert_eq!(preedit(&unknown, 1, "").layout(), ("ㄅㄚ好".into(), 2));
         assert_eq!(preedit(&[], 0, "ㄋㄧ").layout(), ("ㄋㄧ".into(), 2));
+    }
+
+    fn sample_candidates() -> CandidateList {
+        let items = (0..23)
+            .map(|i| Candidate {
+                text: format!("詞{i}"),
+                start: if i < 3 { 0 } else { 1 },
+                syllables: if i < 3 { 2 } else { 1 },
+            })
+            .collect();
+        CandidateList {
+            items,
+            selected: 12,
+            page_size: 10,
+        }
+    }
+
+    #[test]
+    fn candidate_pages() {
+        let mut list = sample_candidates();
+        assert_eq!((list.page(), list.page_count()), (1, 3));
+        assert_eq!(list.page_items().len(), 10);
+        assert_eq!(list.page_items()[0].text, "詞10");
+        assert!(list.has_previous_page() && list.has_next_page());
+        list.selected = 22;
+        assert_eq!(list.page_items().len(), 3, "last page is short");
+        assert!(!list.has_next_page());
+    }
+
+    #[test]
+    fn invalid_candidate_lists_are_rejected() {
+        let mut list = sample_candidates();
+        list.selected = 23;
+        let bytes = encode_response(&Response::Effects(vec![Effect::Candidates(list)]));
+        assert!(decode_response(&bytes).is_err(), "selection out of range");
     }
 
     #[test]

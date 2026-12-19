@@ -133,6 +133,28 @@ fn types_and_commits_a_sentence() {
 }
 
 #[test]
+fn candidates_travel_over_the_pipe() {
+    let dict = test_dict();
+    let engine = Engine::start(&dict);
+    let mut c = engine.session();
+    for ch in "g4t;3".chars() {
+        key(&mut c, Key::Char(ch));
+    }
+    key(&mut c, Key::Home);
+    let effects = key(&mut c, Key::Down);
+    let Some(Effect::Candidates(list)) = effects.last() else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(list.items[0].text, "是");
+    assert_eq!(list.page_size, 10);
+    let effects = key(&mut c, Key::Char('1'));
+    assert!(effects.contains(&Effect::HideCandidates));
+    assert_eq!(type_sentence(&mut c, ""), "是場");
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+}
+
+#[test]
 fn test_key_matches_key() {
     let dict = test_dict();
     let engine = Engine::start(&dict);

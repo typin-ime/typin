@@ -4,18 +4,27 @@
 //! 詞庫以 [`Dictionary`] 注入，這裡不碰任何平台 API 或 I/O。
 //!
 //! 目前涵蓋：組音節、整句重算、在游標處插入與刪除音節（左右、Home、End、Backspace、Delete）、
-//! Esc、Enter 送出、超過上限時送出最前段，以及空組字區時把無關按鍵交還宿主。
-//! 選字、候選窗與全形標點由後續 ticket 加上。
+//! Esc、Enter 送出、超過上限時送出最前段、選字（方向鍵下開候選、數字鍵或 Enter 選定、
+//! 翻頁、固定段落）、Tab 換整句，以及空組字區時把無關按鍵交還宿主。
+//! 全形標點與符號表由後續 ticket 加上。
 //!
 //! 游標以音節計，未完成的注音符號永遠在游標處。正在組注音時方向鍵不移動游標，
 //! 免得組到一半的符號跟著跑到別的位置。
+//!
+//! 候選的範圍：游標在句中時是「從游標開始的詞」，游標在句尾時是「在句尾結束的詞」，
+//! 剛打完字直接按方向鍵下就能改最後一個詞。長詞在前，同長度依分數排序。
+//! 候選窗開著時，與選字無關的鍵會先關掉候選窗，再照一般方式處理。
 
-use crate::decoder::{Lattice, Segment};
+use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Segment, phrase_score};
 use crate::dict::Dictionary;
 use crate::keyboard::{KeyResult, SyllableEditor};
 
 /// 組字區最多容納的音節數；超過時自動送出最前面的一段。
 pub const MAX_SYLLABLES: usize = 40;
+/// 候選窗每頁的候選數，對應數字鍵 1–9、0（D4）。
+pub const PAGE_SIZE: usize = 10;
+/// Tab 最多在幾個整句之間輪替。
+pub const MAX_ALTERNATIVES: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -70,8 +79,51 @@ pub struct PreeditSegment {
     pub text: String,
     /// 這段涵蓋的音節數；段與段之間就是斷詞邊界。
     pub syllables: usize,
-    /// 使用者是否已固定這段的選字（選字功能完成前一律為 `false`）。
+    /// 使用者是否已固定這段的選字。
     pub pinned: bool,
+}
+
+/// 一個候選：取代組字區中 `[start, start + syllables)` 的詞。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub text: String,
+    pub start: usize,
+    pub syllables: usize,
+}
+
+/// 候選窗的完整狀態。目前頁由選取位置決定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateList {
+    /// 全部候選，長詞在前。
+    pub items: Vec<Candidate>,
+    /// 選取的候選在 `items` 中的索引。
+    pub selected: usize,
+    pub page_size: usize,
+}
+
+impl CandidateList {
+    /// 目前頁（0 起算）。
+    pub fn page(&self) -> usize {
+        self.selected / self.page_size
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.items.len().div_ceil(self.page_size)
+    }
+
+    /// 目前頁的候選。
+    pub fn page_items(&self) -> &[Candidate] {
+        let start = self.page() * self.page_size;
+        &self.items[start..(start + self.page_size).min(self.items.len())]
+    }
+
+    pub fn has_previous_page(&self) -> bool {
+        self.page() > 0
+    }
+
+    pub fn has_next_page(&self) -> bool {
+        self.page() + 1 < self.page_count()
+    }
 }
 
 /// 組字區的完整快照。
@@ -99,6 +151,10 @@ impl Preedit {
 pub enum Effect {
     /// 組字區內容。
     Preedit(Preedit),
+    /// 候選窗開著：每個被處理的按鍵都附上完整狀態。
+    Candidates(CandidateList),
+    /// 候選窗在這個按鍵關閉。
+    HideCandidates,
     /// 交給宿主插入的文字。
     Commit(String),
     /// 這個按鍵不歸輸入法處理，交還宿主。
@@ -115,6 +171,10 @@ pub struct Composer<D> {
     segments: Vec<Segment>,
     /// 游標位置，以音節計（0 = 最前面，`lattice.len()` = 最後面）。
     cursor: usize,
+    /// 開著的候選窗。
+    candidates: Option<CandidateList>,
+    /// Tab 輪替到第幾個整句（0 = 首選）；網格一改變就歸零。
+    alternative: usize,
 }
 
 impl<D: Dictionary> Composer<D> {
@@ -125,6 +185,8 @@ impl<D: Dictionary> Composer<D> {
             lattice: Lattice::new(),
             segments: Vec::new(),
             cursor: 0,
+            candidates: None,
+            alternative: 0,
         }
     }
 
@@ -164,9 +226,25 @@ impl<D: Dictionary> Composer<D> {
     /// 處理一個按鍵事件。
     pub fn key(&mut self, event: impl Into<KeyEvent>) -> Vec<Effect> {
         let event = event.into();
+        let was_open = self.candidates.is_some();
+        let mut effects = self.handle(event);
+        if was_open && self.candidates.is_none() && effects != [Effect::PassThrough] {
+            effects.push(Effect::HideCandidates);
+        }
+        effects
+    }
+
+    fn handle(&mut self, event: KeyEvent) -> Vec<Effect> {
         let empty = self.is_empty();
         if not_zhuyin(&event) {
             return self.ignore(empty);
+        }
+        if self.candidates.is_some() {
+            if let Some(effects) = self.selection_key(event.key) {
+                return effects;
+            }
+            // 與選字無關的鍵：關掉候選窗，再照一般方式處理。
+            self.candidates = None;
         }
         match event.key {
             Key::Char(c) => self.zhuyin_key(c, empty),
@@ -180,17 +258,17 @@ impl<D: Dictionary> Composer<D> {
                     self.lattice.remove(&self.dict, self.cursor);
                     self.refresh();
                 }
-                vec![self.snapshot()]
+                self.snapshot()
             }
             Key::Delete => {
                 if self.lattice.remove(&self.dict, self.cursor).is_some() {
                     self.refresh();
                 }
-                vec![self.snapshot()]
+                self.snapshot()
             }
             Key::Esc => {
                 self.clear();
-                vec![self.snapshot()]
+                self.snapshot()
             }
             Key::Left | Key::Right | Key::Home | Key::End => {
                 if self.editor.pending().is_empty() {
@@ -201,15 +279,142 @@ impl<D: Dictionary> Composer<D> {
                         _ => self.lattice.len(),
                     };
                 }
-                vec![self.snapshot()]
+                self.snapshot()
             }
-            _ => vec![self.snapshot()],
+            Key::Down => {
+                if self.editor.pending().is_empty() {
+                    self.open_candidates();
+                }
+                self.snapshot()
+            }
+            Key::Tab => {
+                if self.editor.pending().is_empty() {
+                    self.next_alternative();
+                }
+                self.snapshot()
+            }
+            _ => self.snapshot(),
+        }
+    }
+
+    /// 候選窗開著時的按鍵；與選字無關時回傳 `None`。
+    fn selection_key(&mut self, key: Key) -> Option<Vec<Effect>> {
+        let list = self.candidates.as_mut()?;
+        let page_start = list.page() * list.page_size;
+        let last = list.items.len() - 1;
+        match key {
+            Key::Char(c @ '0'..='9') => {
+                let slot = if c == '0' {
+                    9
+                } else {
+                    c as usize - '1' as usize
+                };
+                let index = page_start + slot;
+                if slot < list.page_size && index <= last {
+                    self.choose(index);
+                }
+            }
+            Key::Enter => {
+                let index = list.selected;
+                self.choose(index);
+            }
+            Key::Space | Key::PageDown => {
+                if list.has_next_page() {
+                    list.selected = page_start + list.page_size;
+                }
+            }
+            Key::PageUp => {
+                if list.has_previous_page() {
+                    list.selected = page_start - list.page_size;
+                }
+            }
+            Key::Right | Key::Down => list.selected = (list.selected + 1).min(last),
+            Key::Left | Key::Up => list.selected = list.selected.saturating_sub(1),
+            Key::Esc => self.candidates = None,
+            _ => return None,
+        }
+        Some(self.snapshot())
+    }
+
+    /// 選定一個候選：固定成段落、關閉候選窗、游標移到這段之後。
+    fn choose(&mut self, index: usize) {
+        let Some(list) = self.candidates.take() else {
+            return;
+        };
+        let c = &list.items[index];
+        if self.lattice.pin(&self.dict, c.start, c.syllables, &c.text) {
+            self.refresh();
+            self.cursor = (c.start + c.syllables).min(self.lattice.len());
+        }
+    }
+
+    fn open_candidates(&mut self) {
+        let items = self.candidate_items();
+        if !items.is_empty() {
+            self.candidates = Some(CandidateList {
+                items,
+                selected: 0,
+                page_size: PAGE_SIZE,
+            });
+        }
+    }
+
+    /// 游標處的候選：句中取從游標開始的詞，句尾取在句尾結束的詞；長詞在前。
+    fn candidate_items(&self) -> Vec<Candidate> {
+        let syllables = self.lattice.syllables();
+        let len = syllables.len();
+        let at_end = self.cursor >= len;
+        let room = if at_end { len } else { len - self.cursor };
+        let mut items = Vec::new();
+        for n in (1..=room.min(MAX_WORD_SYLLABLES)).rev() {
+            let start = if at_end { len - n } else { self.cursor };
+            let span = &syllables[start..start + n];
+            let mut phrases = self.dict.phrases(span);
+            phrases.sort_by(|a, b| phrase_score(b).total_cmp(&phrase_score(a)));
+            let before = items.len();
+            for p in phrases {
+                if !items[before..].iter().any(|c: &Candidate| c.text == p.text) {
+                    items.push(Candidate {
+                        text: p.text.to_owned(),
+                        start,
+                        syllables: n,
+                    });
+                }
+            }
+            if n == 1 && items.len() == before {
+                // 查不到的音節：唯一的候選就是注音本身。
+                items.push(Candidate {
+                    text: span[0].to_string(),
+                    start,
+                    syllables: 1,
+                });
+            }
+        }
+        items
+    }
+
+    /// 換成下一個最佳整句；固定段落維持不變（解碼器的硬限制）。
+    fn next_alternative(&mut self) {
+        let best = self.lattice.best();
+        let best_text: String = best.iter().map(|s| s.text.as_str()).collect();
+        let mut alternatives = vec![best];
+        for h in self.lattice.n_best(&self.dict, MAX_ALTERNATIVES) {
+            if alternatives.len() == MAX_ALTERNATIVES {
+                break;
+            }
+            if h.text() != best_text {
+                alternatives.push(h.segments);
+            }
+        }
+        if alternatives.len() > 1 {
+            self.alternative = (self.alternative + 1) % alternatives.len();
+            self.segments = alternatives.swap_remove(self.alternative);
         }
     }
 
     fn zhuyin_key(&mut self, c: char, empty: bool) -> Vec<Effect> {
         match self.editor.key(c) {
-            KeyResult::Absorbed => vec![self.snapshot()],
+            KeyResult::Absorbed => self.snapshot(),
             KeyResult::Completed(syllable) => {
                 self.lattice.insert(&self.dict, self.cursor, syllable);
                 self.cursor += 1;
@@ -218,7 +423,7 @@ impl<D: Dictionary> Composer<D> {
                 if self.lattice.len() > MAX_SYLLABLES {
                     effects.push(self.commit_first_segment());
                 }
-                effects.push(self.snapshot());
+                effects.extend(self.snapshot());
                 effects
             }
             KeyResult::Ignored => self.ignore(empty),
@@ -230,7 +435,7 @@ impl<D: Dictionary> Composer<D> {
         if empty {
             vec![Effect::PassThrough]
         } else {
-            vec![self.snapshot()]
+            self.snapshot()
         }
     }
 
@@ -241,7 +446,7 @@ impl<D: Dictionary> Composer<D> {
         if !text.is_empty() {
             effects.push(Effect::Commit(text));
         }
-        effects.push(self.snapshot());
+        effects.extend(self.snapshot());
         effects
     }
 
@@ -258,31 +463,48 @@ impl<D: Dictionary> Composer<D> {
         self.lattice.clear();
         self.segments.clear();
         self.cursor = 0;
+        self.candidates = None;
+        self.alternative = 0;
     }
 
     fn refresh(&mut self) {
         self.segments = self.lattice.best();
+        self.alternative = 0;
     }
 
-    fn snapshot(&self) -> Effect {
-        let pending = self.editor.pending();
-        Effect::Preedit(Preedit {
-            segments: self
-                .segments
-                .iter()
-                .map(|s| PreeditSegment {
+    /// 組字區快照，候選窗開著時再附上候選。
+    fn snapshot(&self) -> Vec<Effect> {
+        let pins = self.lattice.pins();
+        let mut start = 0;
+        let segments = self
+            .segments
+            .iter()
+            .map(|s| {
+                let pinned = pins
+                    .iter()
+                    .any(|p| p.start == start && p.syllables == s.syllables);
+                start += s.syllables;
+                PreeditSegment {
                     text: s.text.clone(),
                     syllables: s.syllables,
-                    pinned: false,
-                })
-                .collect(),
+                    pinned,
+                }
+            })
+            .collect();
+        let pending = self.editor.pending();
+        let mut effects = vec![Effect::Preedit(Preedit {
+            segments,
             cursor: self.cursor,
             pending: if pending.is_empty() {
                 String::new()
             } else {
                 pending.to_string()
             },
-        })
+        })];
+        if let Some(list) = &self.candidates {
+            effects.push(Effect::Candidates(list.clone()));
+        }
+        effects
     }
 }
 
@@ -309,9 +531,24 @@ mod tests {
         b.add_phrase("你好", &syl("ㄋㄧˇ ㄏㄠˇ"), -4.0, p);
         b.add_phrase("是", &syl("ㄕˋ"), -1.5, p);
         b.add_phrase("市", &syl("ㄕˋ"), -3.5, p);
+        // ㄕˋ 共 14 個字，選字時超過一頁。分數都比「是」「市」低，不影響其他測試的首選。
+        for (i, ch) in "事世視試式室勢適釋示士侍".chars().enumerate() {
+            b.add_phrase(&ch.to_string(), &syl("ㄕˋ"), -5.0 - i as f32 * 0.1, p);
+        }
         b.add_phrase("場", &syl("ㄔㄤˇ"), -3.0, p);
         b.add_bigram("市", "場", -0.3);
         b.build()
+    }
+
+    fn candidates(effects: &[Effect]) -> Option<&CandidateList> {
+        effects.iter().find_map(|e| match e {
+            Effect::Candidates(c) => Some(c),
+            _ => None,
+        })
+    }
+
+    fn texts(list: &CandidateList) -> Vec<&str> {
+        list.items.iter().map(|c| c.text.as_str()).collect()
     }
 
     /// 依序送出按鍵，回傳最後一個事件的效果。
@@ -613,6 +850,226 @@ mod tests {
             MAX_SYLLABLES
         );
         assert!(p.text().starts_with('你'), "{}", p.text());
+    }
+
+    #[test]
+    fn down_at_the_end_lists_words_ending_there_longest_first() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3cl3");
+        let effects = c.key(Key::Down);
+        let list = candidates(&effects).expect("candidate window opens");
+        assert_eq!(texts(list), ["你好", "好"]);
+        assert_eq!((list.items[0].start, list.items[0].syllables), (0, 2));
+        assert_eq!((list.items[1].start, list.items[1].syllables), (1, 1));
+        assert_eq!(list.selected, 0);
+    }
+
+    #[test]
+    fn down_mid_sentence_lists_words_starting_at_the_cursor() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3cl3");
+        c.key(Key::Home);
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list), ["你好", "你"]);
+        assert!(list.items.iter().all(|x| x.start == 0));
+    }
+
+    #[test]
+    fn same_length_candidates_are_ordered_by_score() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "g4");
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(&texts(&list)[..4], ["是", "市", "事", "世"]);
+        assert_eq!(list.items.len(), 14);
+    }
+
+    #[test]
+    fn choosing_pins_the_word_and_moves_the_cursor_past_it() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        assert_eq!(preedit(&press(&mut c, "g4t;3")).text(), "市場");
+        c.key(Key::Home);
+        c.key(Key::Down);
+        // 數字鍵 1 選「是」：固定在第一段，即使「市場」的 bigram 較強也不會被改回去。
+        let effects = c.key(Key::Char('1'));
+        assert!(candidates(&effects).is_none());
+        assert!(effects.contains(&Effect::HideCandidates));
+        let p = preedit(&effects).clone();
+        assert_eq!(p.text(), "是場");
+        assert_eq!(p.cursor, 1, "cursor moves to the next segment");
+        assert!(p.segments[0].pinned);
+        assert!(!p.segments[1].pinned);
+        // 之後再打字，固定的段落不變。
+        c.key(Key::End);
+        let p = preedit(&press(&mut c, "cl3")).clone();
+        assert_eq!(p.text(), "是場好");
+        assert!(p.segments[0].pinned);
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("是場好".into()));
+    }
+
+    #[test]
+    fn space_and_page_keys_turn_pages_without_wrapping() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "g4");
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!((list.page(), list.page_count()), (0, 2));
+        assert_eq!(list.page_items().len(), 10);
+        assert!(list.has_next_page() && !list.has_previous_page());
+
+        // 候選窗開著時，空白鍵是翻頁，不是第一聲。
+        let list = candidates(&c.key(Key::Space)).unwrap().clone();
+        assert_eq!((list.page(), list.selected), (1, 10));
+        assert_eq!(list.page_items().len(), 4);
+        assert_eq!(
+            preedit(&c.key(Key::Space)).text(),
+            "是",
+            "still one syllable"
+        );
+        let list = candidates(&c.key(Key::PageDown)).unwrap().clone();
+        assert_eq!(list.page(), 1, "no wrap past the last page");
+        let list = candidates(&c.key(Key::PageUp)).unwrap().clone();
+        assert_eq!((list.page(), list.selected), (0, 0));
+        let list = candidates(&c.key(Key::PageUp)).unwrap().clone();
+        assert_eq!(list.page(), 0, "no wrap before the first page");
+    }
+
+    #[test]
+    fn digits_pick_from_the_current_page() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        // 第一頁按 0 選第 10 個；第二頁按 1 選第 11 個。
+        let mut c = Composer::new(dict);
+        press(&mut c, "g4");
+        c.key(Key::Down);
+        assert_eq!(preedit(&c.key(Key::Char('0'))).text(), "適");
+        let mut c = Composer::new(dict);
+        press(&mut c, "g4");
+        c.key(Key::Down);
+        c.key(Key::Space);
+        assert_eq!(preedit(&c.key(Key::Char('1'))).text(), "釋");
+        // 這一頁沒有的數字：不做事，候選窗維持開著。
+        let mut c = Composer::new(dict);
+        press(&mut c, "g4");
+        c.key(Key::Down);
+        c.key(Key::Space);
+        let effects = c.key(Key::Char('9'));
+        assert!(candidates(&effects).is_some());
+        assert_eq!(preedit(&effects).text(), "是");
+    }
+
+    #[test]
+    fn arrows_move_the_selection_and_enter_picks_it() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "g4");
+        c.key(Key::Down);
+        assert_eq!(
+            candidates(&c.key(Key::Left)).unwrap().selected,
+            0,
+            "stays at the first"
+        );
+        c.key(Key::Right);
+        c.key(Key::Down);
+        assert_eq!(candidates(&c.key(Key::Up)).unwrap().selected, 1);
+        // 跨頁移動：選取到第二頁時目前頁跟著換。
+        for _ in 0..10 {
+            c.key(Key::Right);
+        }
+        assert_eq!(candidates(&c.key(Key::Right)).unwrap().page(), 1);
+        for _ in 0..10 {
+            c.key(Key::Right);
+        }
+        assert_eq!(
+            candidates(&c.key(Key::Right)).unwrap().selected,
+            13,
+            "stays at the last"
+        );
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "g4");
+        c.key(Key::Down);
+        c.key(Key::Right);
+        assert_eq!(preedit(&c.key(Key::Enter)).text(), "市");
+    }
+
+    #[test]
+    fn esc_closes_the_window_and_keeps_the_composition() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3cl3");
+        c.key(Key::Down);
+        let effects = c.key(Key::Esc);
+        assert!(candidates(&effects).is_none());
+        assert_eq!(effects.last(), Some(&Effect::HideCandidates));
+        assert_eq!(preedit(&effects).text(), "你好");
+        // 再按一次 Esc 才清空組字區。
+        assert!(preedit(&c.key(Key::Esc)).is_empty());
+    }
+
+    #[test]
+    fn other_keys_close_the_window_then_act_normally() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3cl3");
+        c.key(Key::Down);
+        let effects = c.key(Key::Char('g'));
+        assert!(effects.contains(&Effect::HideCandidates));
+        assert_eq!(preedit(&effects).pending, "ㄕ");
+        // 候選窗關著時，HideCandidates 不會重複出現。
+        assert!(!press(&mut c, "4").contains(&Effect::HideCandidates));
+    }
+
+    #[test]
+    fn down_while_typing_a_syllable_does_nothing() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3c");
+        assert!(candidates(&c.key(Key::Down)).is_none());
+    }
+
+    #[test]
+    fn tab_cycles_whole_sentences_and_keeps_pins() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "g4t;3");
+        let mut seen = vec![preedit(&c.key(Key::Tab)).text()];
+        assert_ne!(seen[0], "市場", "Tab shows a different sentence");
+        for _ in 0..20 {
+            seen.push(preedit(&c.key(Key::Tab)).text());
+        }
+        assert!(
+            seen.contains(&"市場".to_string()),
+            "cycles back to the best"
+        );
+        // Enter 送出目前顯示的那一句。
+        let shown = preedit(&c.key(Key::Tab)).text();
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit(shown));
+
+        // 固定「是」之後，Tab 只換其他段。
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "g4t;3");
+        c.key(Key::Home);
+        c.key(Key::Down);
+        c.key(Key::Char('1'));
+        for _ in 0..5 {
+            assert!(preedit(&c.key(Key::Tab)).text().starts_with('是'));
+        }
+    }
+
+    #[test]
+    fn editing_inside_a_pinned_word_releases_it() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3cl3");
+        c.key(Key::Down);
+        c.key(Key::Char('1')); // 固定「你好」
+        assert!(preedit(&c.key(Key::Left)).segments[0].pinned);
+        // 游標在「你好」中間，插入一個音節：固定解除。
+        let p = preedit(&press(&mut c, "g4")).clone();
+        assert!(p.segments.iter().all(|s| !s.pinned), "{p:?}");
     }
 
     #[test]

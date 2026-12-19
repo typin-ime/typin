@@ -135,6 +135,20 @@ fn wire_effect(e: ime_core::Effect) -> proto::Effect {
             cursor: p.cursor as u32,
             pending: p.pending,
         }),
+        ime_core::Effect::Candidates(list) => proto::Effect::Candidates(proto::CandidateList {
+            items: list
+                .items
+                .into_iter()
+                .map(|c| proto::Candidate {
+                    text: c.text,
+                    start: c.start as u32,
+                    syllables: c.syllables as u32,
+                })
+                .collect(),
+            selected: list.selected as u32,
+            page_size: list.page_size as u32,
+        }),
+        ime_core::Effect::HideCandidates => proto::Effect::HideCandidates,
         ime_core::Effect::Commit(text) => proto::Effect::Commit(text),
         ime_core::Effect::PassThrough => proto::Effect::PassThrough,
     }

@@ -15,7 +15,7 @@
 //!
 //! 以 Viterbi 動態規劃求最佳路徑，狀態是「結尾位置＋最後一個詞」。
 
-use crate::dict::{Dictionary, Variant, WordId};
+use crate::dict::{Dictionary, Phrase, Variant, WordId};
 use crate::syllable::Syllable;
 
 /// bigram 的內插權重。
@@ -31,6 +31,32 @@ fn variant_penalty(variant: Variant) -> f64 {
         Variant::Primary => 0.0,
         Variant::Secondary => SECONDARY_PENALTY,
         Variant::Uncommon => UNCOMMON_PENALTY,
+    }
+}
+
+/// 一個詞單獨的分數（unigram 加讀音類別扣分），候選排序用；與網格裡邊的分數同一套。
+pub fn phrase_score(phrase: &Phrase<'_>) -> f64 {
+    f64::from(phrase.log_prob) + variant_penalty(phrase.variant)
+}
+
+/// 使用者固定的段落：解碼時這段音節一定是這個詞，任何跨過它邊界的詞都不能用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    pub start: usize,
+    pub syllables: usize,
+    pub text: String,
+}
+
+impl Pin {
+    fn end(&self) -> usize {
+        self.start + self.syllables
+    }
+
+    /// 涵蓋 `[start, end)` 的詞 `text` 是否與這個固定相容。
+    fn allows(&self, start: usize, end: usize, text: &str) -> bool {
+        end <= self.start
+            || start >= self.end()
+            || (start == self.start && end == self.end() && text == self.text)
     }
 }
 /// 詞網格中一個詞最多涵蓋的音節數。
@@ -96,11 +122,16 @@ pub fn decode(dict: &impl Dictionary, syllables: &[Syllable]) -> Vec<Segment> {
 /// Viterbi 由前往後計算，以第 j 個音節結尾的節點只依賴前 j 個音節，所以在尾端加一個音節
 /// 只需要算新的一欄；刪掉尾端音節則直接丟掉最後一欄。打字時每個按鍵的成本因此與句長
 /// 幾乎無關。
+///
+/// 使用者固定的段落（[`Pin`]）是硬限制：建網格時就把不相容的詞排除，所以首選、N-best
+/// 與 `path_score` 都自動遵守。插入或刪除音節時，落在固定段落裡的修改會解除那個固定。
 #[derive(Debug)]
 pub struct Lattice {
     syllables: Vec<Syllable>,
     /// nodes[j]：所有在第 j 個音節之前結束的詞；nodes[0] 永遠是空的。
     nodes: Vec<Vec<Node>>,
+    /// 互不重疊的固定段落。
+    pins: Vec<Pin>,
 }
 
 impl Default for Lattice {
@@ -114,11 +145,79 @@ impl Lattice {
         Self {
             syllables: Vec::new(),
             nodes: vec![Vec::new()],
+            pins: Vec::new(),
         }
     }
 
     pub fn syllables(&self) -> &[Syllable] {
         &self.syllables
+    }
+
+    /// 目前的固定段落，依位置排序。
+    pub fn pins(&self) -> &[Pin] {
+        &self.pins
+    }
+
+    /// 把 `[start, start + syllables)` 固定成 `text`，取代與它重疊的固定，並重算受影響的欄。
+    ///
+    /// 這段音節查不到 `text`（呼叫者給錯）時不做事並回傳 `false`，以免網格斷掉。
+    pub fn pin(
+        &mut self,
+        dict: &impl Dictionary,
+        start: usize,
+        syllables: usize,
+        text: &str,
+    ) -> bool {
+        let end = start + syllables;
+        if syllables == 0 || end > self.len() {
+            return false;
+        }
+        let span = &self.syllables[start..end];
+        let known = dict.phrases(span).iter().any(|p| p.text == text)
+            || (syllables == 1 && dict.phrases(span).is_empty() && span[0].to_string() == text);
+        if !known {
+            return false;
+        }
+        let mut from = start;
+        self.pins.retain(|p| {
+            let overlaps = p.start < end && start < p.end();
+            if overlaps {
+                from = from.min(p.start);
+            }
+            !overlaps
+        });
+        let at = self.pins.partition_point(|p| p.start < start);
+        self.pins.insert(
+            at,
+            Pin {
+                start,
+                syllables,
+                text: text.to_owned(),
+            },
+        );
+        self.rebuild_from(dict, from);
+        true
+    }
+
+    /// 解除所有固定。
+    pub fn unpin_all(&mut self, dict: &impl Dictionary) {
+        if !self.pins.is_empty() {
+            let from = self.pins[0].start;
+            self.pins.clear();
+            self.rebuild_from(dict, from);
+        }
+    }
+
+    /// 重算所有結尾在 `from` 之後的欄。
+    fn rebuild_from(&mut self, dict: &impl Dictionary, from: usize) {
+        let rest = self.truncate(from);
+        for s in rest {
+            self.push(dict, s);
+        }
+    }
+
+    fn allowed(&self, start: usize, end: usize, text: &str) -> bool {
+        self.pins.iter().all(|p| p.allows(start, end, text))
     }
 
     pub fn len(&self) -> usize {
@@ -138,9 +237,11 @@ impl Lattice {
             if start > 0 && self.nodes[start].is_empty() {
                 continue;
             }
-            let mut candidates: Vec<(String, Option<WordId>, f32, f64)> = dict
-                .phrases(&self.syllables[start..end])
+            let phrases = dict.phrases(&self.syllables[start..end]);
+            let known = !phrases.is_empty();
+            let mut candidates: Vec<(String, Option<WordId>, f32, f64)> = phrases
                 .into_iter()
+                .filter(|p| self.allowed(start, end, p.text))
                 .map(|p| {
                     let penalty = WORD_PENALTY + variant_penalty(p.variant);
                     (p.text.to_owned(), Some(p.word), p.log_prob, penalty)
@@ -152,9 +253,12 @@ impl Lattice {
                 candidates.sort_by(|a, b| key(b).total_cmp(&key(a)));
                 candidates.truncate(MAX_PHRASES_PER_SPAN);
             }
-            if candidates.is_empty() && end == start + 1 {
+            if end == start + 1 && !known {
                 // 保證網格連通：查不到的音節直接以注音呈現。
-                candidates.push((syllable.to_string(), None, UNKNOWN_LOG_PROB, WORD_PENALTY));
+                let text = syllable.to_string();
+                if self.allowed(start, end, &text) {
+                    candidates.push((text, None, UNKNOWN_LOG_PROB, WORD_PENALTY));
+                }
             }
             for (text, word, log_prob, penalty) in candidates {
                 let (best, back) =
@@ -184,10 +288,16 @@ impl Lattice {
         *self = Self::new();
     }
 
-    /// 刪掉前 `count` 個音節並重建網格（只在組字區溢出時發生）。
+    /// 刪掉前 `count` 個音節並重建網格（只在組字區溢出時發生）。之後的固定段落跟著前移。
     pub fn drain_front(&mut self, dict: &impl Dictionary, count: usize) {
-        let rest = self.syllables.split_off(count.min(self.syllables.len()));
-        self.clear();
+        let count = count.min(self.syllables.len());
+        let rest = self.syllables.split_off(count);
+        self.pins.retain(|p| p.start >= count);
+        for p in &mut self.pins {
+            p.start -= count;
+        }
+        self.syllables.clear();
+        self.nodes = vec![Vec::new()];
         for s in rest {
             self.push(dict, s);
         }
@@ -196,26 +306,50 @@ impl Lattice {
     /// 在第 `at` 個音節之前插入一個音節（`at == len()` 等同 [`push`](Self::push)）。
     ///
     /// 結尾在 `at` 之前的欄不受影響，只重算其後的欄，所以成本與插入點之後的長度成正比。
+    /// 插在固定段落中間會解除那個固定；之後的固定跟著後移。
     pub fn insert(&mut self, dict: &impl Dictionary, at: usize, syllable: Syllable) {
         let at = at.min(self.syllables.len());
-        let rest = self.truncate(at);
-        self.push(dict, syllable);
-        for s in rest {
+        let from = self.shift_pins(at, |p| p.start < at && at < p.end(), 1);
+        let rest = self.truncate(from);
+        let (before, after) = rest.split_at(at - from);
+        for &s in before.iter().chain([syllable].iter()).chain(after) {
             self.push(dict, s);
         }
     }
 
     /// 刪掉第 `at` 個音節（0 起算），回傳被刪的音節；超出範圍時不做事。
+    /// 刪到固定段落裡的音節會解除那個固定；之後的固定跟著前移。
     pub fn remove(&mut self, dict: &impl Dictionary, at: usize) -> Option<Syllable> {
         if at >= self.syllables.len() {
             return None;
         }
-        let mut rest = self.truncate(at).into_iter();
-        let removed = rest.next();
+        let from = self.shift_pins(at, |p| p.start <= at && at < p.end(), -1);
+        let mut rest = self.truncate(from);
+        let removed = rest.remove(at - from);
         for s in rest {
             self.push(dict, s);
         }
-        removed
+        Some(removed)
+    }
+
+    /// 解除 `hit` 選中的固定，把從 `at` 開始的固定移動 `delta` 格。
+    /// 回傳需要重算的起點：`at`，或被解除的固定的起點（取較前者）。
+    fn shift_pins(&mut self, at: usize, hit: impl Fn(&Pin) -> bool, delta: isize) -> usize {
+        let mut from = at;
+        self.pins.retain(|p| {
+            if hit(p) {
+                from = from.min(p.start);
+                false
+            } else {
+                true
+            }
+        });
+        for p in &mut self.pins {
+            if p.start >= at {
+                p.start = p.start.saturating_add_signed(delta);
+            }
+        }
+        from
     }
 
     /// 只留前 `len` 個音節，回傳被切掉的部分。
@@ -544,6 +678,82 @@ mod tests {
             syl("ㄋㄧˇ ㄔㄤˇ ㄏㄠˇ"),
             "clamped to the end"
         );
+    }
+
+    #[test]
+    fn pinned_words_are_hard_constraints() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let mut l = lattice(&dict, "ㄋㄧˇ ㄏㄠˇ ㄕˋ ㄔㄤˇ");
+        assert_eq!(texts(&l.best()), ["你好", "市", "場"]);
+        // 固定「擬」：「你好」跨過它的邊界，不能再用。
+        assert!(l.pin(&dict, 0, 1, "擬"));
+        assert_eq!(texts(&l.best()), ["擬", "好", "市", "場"]);
+        // 固定「是」：即使「市場」的 bigram 較強也不能改掉它。
+        assert!(l.pin(&dict, 2, 1, "是"));
+        assert_eq!(texts(&l.best()), ["擬", "好", "是", "場"]);
+        // N-best 也遵守固定。
+        for h in l.n_best(&dict, 10) {
+            assert!(h.text().starts_with("擬好是"), "{}", h.text());
+        }
+        // 查不到的詞不能固定。
+        assert!(!l.pin(&dict, 0, 2, "擬好"));
+        assert_eq!(l.pins().len(), 2);
+        l.unpin_all(&dict);
+        assert_eq!(texts(&l.best()), ["你好", "市", "場"]);
+    }
+
+    #[test]
+    fn new_pins_replace_overlapping_ones() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let mut l = lattice(&dict, "ㄋㄧˇ ㄏㄠˇ");
+        assert!(l.pin(&dict, 0, 1, "擬"));
+        assert!(l.pin(&dict, 0, 2, "你好"));
+        assert_eq!(l.pins().len(), 1);
+        assert_eq!(texts(&l.best()), ["你好"]);
+    }
+
+    #[test]
+    fn editing_moves_or_releases_pins() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let mut l = lattice(&dict, "ㄋㄧˇ ㄏㄠˇ ㄕˋ");
+        assert!(l.pin(&dict, 2, 1, "市"));
+        // 前面插入：固定跟著後移。
+        l.insert(&dict, 0, syl("ㄕˋ")[0]);
+        assert_eq!(l.pins()[0].start, 3);
+        assert_eq!(texts(&l.best()).last(), Some(&"市"));
+        // 前面刪除：固定跟著前移。
+        l.remove(&dict, 0);
+        assert_eq!(l.pins()[0].start, 2);
+        assert_eq!(texts(&l.best()), ["你好", "市"]);
+        // 插在固定段落中間：解除。
+        assert!(l.pin(&dict, 0, 2, "你好"));
+        l.insert(&dict, 1, syl("ㄕˋ")[0]);
+        assert_eq!(l.pins().len(), 1, "only 市 remains pinned");
+        assert_eq!(l.best(), {
+            let mut fresh = lattice(&dict, "ㄋㄧˇ ㄕˋ ㄏㄠˇ ㄕˋ");
+            fresh.pin(&dict, 3, 1, "市");
+            fresh.best()
+        });
+        // 刪掉固定段落裡的音節：解除。
+        l.remove(&dict, 3);
+        assert!(l.pins().is_empty());
+        // 溢出送出前段：前段的固定消失，後面的前移。
+        let mut l = lattice(&dict, "ㄋㄧˇ ㄏㄠˇ ㄕˋ");
+        assert!(l.pin(&dict, 0, 1, "擬"));
+        assert!(l.pin(&dict, 2, 1, "市"));
+        l.drain_front(&dict, 2);
+        assert_eq!(
+            l.pins(),
+            [Pin {
+                start: 0,
+                syllables: 1,
+                text: "市".into()
+            }]
+        );
+        assert_eq!(texts(&l.best()), ["市"]);
     }
 
     #[test]

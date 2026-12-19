@@ -4,23 +4,38 @@ use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
 
-use ime_protocol::{Effect, Preedit};
-use windows::Win32::Foundation::{FALSE, LPARAM, TRUE, WPARAM};
+use std::ops::Range;
+use std::sync::atomic::AtomicUsize;
+
+use ime_protocol::{CandidateList, Effect, Preedit};
+use windows::Win32::Foundation::{E_INVALIDARG, FALSE, LPARAM, POINT, RECT, TRUE, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::TextServices::{
-    INSERT_TEXT_AT_SELECTION_FLAGS, ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl,
-    ITfContext, ITfContextComposition, ITfEditSession, ITfEditSession_Impl, ITfInsertAtSelection,
-    ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfTextInputProcessor_Impl,
-    ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr, TF_AE_NONE, TF_ANCHOR_END,
-    TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY,
-    TF_SELECTION, TF_SELECTIONSTYLE,
+    CLSID_TF_CategoryMgr, GUID_PROP_ATTRIBUTE, IEnumTfDisplayAttributeInfo,
+    INSERT_TEXT_AT_SELECTION_FLAGS, ITfCategoryMgr, ITfComposition, ITfCompositionSink,
+    ITfCompositionSink_Impl, ITfContext, ITfContextComposition, ITfDisplayAttributeInfo,
+    ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditSession,
+    ITfEditSession_Impl, ITfInsertAtSelection, ITfKeyEventSink, ITfKeyEventSink_Impl,
+    ITfKeystrokeMgr, ITfRange, ITfSource, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx,
+    ITfTextInputProcessorEx_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr,
+    ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START,
+    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION,
+    TF_SELECTIONSTYLE,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
 use windows_core::{BOOL, ComObject, Error, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
+use crate::attributes::{ATTRIBUTES, AttributeInfo, EnumAttributes};
+use crate::candidate::CandidateWindow;
 use crate::keys::{Modifiers, key_event};
 use crate::link::Link;
+use crate::present::{self, Bounds, Marks};
 
 /// TSF 只在建立文字服務的那條 STA 執行緒上呼叫它，但 `windows` 要求 COM 物件是
 /// `Send + Sync`。這個包裝承諾內容只在那條執行緒上使用。
@@ -50,13 +65,26 @@ struct State {
     thread_mgr: Option<ITfThreadMgr>,
     client_id: u32,
     link: Link,
+    /// 三種底線 attribute 在這個執行緒的 TfGuidAtom（順序同 `ATTRIBUTES`）；0 表示沒拿到。
+    atoms: [u32; 3],
+    /// 執行緒焦點與文件焦點事件的訂閱。
+    cookies: Vec<u32>,
 }
 
-#[implement(ITfTextInputProcessorEx, ITfKeyEventSink, ITfCompositionSink)]
+#[implement(
+    ITfTextInputProcessorEx,
+    ITfKeyEventSink,
+    ITfCompositionSink,
+    ITfDisplayAttributeProvider,
+    ITfThreadFocusSink,
+    ITfThreadMgrEventSink
+)]
 pub struct TextService {
     state: Sta<RefCell<State>>,
     /// 宿主文件裡正在進行的組字（組字區所在的範圍）。
     composition: Sta<RefCell<Option<ITfComposition>>>,
+    /// 候選窗；第一次有候選時才建立。和 `state` 分開，畫圖時不必借用其他狀態。
+    window: Sta<RefCell<Option<CandidateWindow>>>,
 }
 
 impl TextService {
@@ -67,8 +95,25 @@ impl TextService {
                 thread_mgr: None,
                 client_id: 0,
                 link: Link::Off,
+                atoms: [0; 3],
+                cookies: Vec::new(),
             })),
             composition: Sta(RefCell::new(None)),
+            window: Sta(RefCell::new(None)),
+        }
+    }
+
+    /// 關閉候選窗（送出、清除、切換文件、停用時）。
+    fn hide_candidates(&self) {
+        self.with_window(CandidateWindow::hide);
+    }
+
+    /// 候選窗已經建立時對它做 `f`；重入或還沒建立就什麼都不做。
+    fn with_window(&self, f: impl FnOnce(&CandidateWindow)) {
+        if let Ok(window) = self.window.try_borrow() {
+            if let Some(w) = window.as_ref() {
+                f(w);
+            }
         }
     }
 }
@@ -91,16 +136,43 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 let _ = end_composition_async(self, c);
             }
         });
-        let (thread_mgr, client_id) = with(&self.state, |s| {
+        // 候選窗屬於這條執行緒，停用時一起收掉；失敗也要繼續取消下面的訂閱。
+        let _ = with(&self.window, |w| *w = None);
+        let (thread_mgr, client_id, cookies) = with(&self.state, |s| {
             s.link = Link::Off;
-            (s.thread_mgr.take(), s.client_id)
+            (
+                s.thread_mgr.take(),
+                s.client_id,
+                std::mem::take(&mut s.cookies),
+            )
         })?;
         if let Some(tm) = thread_mgr {
+            if let Ok(source) = tm.cast::<ITfSource>() {
+                for cookie in cookies {
+                    // SAFETY: cookie 是 ActivateEx 時 AdviseSink 給的。
+                    let _ = unsafe { source.UnadviseSink(cookie) };
+                }
+            }
             let km: ITfKeystrokeMgr = tm.cast()?;
             // SAFETY: `client_id` 是 Activate 時拿到的那個。
             unsafe { km.UnadviseKeyEventSink(client_id)? };
         }
         Ok(())
+    }
+}
+
+/// 在這條執行緒上登記三種底線，拿到寫進文件屬性用的 atom。
+fn register_atoms() -> [u32; 3] {
+    // SAFETY: TSF 執行緒上 COM 已初始化；GUID 都是常數。
+    unsafe {
+        let Ok(categories) = CoCreateInstance::<_, ITfCategoryMgr>(
+            &CLSID_TF_CategoryMgr,
+            None,
+            CLSCTX_INPROC_SERVER,
+        ) else {
+            return [0; 3];
+        };
+        std::array::from_fn(|i| categories.RegisterGUID(&ATTRIBUTES[i].guid).unwrap_or(0))
     }
 }
 
@@ -111,12 +183,78 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
         let sink: ITfKeyEventSink = self.to_interface();
         // SAFETY: 介面指標都是有效的 COM 物件。
         unsafe { km.AdviseKeyEventSink(tid, &sink, true)? };
+        // 切換視窗或文件時要關候選窗；訂閱失敗不影響打字。
+        let mut cookies = Vec::new();
+        if let Ok(source) = tm.cast::<ITfSource>() {
+            let focus: ITfThreadFocusSink = self.to_interface();
+            let events: ITfThreadMgrEventSink = self.to_interface();
+            // SAFETY: 介面指標都是有效的 COM 物件。
+            unsafe {
+                cookies.extend(source.AdviseSink(&ITfThreadFocusSink::IID, &focus).ok());
+                cookies.extend(source.AdviseSink(&ITfThreadMgrEventSink::IID, &events).ok());
+            }
+        }
         let link = Link::connect(&crate::module_dir());
+        let atoms = register_atoms();
         with(&self.state, |s| {
             s.thread_mgr = Some(tm);
             s.client_id = tid;
             s.link = link;
+            s.atoms = atoms;
+            s.cookies = cookies;
         })
+    }
+}
+
+impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
+    fn EnumDisplayAttributeInfo(&self) -> Result<IEnumTfDisplayAttributeInfo> {
+        Ok(EnumAttributes(AtomicUsize::new(0)).into())
+    }
+
+    fn GetDisplayAttributeInfo(&self, guid: *const GUID) -> Result<ITfDisplayAttributeInfo> {
+        // SAFETY: TSF 給的指標；空指標當成找不到。
+        let found = unsafe { guid.as_ref() }.and_then(crate::attributes::find);
+        found
+            .map(|i| AttributeInfo(i).into())
+            .ok_or_else(|| Error::from(E_INVALIDARG))
+    }
+}
+
+impl ITfThreadFocusSink_Impl for TextService_Impl {
+    /// 宿主回到前景：候選窗還開著就照原樣顯示。
+    fn OnSetThreadFocus(&self) -> Result<()> {
+        self.with_window(CandidateWindow::resume);
+        Ok(())
+    }
+
+    /// 切到別的程式：候選窗不能留在畫面上。
+    fn OnKillThreadFocus(&self) -> Result<()> {
+        self.with_window(CandidateWindow::suspend);
+        Ok(())
+    }
+}
+
+impl ITfThreadMgrEventSink_Impl for TextService_Impl {
+    fn OnInitDocumentMgr(&self, _pdim: Ref<ITfDocumentMgr>) -> Result<()> {
+        Ok(())
+    }
+
+    fn OnUninitDocumentMgr(&self, _pdim: Ref<ITfDocumentMgr>) -> Result<()> {
+        Ok(())
+    }
+
+    /// 同一個程式裡換到別的文件（例如另一個分頁或欄位）：候選窗關閉。
+    fn OnSetFocus(&self, _focus: Ref<ITfDocumentMgr>, _prev: Ref<ITfDocumentMgr>) -> Result<()> {
+        self.hide_candidates();
+        Ok(())
+    }
+
+    fn OnPushContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
+        Ok(())
+    }
+
+    fn OnPopContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -134,7 +272,11 @@ fn modifiers() -> Modifiers {
 }
 
 impl ITfKeyEventSink_Impl for TextService_Impl {
-    fn OnSetFocus(&self, _foreground: BOOL) -> Result<()> {
+    fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
+        // 換成別的輸入法接手按鍵：候選窗關閉。
+        if !foreground.as_bool() {
+            self.hide_candidates();
+        }
         Ok(())
     }
 
@@ -199,6 +341,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
         _composition: Ref<ITfComposition>,
     ) -> Result<()> {
         with(&self.composition, |c| *c = None)?;
+        self.hide_candidates();
         with(&self.state, |s| s.link.reset())
     }
 }
@@ -240,15 +383,27 @@ struct EditSession {
 impl ITfEditSession_Impl for EditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
         let inner = &*self.inner;
+        // 快照裡的候選窗狀態；組字區的粗實線要知道候選窗正在改哪一段。
+        let candidates = inner.effects.iter().rev().find_map(|e| match e {
+            Effect::Candidates(c) => Some(c),
+            _ => None,
+        });
+        let mut marks = None;
         for effect in &inner.effects {
             match effect {
                 Effect::Commit(text) => inner.commit(ec, text)?,
-                Effect::Preedit(p) => inner.show(ec, p)?,
-                // 候選窗還沒畫出來；選字照常運作，只是看不到候選。
+                Effect::Preedit(p) => marks = inner.show(ec, p, candidates)?,
                 Effect::PassThrough | Effect::Candidates(_) | Effect::HideCandidates => {}
             }
         }
-        Ok(())
+        match (candidates, marks) {
+            (Some(list), Some(marks)) => inner.show_candidates(ec, list, &marks),
+            // 候選窗關閉、送出、組字區清空：一定關掉。
+            _ => {
+                inner.service.hide_candidates();
+                Ok(())
+            }
+        }
     }
 }
 
@@ -256,9 +411,140 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+/// `range` 開頭往後 `[r.start, r.end)` 個 UTF-16 單位的範圍。
+fn sub_range(ec: u32, range: &ITfRange, r: &Range<usize>) -> Result<ITfRange> {
+    // SAFETY: 在編輯工作階段 `ec` 之內。
+    unsafe {
+        let sub = range.Clone()?;
+        sub.Collapse(ec, TF_ANCHOR_START)?;
+        let mut moved = 0;
+        sub.ShiftEnd(ec, r.end as i32, &mut moved, std::ptr::null())?;
+        sub.ShiftStart(ec, r.start as i32, &mut moved, std::ptr::null())?;
+        Ok(sub)
+    }
+}
+
+fn bounds(r: RECT) -> Bounds {
+    Bounds {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
+
+/// 宿主拿不出組字區位置時，退而用系統插入點的位置。
+fn caret_bounds() -> Option<Bounds> {
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: 結構大小正確；查詢的是自己的執行緒。
+    unsafe {
+        GetGUIThreadInfo(GetCurrentThreadId(), &mut info).ok()?;
+        if info.hwndCaret.is_invalid() {
+            return None;
+        }
+        let mut top_left = POINT {
+            x: info.rcCaret.left,
+            y: info.rcCaret.top,
+        };
+        let mut bottom_right = POINT {
+            x: info.rcCaret.right,
+            y: info.rcCaret.bottom,
+        };
+        let _ = ClientToScreen(info.hwndCaret, &mut top_left);
+        let _ = ClientToScreen(info.hwndCaret, &mut bottom_right);
+        Some(Bounds {
+            left: top_left.x,
+            top: top_left.y,
+            right: bottom_right.x,
+            bottom: bottom_right.y,
+        })
+    }
+}
+
+fn attribute_value(atom: u32) -> VARIANT {
+    let mut v = VARIANT::default();
+    // SAFETY: 設定 VT_I4 與對應的整數欄位。
+    unsafe {
+        let inner = &mut *v.Anonymous.Anonymous;
+        inner.vt = VT_I4;
+        inner.Anonymous.lVal = atom as i32;
+    }
+    v
+}
+
 impl Inner {
     fn take_composition(&self) -> Result<Option<ITfComposition>> {
         with(&self.service.composition, |c| c.take())
+    }
+
+    /// 清掉 `range` 上的底線，再依 `marks` 標上三種底線（D2）。
+    fn mark(&self, ec: u32, range: &ITfRange, marks: Option<&Marks>) -> Result<()> {
+        let atoms = with(&self.service.state, |s| s.atoms)?;
+        // SAFETY: 在編輯工作階段 `ec` 之內。
+        unsafe {
+            let property = self.context.GetProperty(&GUID_PROP_ATTRIBUTE)?;
+            property.Clear(ec, range)?;
+            let Some(marks) = marks else {
+                return Ok(());
+            };
+            for (r, underline) in &marks.underlines {
+                let atom = atoms[crate::attributes::index(*underline)];
+                if atom != 0 {
+                    let sub = sub_range(ec, range, r)?;
+                    property.SetValue(ec, &sub, &attribute_value(atom))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 把候選窗放在組字區下方，第一個候選的字對齊游標所在段（D6）。
+    fn show_candidates(&self, ec: u32, list: &CandidateList, marks: &Marks) -> Result<()> {
+        let Some(composition) = with(&self.service.composition, |c| c.clone())? else {
+            self.service.hide_candidates();
+            return Ok(());
+        };
+        // SAFETY: 在編輯工作階段 `ec` 之內。
+        let place = unsafe {
+            let range = composition.GetRange()?;
+            let view = self.context.GetActiveView()?;
+            let mut whole = RECT::default();
+            let mut clipped = BOOL(0);
+            let located = view
+                .GetTextExt(ec, &range, &mut whole, &mut clipped)
+                .is_ok()
+                && whole.bottom > whole.top;
+            if located {
+                let mut anchor = whole;
+                if let Some(sub) = marks
+                    .anchor
+                    .as_ref()
+                    .and_then(|r| sub_range(ec, &range, r).ok())
+                {
+                    let _ = view.GetTextExt(ec, &sub, &mut anchor, &mut clipped);
+                }
+                Some((anchor.left, bounds(whole)))
+            } else {
+                caret_bounds().map(|b| (b.left, b))
+            }
+        };
+        let Some((focus_left, composition)) = place else {
+            self.service.hide_candidates();
+            return Ok(());
+        };
+        // 候選窗畫不出來不能讓按鍵失敗：選字照常，只是看不到。
+        let _ = with(&self.service.window, |slot| {
+            if slot.is_none() {
+                *slot = CandidateWindow::new().ok();
+            }
+            if let Some(window) = slot.as_ref() {
+                let _ = window.show(list, focus_left, composition);
+            }
+        });
+        Ok(())
     }
 
     /// 送出文字：有組字區就把它換成這段文字並結束組字，否則直接插入游標處。
@@ -269,6 +555,8 @@ impl Inner {
                 Some(composition) => {
                     let range = composition.GetRange()?;
                     range.SetText(ec, 0, &wide(text))?;
+                    // 送出的文字不再帶組字區的底線；宿主不支援文件屬性時照樣送出。
+                    let _ = self.mark(ec, &range, None);
                     self.place_caret(ec, &range, None)?;
                     composition.EndComposition(ec)
                 }
@@ -285,17 +573,25 @@ impl Inner {
         }
     }
 
-    /// 顯示組字區，插入點放在游標處；內容是空的就結束組字。
-    fn show(&self, ec: u32, preedit: &Preedit) -> Result<()> {
+    /// 顯示組字區並標上底線，插入點放在游標處；內容是空的就結束組字。
+    /// 回傳這次的標示，空的組字區回傳 `None`。
+    fn show(
+        &self,
+        ec: u32,
+        preedit: &Preedit,
+        candidates: Option<&CandidateList>,
+    ) -> Result<Option<Marks>> {
         let (text, caret) = preedit.layout();
         // SAFETY: 都在 TSF 給的編輯工作階段 `ec` 之內。
         unsafe {
             if text.is_empty() {
                 if let Some(composition) = self.take_composition()? {
-                    composition.GetRange()?.SetText(ec, 0, &[])?;
+                    let range = composition.GetRange()?;
+                    range.SetText(ec, 0, &[])?;
+                    let _ = self.mark(ec, &range, None);
                     composition.EndComposition(ec)?;
                 }
-                return Ok(());
+                return Ok(None);
             }
             let current = with(&self.service.composition, |c| c.clone())?;
             let composition = match current {
@@ -312,7 +608,11 @@ impl Inner {
             };
             let range = composition.GetRange()?;
             range.SetText(ec, 0, &wide(&text))?;
-            self.place_caret(ec, &range, Some(caret))
+            let marks = present::marks(preedit, candidates);
+            // 有些宿主不支援文件屬性；底線失敗不影響打字。
+            let _ = self.mark(ec, &range, Some(&marks));
+            self.place_caret(ec, &range, Some(caret))?;
+            Ok(Some(marks))
         }
     }
 

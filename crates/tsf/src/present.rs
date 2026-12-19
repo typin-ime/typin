@@ -1,0 +1,632 @@
+//! 組字區與候選窗的呈現規則（m1.md「組字區與候選窗的呈現」、D1–D6）。
+//! 純計算、不碰 Win32，所以可以在任何平台上測試。
+
+use std::ops::Range;
+
+use ime_protocol::{Candidate, CandidateList, Preedit, Span};
+
+/// 組字區每一塊的底線（D2）：只用形狀表達狀態，顏色跟隨宿主文字。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Underline {
+    /// 自動段落與未完成的注音符號：細虛線。
+    Dotted,
+    /// 使用者固定的段落：細實線。
+    Solid,
+    /// 游標所在段（候選窗作用的對象）：粗實線。
+    Bold,
+}
+
+/// 組字區要怎麼標示。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marks {
+    /// 每一塊的範圍（UTF-16）與底線。
+    pub underlines: Vec<(Range<usize>, Underline)>,
+    /// 候選窗對齊用的範圍（D6）：第一個候選（最長）在組字區文字中的範圍。
+    /// 移動選取時不變，窗才不會左右跳。候選窗關著時就是粗實線那段。
+    pub anchor: Option<Range<usize>>,
+}
+
+fn span_of(c: &Candidate) -> Range<u32> {
+    c.start..c.start + c.syllables
+}
+
+/// 粗實線的音節範圍：候選窗開著時是選取的候選會取代的字；關著時是游標後面那段
+/// （按 ↓ 會改的那段）。游標在尾端時是在打字，沒有粗實線。
+fn bold_syllables(preedit: &Preedit, candidates: Option<&CandidateList>) -> Option<Range<u32>> {
+    if let Some(list) = candidates {
+        return list.items.get(list.selected as usize).map(span_of);
+    }
+    let mut pos = 0;
+    for seg in &preedit.segments {
+        let end = pos + seg.syllables;
+        if (pos..end).contains(&preedit.cursor) {
+            return Some(pos..end);
+        }
+        pos = end;
+    }
+    None
+}
+
+/// 一塊文字裡對應音節 `r` 的 UTF-16 範圍；`r` 和這塊沒有交集時回傳 `None`。
+/// 一個字一個音節時可以切到字；否則（例如以注音佔位的音節）只能整塊。
+fn piece(span: &Span, text: &[u16], r: &Range<u32>) -> Option<Range<usize>> {
+    let start = span.syllables.start.max(r.start);
+    let end = span.syllables.end.min(r.end);
+    if start >= end {
+        return None;
+    }
+    let chars: Vec<usize> = char::decode_utf16(text[span.range.clone()].iter().copied())
+        .map(|c| c.map_or(1, char::len_utf16))
+        .collect();
+    if chars.len() != span.syllables.len() {
+        return Some(span.range.clone());
+    }
+    let offset = |syllable: u32| -> usize {
+        span.range.start
+            + chars[..(syllable - span.syllables.start) as usize]
+                .iter()
+                .sum::<usize>()
+    };
+    Some(offset(start)..offset(end))
+}
+
+pub fn marks(preedit: &Preedit, candidates: Option<&CandidateList>) -> Marks {
+    let bold = bold_syllables(preedit, candidates);
+    let anchor = match candidates {
+        Some(list) => list.items.first().map(span_of),
+        None => bold.clone(),
+    };
+    let text: Vec<u16> = preedit.display().encode_utf16().collect();
+    let mut marks = Marks {
+        underlines: Vec::new(),
+        anchor: None,
+    };
+    for span in preedit.spans() {
+        let Some(i) = span.segment else {
+            marks.underlines.push((span.range, Underline::Dotted));
+            continue;
+        };
+        if let Some(r) = anchor.as_ref().and_then(|a| piece(&span, &text, a)) {
+            let a = marks.anchor.get_or_insert(r.clone());
+            a.start = a.start.min(r.start);
+            a.end = a.end.max(r.end);
+        }
+        let base = if preedit.segments[i].pinned {
+            Underline::Solid
+        } else {
+            Underline::Dotted
+        };
+        let Some(b) = bold.as_ref().and_then(|b| piece(&span, &text, b)) else {
+            marks.underlines.push((span.range, base));
+            continue;
+        };
+        // 選取的候選只蓋住這塊的一部分時，切成前、中、後三塊。
+        for (r, line) in [
+            (span.range.start..b.start, base),
+            (b.clone(), Underline::Bold),
+            (b.end..span.range.end, base),
+        ] {
+            if r.is_empty() {
+                continue;
+            }
+            // 跨段的候選接成一整條粗實線。
+            match marks.underlines.last_mut() {
+                Some((last, Underline::Bold)) if line == Underline::Bold && last.end == r.start => {
+                    last.end = r.end;
+                }
+                _ => marks.underlines.push((r, line)),
+            }
+        }
+    }
+    marks
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Orientation {
+    Horizontal,
+    Vertical,
+}
+
+/// 候選窗外框的參數。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    pub orientation: Orientation,
+    /// 實際像素對 DIP 的倍率：螢幕 DPI ÷ 96 × Windows「文字大小」。
+    pub scale: f32,
+    /// 邊框粗細（DIP）：一般 1，對比佈景主題 2。
+    pub border: f32,
+}
+
+/// 一個候選量出來的寬度（實際像素）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ItemSize {
+    pub number: f32,
+    pub word: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemBox {
+    /// 候選的底色範圍（相對於窗的左上角）。
+    pub rect: Rect,
+    /// 數字與字的左緣（相對於 `rect`）。
+    pub number_x: f32,
+    pub word_x: f32,
+}
+
+/// 候選窗的排版，單位都是實際像素。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Geometry {
+    pub width: f32,
+    pub height: f32,
+    pub items: Vec<ItemBox>,
+    /// 上一頁、下一頁箭頭的位置；沒有那一頁時也保留（D4），換頁時候選不跳動。
+    pub previous: Rect,
+    pub next: Rect,
+    /// 第一個候選的字離窗左緣多遠；窗要往左移這麼多，字才對齊游標所在段（D6）。
+    pub first_word_x: f32,
+}
+
+/// mockup 的尺寸（DIP，100% 縮放、文字大小 100%）。
+mod dip {
+    pub const PAD: f32 = 4.0;
+    pub const ITEM_LEFT: f32 = 12.0;
+    pub const ITEM_RIGHT: f32 = 10.0;
+    pub const ITEM_VERTICAL: f32 = 5.0;
+    pub const NUMBER_GAP: f32 = 6.0;
+    /// 數字格最少 0.7em（數字 12 DIP），1 到 0 的寬度不同時字仍然對齊。
+    pub const NUMBER_MIN: f32 = 8.4;
+    pub const ARROW_WIDTH: f32 = 18.0;
+    pub const ARROW_HEIGHT: f32 = 16.0;
+    pub const VERTICAL_MIN_WIDTH: f32 = 128.0;
+}
+
+/// 排版候選窗。`line_height` 是候選字一行的高度（實際像素）。
+pub fn geometry(frame: Frame, items: &[ItemSize], line_height: f32) -> Geometry {
+    let s = frame.scale;
+    let inset = (frame.border + dip::PAD) * s;
+    let item_height = line_height + 2.0 * dip::ITEM_VERTICAL * s;
+    let number_cell = |i: &ItemSize| i.number.max(dip::NUMBER_MIN * s);
+    let item_width = |i: &ItemSize| {
+        (dip::ITEM_LEFT + dip::NUMBER_GAP + dip::ITEM_RIGHT) * s + number_cell(i) + i.word
+    };
+    let item_box = |rect: Rect, i: &ItemSize| ItemBox {
+        rect,
+        number_x: dip::ITEM_LEFT * s,
+        word_x: dip::ITEM_LEFT * s + number_cell(i) + dip::NUMBER_GAP * s,
+    };
+    let mut boxes = Vec::with_capacity(items.len());
+    let (width, height, previous, next) = match frame.orientation {
+        Orientation::Horizontal => {
+            let arrow = dip::ARROW_WIDTH * s;
+            let mut x = inset + arrow;
+            for i in items {
+                let w = item_width(i);
+                boxes.push(item_box(
+                    Rect {
+                        x,
+                        y: inset,
+                        w,
+                        h: item_height,
+                    },
+                    i,
+                ));
+                x += w;
+            }
+            let previous = Rect {
+                x: inset,
+                y: inset,
+                w: arrow,
+                h: item_height,
+            };
+            let next = Rect {
+                x,
+                y: inset,
+                w: arrow,
+                h: item_height,
+            };
+            (x + arrow + inset, item_height + 2.0 * inset, previous, next)
+        }
+        Orientation::Vertical => {
+            let arrow = dip::ARROW_HEIGHT * s;
+            let w = items
+                .iter()
+                .map(item_width)
+                .fold(dip::VERTICAL_MIN_WIDTH * s, f32::max);
+            let mut y = inset + arrow;
+            for i in items {
+                boxes.push(item_box(
+                    Rect {
+                        x: inset,
+                        y,
+                        w,
+                        h: item_height,
+                    },
+                    i,
+                ));
+                y += item_height;
+            }
+            let previous = Rect {
+                x: inset,
+                y: inset,
+                w,
+                h: arrow,
+            };
+            let next = Rect {
+                x: inset,
+                y,
+                w,
+                h: arrow,
+            };
+            (w + 2.0 * inset, y + arrow + inset, previous, next)
+        }
+    };
+    let first_word_x = boxes.first().map_or(0.0, |b| b.rect.x + b.word_x);
+    Geometry {
+        width,
+        height,
+        items: boxes,
+        previous,
+        next,
+        first_word_x,
+    }
+}
+
+/// 使用者偏好橫式，但橫式窄條比螢幕工作區還寬時，整個窗改用直式（D5）。
+pub fn orientation(preferred: Orientation, horizontal_width: f32, work_width: i32) -> Orientation {
+    if preferred == Orientation::Horizontal && horizontal_width > work_width as f32 {
+        Orientation::Vertical
+    } else {
+        preferred
+    }
+}
+
+/// 螢幕上的矩形（實際像素，右下不含）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// 候選窗左上角的螢幕座標。
+///
+/// - 第一個候選的字對齊 `focus_left`（游標所在段的左緣，D6）；窗靠螢幕邊緣時往內推。
+/// - 預設在組字區正下方；下方放不下就翻到上方；兩邊都放不下時選空間大的一邊。
+///   任何情況都不往組字區裡推（不遮住組字區優先於留在工作區內）。
+pub fn place(
+    size: (i32, i32),
+    first_word_x: i32,
+    focus_left: i32,
+    composition: Bounds,
+    work: Bounds,
+) -> (i32, i32) {
+    let (w, h) = size;
+    let x = (focus_left - first_word_x)
+        .min(work.right - w)
+        .max(work.left);
+    let below = work.bottom - composition.bottom;
+    let above = composition.top - work.top;
+    let y = if h <= below || below >= above {
+        composition.bottom
+    } else {
+        composition.top - h
+    };
+    (x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Underline::*;
+    use ime_protocol::{Candidate, PreeditSegment};
+
+    /// `(文字, 音節數, 是否固定)`
+    fn preedit(segments: &[(&str, u32, bool)], cursor: u32, pending: &str) -> Preedit {
+        Preedit {
+            segments: segments
+                .iter()
+                .map(|&(text, syllables, pinned)| PreeditSegment {
+                    text: text.into(),
+                    syllables,
+                    pinned,
+                })
+                .collect(),
+            cursor,
+            pending: pending.into(),
+        }
+    }
+
+    fn candidates(start: u32, syllables: u32) -> CandidateList {
+        CandidateList {
+            items: vec![Candidate {
+                text: "版本".into(),
+                start,
+                syllables,
+            }],
+            selected: 0,
+            page_size: 10,
+        }
+    }
+
+    #[test]
+    fn typing_at_the_end_marks_every_segment_dotted() {
+        // mockup 2a：我們明天下午開會 + 未完成的 ㄊㄠˇ。
+        let segs = [
+            ("我們", 2, false),
+            ("明天", 2, false),
+            ("下午", 2, false),
+            ("開會", 2, false),
+        ];
+        let m = marks(&preedit(&segs, 8, "ㄊㄠˇ"), None);
+        assert_eq!(
+            m.underlines,
+            [
+                (0..2, Dotted),
+                (2..4, Dotted),
+                (4..6, Dotted),
+                (6..8, Dotted),
+                (8..11, Dotted)
+            ]
+        );
+        assert_eq!(m.anchor, None);
+    }
+
+    #[test]
+    fn pinned_segments_are_solid_and_the_cursor_segment_is_bold() {
+        // mockup 2b：「明天」被固定，游標移到「下午」前面。
+        let segs = [
+            ("我們", 2, false),
+            ("明天", 2, true),
+            ("下午", 2, false),
+            ("開會", 2, false),
+        ];
+        let m = marks(&preedit(&segs, 4, ""), None);
+        assert_eq!(
+            m.underlines,
+            [(0..2, Dotted), (2..4, Solid), (4..6, Bold), (6..8, Dotted)]
+        );
+        assert_eq!(m.anchor, Some(4..6));
+    }
+
+    #[test]
+    fn open_candidates_mark_the_segment_they_replace() {
+        // mockup 1a：今天版本更新，候選窗正在改「版本」；游標在尾端也一樣。
+        let segs = [("今天", 2, false), ("版本", 2, false), ("更新", 2, false)];
+        let m = marks(&preedit(&segs, 6, ""), Some(&candidates(2, 2)));
+        assert_eq!(m.underlines, [(0..2, Dotted), (2..4, Bold), (4..6, Dotted)]);
+        assert_eq!(m.anchor, Some(2..4));
+    }
+
+    /// 候選窗開著，候選是 `(起點, 音節數)`，選在第 `selected` 個。
+    fn list(items: &[(u32, u32)], selected: u32) -> CandidateList {
+        CandidateList {
+            items: items
+                .iter()
+                .map(|&(start, syllables)| Candidate {
+                    text: "詞".repeat(syllables as usize),
+                    start,
+                    syllables,
+                })
+                .collect(),
+            selected,
+            page_size: 10,
+        }
+    }
+
+    #[test]
+    fn selecting_a_shorter_candidate_marks_only_the_characters_it_replaces() {
+        // 候選窗在「版本」：選到「版」時只標「版」，按下去也只換掉這一個字。
+        let segs = [("今天", 2, false), ("版本", 2, false), ("更新", 2, false)];
+        let m = marks(&preedit(&segs, 2, ""), Some(&list(&[(2, 2), (2, 1)], 1)));
+        assert_eq!(
+            m.underlines,
+            [(0..2, Dotted), (2..3, Bold), (3..4, Dotted), (4..6, Dotted)]
+        );
+        // 候選窗仍對齊第一個候選（D6），移動選取時窗不跳。
+        assert_eq!(m.anchor, Some(2..4));
+    }
+
+    #[test]
+    fn the_unselected_rest_of_a_pinned_segment_stays_solid() {
+        let segs = [("版本", 2, true), ("更新", 2, false)];
+        let m = marks(&preedit(&segs, 0, ""), Some(&list(&[(0, 2), (0, 1)], 1)));
+        assert_eq!(m.underlines, [(0..1, Bold), (1..2, Solid), (2..4, Dotted)]);
+    }
+
+    #[test]
+    fn rear_candidates_anchor_on_the_longest_one() {
+        // 游標在尾端時候選是往前找、長詞在前：選到短的「新」只標「新」，窗仍對齊「更新」。
+        let segs = [("今天", 2, false), ("更新", 2, false)];
+        let m = marks(&preedit(&segs, 4, ""), Some(&list(&[(2, 2), (3, 1)], 1)));
+        assert_eq!(m.underlines, [(0..2, Dotted), (2..3, Dotted), (3..4, Bold)]);
+        assert_eq!(m.anchor, Some(2..4));
+    }
+
+    #[test]
+    fn a_candidate_spanning_several_segments_marks_all_of_them() {
+        let segs = [("今天", 2, false), ("版", 1, false), ("本", 1, false)];
+        let m = marks(&preedit(&segs, 4, ""), Some(&candidates(2, 2)));
+        // 跨段的候選是一整條粗實線，宿主才不會只畫出其中一段。
+        assert_eq!(m.underlines, [(0..2, Dotted), (2..4, Bold)]);
+        assert_eq!(m.anchor, Some(2..4));
+    }
+
+    #[test]
+    fn a_candidate_covering_the_tail_of_one_segment_and_the_next_is_one_bold_line() {
+        // 「大家｜好」游標在尾端按 ↓，第一個候選「家好」：粗實線蓋住「家好」整段。
+        let segs = [("大家", 2, false), ("好", 1, false)];
+        let m = marks(&preedit(&segs, 3, ""), Some(&list(&[(1, 2), (2, 1)], 0)));
+        assert_eq!(m.underlines, [(0..1, Dotted), (1..3, Bold)]);
+    }
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    fn assert_rect(r: Rect, x: f32, y: f32, w: f32, h: f32) {
+        assert!(
+            approx(r.x, x) && approx(r.y, y) && approx(r.w, w) && approx(r.h, h),
+            "{r:?} != ({x}, {y}, {w}, {h})"
+        );
+    }
+
+    const TWO: [ItemSize; 2] = [
+        ItemSize {
+            number: 7.0,
+            word: 36.0,
+        },
+        ItemSize {
+            number: 7.0,
+            word: 36.0,
+        },
+    ];
+
+    #[test]
+    fn horizontal_strip_reserves_both_arrow_cells() {
+        let frame = Frame {
+            orientation: Orientation::Horizontal,
+            scale: 1.0,
+            border: 1.0,
+        };
+        let g = geometry(frame, &TWO, 24.0);
+        // 每個候選：左 12 + 數字格（至少 8.4）+ 6 + 字 + 右 10 = 72.4。
+        assert_rect(g.items[0].rect, 23.0, 5.0, 72.4, 34.0);
+        assert_rect(g.items[1].rect, 95.4, 5.0, 72.4, 34.0);
+        assert_rect(g.previous, 5.0, 5.0, 18.0, 34.0);
+        assert_rect(g.next, 167.8, 5.0, 18.0, 34.0);
+        assert!(approx(g.width, 190.8) && approx(g.height, 44.0), "{g:?}");
+        // D6：第一個候選的字離窗左緣多遠。
+        assert!(approx(g.first_word_x, 49.4), "{}", g.first_word_x);
+        assert!(approx(g.items[0].number_x, 12.0) && approx(g.items[0].word_x, 26.4));
+    }
+
+    #[test]
+    fn vertical_list_stacks_items_between_arrows() {
+        let frame = Frame {
+            orientation: Orientation::Vertical,
+            scale: 1.0,
+            border: 1.0,
+        };
+        let g = geometry(frame, &TWO, 24.0);
+        // 直式至少 128 寬，候選撐滿寬度。
+        assert_rect(g.previous, 5.0, 5.0, 128.0, 16.0);
+        assert_rect(g.items[0].rect, 5.0, 21.0, 128.0, 34.0);
+        assert_rect(g.items[1].rect, 5.0, 55.0, 128.0, 34.0);
+        assert_rect(g.next, 5.0, 89.0, 128.0, 16.0);
+        assert!(approx(g.width, 138.0) && approx(g.height, 110.0), "{g:?}");
+        assert!(approx(g.first_word_x, 31.4), "{}", g.first_word_x);
+    }
+
+    #[test]
+    fn text_scale_enlarges_every_spacing() {
+        // mockup 1g：文字 200% 時字、數字、間距、箭頭整組放大。
+        let frame = Frame {
+            orientation: Orientation::Horizontal,
+            scale: 2.0,
+            border: 1.0,
+        };
+        let doubled = TWO.map(|i| ItemSize {
+            number: i.number * 2.0,
+            word: i.word * 2.0,
+        });
+        let g = geometry(frame, &doubled, 48.0);
+        assert!(approx(g.width, 381.6) && approx(g.height, 88.0), "{g:?}");
+        assert!(approx(g.first_word_x, 98.8), "{}", g.first_word_x);
+    }
+
+    #[test]
+    fn horizontal_strip_too_wide_for_the_screen_turns_vertical() {
+        // D5。
+        use Orientation::*;
+        assert_eq!(orientation(Horizontal, 900.0, 1000), Horizontal);
+        assert_eq!(orientation(Horizontal, 1001.0, 1000), Vertical);
+        assert_eq!(orientation(Vertical, 100.0, 1000), Vertical);
+    }
+
+    const WORK: Bounds = Bounds {
+        left: 0,
+        top: 0,
+        right: 1000,
+        bottom: 800,
+    };
+
+    #[test]
+    fn window_sits_below_with_the_first_word_under_the_segment() {
+        // 組字區在 y 100–124，「版本」左緣在 x 300。
+        let composition = Bounds {
+            left: 250,
+            top: 100,
+            right: 400,
+            bottom: 124,
+        };
+        let p = place((190, 44), 49, 300, composition, WORK);
+        assert_eq!(p, (251, 124));
+    }
+
+    #[test]
+    fn window_flips_above_near_the_bottom_of_the_screen() {
+        let composition = Bounds {
+            left: 250,
+            top: 770,
+            right: 400,
+            bottom: 794,
+        };
+        let p = place((190, 44), 49, 300, composition, WORK);
+        assert_eq!(p, (251, 726));
+    }
+
+    #[test]
+    fn window_stays_inside_the_work_area_horizontally() {
+        let composition = Bounds {
+            left: 900,
+            top: 100,
+            right: 990,
+            bottom: 124,
+        };
+        assert_eq!(place((190, 44), 49, 950, composition, WORK).0, 810);
+        // 靠左緣：窗框本來會往左凸出（D6），改往右推。
+        let composition = Bounds {
+            left: 10,
+            top: 100,
+            right: 90,
+            bottom: 124,
+        };
+        assert_eq!(place((190, 44), 49, 20, composition, WORK).0, 0);
+    }
+
+    #[test]
+    fn window_never_covers_the_composition_when_neither_side_fits() {
+        // 上下都放不下時選空間大的一邊，緊貼組字區，不往組字區裡推。
+        let composition = Bounds {
+            left: 100,
+            top: 300,
+            right: 200,
+            bottom: 324,
+        };
+        let tall = (100, 500);
+        assert_eq!(place(tall, 0, 100, composition, WORK).1, 324);
+        let composition = Bounds {
+            left: 100,
+            top: 500,
+            right: 200,
+            bottom: 524,
+        };
+        assert_eq!(place(tall, 0, 100, composition, WORK).1, 0);
+    }
+
+    #[test]
+    fn a_pinned_segment_under_the_cursor_is_bold() {
+        let segs = [("明天", 2, true), ("下午", 2, false)];
+        let m = marks(&preedit(&segs, 0, ""), None);
+        assert_eq!(m.underlines, [(0..2, Bold), (2..4, Dotted)]);
+    }
+}

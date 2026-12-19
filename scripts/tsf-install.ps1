@@ -47,3 +47,12 @@ if (-not (Set-InputMethod -Install)) { throw 'InstallLayoutOrTip 失敗' }
 
 Write-Host "已安裝到 $InstallDir。"
 Write-Host '在記事本按 Win+Space 切到「Typin」即可打字；組字區按 Enter 送出。'
+
+# 剛換上新 DLL，所以現在還載著它的程式用的都是舊版（模組路徑不會因為改名而更新）。
+$stale = @(Get-StaleHosts)
+if ($stale.Count -gt 0) {
+    Write-Host ''
+    Write-Host '下列程式還在用舊版輸入法，請完全關閉後重開；在那之前它們可能只能打英文：' -ForegroundColor Yellow
+    $stale | Format-Table -AutoSize | Out-Host
+    Write-Host 'explorer、SearchHost 這類系統程式不好手動重開，登出再登入即可。'
+}

@@ -53,7 +53,17 @@ cargo run --release -p ime-bench -- type "su3cl3"
 
 裝好後在記事本按 Win+Space 切到「Typin」，用大千配列打字、Enter 送出。
 第一次用時薄殼會在背景啟動 `ime-engine.exe`，之後同一個登入工作階段的所有程式共用它。
-目前只有組字區與送出，還沒有候選窗；只裝 64 位元 DLL。
+方向鍵 ↓ 打開候選窗，數字鍵 1–0 選字，Space／PageDown 翻頁。只裝 64 位元 DLL。
+
+候選窗預設是橫式。要改直式（M1 還沒有設定介面）：
+
+```powershell
+New-Item -Force HKCU:\Software\Typin | Out-Null
+Set-ItemProperty HKCU:\Software\Typin CandidateLayout vertical   # 改回橫式：horizontal
+```
+
+不安裝也能看候選窗長什麼樣子：`cargo run -p ime-tsf --example candidate_preview -- 1a`
+（參數是 mockup 的 frame 代碼 `1a`–`1h`，見 `docs/design/mockups/README.md`）。
 
 ### 評測
 

@@ -13,6 +13,7 @@
 pub mod client;
 
 use std::io::{self, Read, Write};
+use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
 pub const VERSION: u32 = 2;
@@ -91,40 +92,97 @@ impl Preedit {
     /// 插入點在未完成的注音符號之後。游標落在一個多音節詞的中間時，若詞的字數等於音節數
     /// 就從中間切開，否則（例如以注音佔位的音節）放在這個詞之後。
     pub fn layout(&self) -> (String, usize) {
-        // 接上未完成的注音符號，回傳插入點。
-        let put_caret = |text: &mut String| {
-            text.push_str(&self.pending);
-            text.encode_utf16().count()
+        let (text, caret, _) = self.build();
+        (text, caret)
+    }
+
+    /// 組字區文字中每一塊的範圍（UTF-16），依序排列、互不重疊、合起來就是整段文字。
+    /// 未完成的注音符號插在一段中間時，那段會被切成前後兩塊。
+    pub fn spans(&self) -> Vec<Span> {
+        self.build().2
+    }
+
+    fn build(&self) -> (String, usize, Vec<Span>) {
+        struct Out {
+            text: String,
+            len: usize,
+            spans: Vec<Span>,
+        }
+        impl Out {
+            fn push(&mut self, s: &str, segment: Option<usize>, syllables: Range<usize>) {
+                let n = s.encode_utf16().count();
+                if n > 0 {
+                    self.text.push_str(s);
+                    self.spans.push(Span {
+                        range: self.len..self.len + n,
+                        segment,
+                        syllables: syllables.start as u32..syllables.end as u32,
+                    });
+                    self.len += n;
+                }
+            }
+            /// 在音節位置 `at` 接上未完成的注音符號，回傳插入點。
+            fn caret(&mut self, pending: &str, at: usize) -> usize {
+                self.push(pending, None, at..at);
+                self.len
+            }
+        }
+        let mut out = Out {
+            text: String::new(),
+            len: 0,
+            spans: Vec::new(),
         };
-        let mut text = String::new();
         let mut caret = None;
         let cursor = self.cursor as usize;
         let mut pos = 0usize;
-        for seg in &self.segments {
+        for (i, seg) in self.segments.iter().enumerate() {
             let n = seg.syllables as usize;
             if caret.is_none() && cursor <= pos {
-                caret = Some(put_caret(&mut text));
+                caret = Some(out.caret(&self.pending, cursor));
             }
-            if caret.is_none() && cursor < pos + n && seg.text.chars().count() == n {
+            if caret.is_none()
+                && cursor < pos + n
+                && !self.pending.is_empty()
+                && seg.text.chars().count() == n
+            {
                 let split = seg
                     .text
                     .char_indices()
                     .nth(cursor - pos)
                     .map_or(seg.text.len(), |(i, _)| i);
-                text.push_str(&seg.text[..split]);
-                caret = Some(put_caret(&mut text));
-                text.push_str(&seg.text[split..]);
+                out.push(&seg.text[..split], Some(i), pos..cursor);
+                caret = Some(out.caret(&self.pending, cursor));
+                out.push(&seg.text[split..], Some(i), cursor..pos + n);
+            } else if caret.is_none() && cursor < pos + n && seg.text.chars().count() == n {
+                // 沒有未完成的注音：插入點落在字中間，但這段不必切開。
+                let before: usize = seg
+                    .text
+                    .chars()
+                    .take(cursor - pos)
+                    .map(char::len_utf16)
+                    .sum();
+                caret = Some(out.len + before);
+                out.push(&seg.text, Some(i), pos..pos + n);
             } else {
-                text.push_str(&seg.text);
+                out.push(&seg.text, Some(i), pos..pos + n);
             }
             pos += n;
         }
         let caret = match caret {
             Some(c) => c,
-            None => put_caret(&mut text),
+            None => out.caret(&self.pending, cursor.min(pos)),
         };
-        (text, caret)
+        (out.text, caret, out.spans)
     }
+}
+
+/// 組字區文字中的一塊：某一段（`segments` 的索引）或未完成的注音符號（`None`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    pub range: Range<usize>,
+    pub segment: Option<usize>,
+    /// 這一塊涵蓋的音節；未完成的注音符號是游標處的空範圍。
+    pub syllables: Range<u32>,
 }
 
 /// 一個候選：取代組字區中 `[start, start + syllables)` 的詞。
@@ -773,6 +831,48 @@ mod tests {
         list.selected = 23;
         let bytes = encode_response(&Response::Effects(vec![Effect::Candidates(list)]));
         assert!(decode_response(&bytes).is_err(), "selection out of range");
+    }
+
+    #[test]
+    fn spans_cover_each_segment_and_the_pending_symbols() {
+        let segs = [("市場", 2), ("好", 1)];
+        let seg = |range, i, syllables| Span {
+            range,
+            segment: Some(i),
+            syllables,
+        };
+        let pending = |range, at| Span {
+            range,
+            segment: None,
+            syllables: at..at,
+        };
+        assert_eq!(
+            preedit(&segs, 3, "").spans(),
+            [seg(0..2, 0, 0..2), seg(2..3, 1, 2..3)]
+        );
+        assert_eq!(
+            preedit(&segs, 2, "ㄋ").spans(),
+            [seg(0..2, 0, 0..2), pending(2..3, 2), seg(3..4, 1, 2..3)]
+        );
+        // 游標在「市場」中間：同一段切成兩塊，中間是未完成的注音。
+        assert_eq!(
+            preedit(&segs, 1, "ㄋ").spans(),
+            [
+                seg(0..1, 0, 0..1),
+                pending(1..2, 1),
+                seg(2..3, 0, 1..2),
+                seg(3..4, 1, 2..3)
+            ]
+        );
+        // 沒有未完成的注音時不切開，也不產生空的範圍。
+        assert_eq!(
+            preedit(&segs, 1, "").spans(),
+            [seg(0..2, 0, 0..2), seg(2..3, 1, 2..3)]
+        );
+        assert_eq!(
+            preedit(&[("𠀀", 1)], 1, "ㄋ").spans(),
+            [seg(0..2, 0, 0..1), pending(2..3, 1)]
+        );
     }
 
     #[test]

@@ -1,16 +1,23 @@
 //! Windows TSF 薄殼（ADR 0003）：被載入到每個能打字的程式裡，只負責把按鍵轉給引擎程序、
 //! 把引擎回傳的組字區與送出文字寫進宿主的文件。選字邏輯全在引擎，這裡不連結 `ime-core`。
 //!
-//! 候選窗（ADR 0011）由後續 ticket 加上。
+//! 候選窗（ADR 0011）以 Win32 + Direct2D/DirectWrite 自繪；呈現規則在 `present`。
 
 pub mod keys;
+pub mod present;
 
+#[cfg(windows)]
+mod attributes;
+#[cfg(windows)]
+pub mod candidate;
 #[cfg(windows)]
 mod link;
 #[cfg(windows)]
 mod register;
 #[cfg(windows)]
 mod service;
+#[cfg(windows)]
+pub mod theme;
 
 #[cfg(windows)]
 pub use dll::*;

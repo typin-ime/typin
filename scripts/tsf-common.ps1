@@ -45,6 +45,23 @@ function Invoke-Elevated([scriptblock]$Body) {
     }
 }
 
+# 還載著安裝目錄裡 ime_tsf.dll 的程式。DLL 被載入後無法在執行中替換，這些程式要重開才會用到
+# 剛裝好的版本；在那之前它們用的是舊 DLL，和新引擎的協定版本不符時只能打英文。
+# 讀不到模組清單的程式（例如以系統管理員身分執行的）會略過。
+function Get-StaleHosts {
+    $dll = Join-Path $InstallDir 'ime_tsf.dll'
+    foreach ($p in Get-Process) {
+        try {
+            $loaded = $p.Modules | Where-Object { $_.FileName -like "$dll*" }
+        } catch {
+            continue
+        }
+        if ($loaded) {
+            [pscustomobject]@{ 程式 = $p.ProcessName; PID = $p.Id; 視窗標題 = $p.MainWindowTitle }
+        }
+    }
+}
+
 # 把輸入法加進（或移出）目前使用者的輸入法清單。
 function Set-InputMethod([switch]$Install, [switch]$Uninstall) {
     if (-not ('Typin.Input' -as [type])) {

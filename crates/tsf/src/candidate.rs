@@ -1,0 +1,671 @@
+//! 候選窗：Win32 popup 加 Direct2D/DirectWrite 自繪（ADR 0011）。
+//! 排版與位置由 `present` 決定，這裡只量字、畫圖、搬視窗。
+//!
+//! 出現、換頁、移動選取都是同一次同步重繪，沒有任何動畫，並停用 DWM 的視窗轉場（D1）。
+
+use std::cell::RefCell;
+
+use ime_protocol::CandidateList;
+use windows::Win32::Foundation::{HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_UNKNOWN, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Factory,
+    ID2D1HwndRenderTarget, ID2D1RenderTarget, ID2D1SolidColorBrush,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS, DWriteCreateFactory,
+    IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
+};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+    UpdateWindow, ValidateRect,
+};
+use windows::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GetModuleHandleExW,
+};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_PER_MONITOR_AWARE, GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor,
+    GetDpiForWindow, GetThreadDpiAwarenessContext, MDT_EFFECTIVE_DPI,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_TOPMOST,
+    MA_NOACTIVATE, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, UnregisterClassW, WM_ERASEBKGND, WM_MOUSEACTIVATE,
+    WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+use windows_core::{BOOL, Interface, PCWSTR, Result, w};
+use windows_numerics::Vector2;
+
+use crate::present::{self, Bounds, Frame, Geometry, ItemSize, Orientation};
+use crate::theme::{self, Color, Palette};
+
+const CLASS: PCWSTR = w!("TypinCandidateWindow");
+
+/// 字級（DIP）。候選字 15 是 D7（mockup 原為 18，實機太厚重）；數字與箭頭同 mockup。
+pub const WORD_SIZE: f32 = 15.0;
+const NUMBER_SIZE: f32 = 12.0;
+const ARROW_SIZE: f32 = 10.0;
+/// 候選字的行高（mockup `line-height: 1.35`）。
+const LINE_HEIGHT: f32 = 1.35;
+const CORNER: f32 = 8.0;
+const ITEM_CORNER: f32 = 4.0;
+/// 選取條（D3）：3 DIP 寬、約半個候選高。
+const BAR_WIDTH: f32 = 3.0;
+const BAR_HEIGHT: f32 = 0.55;
+
+/// 一次顯示要用的外觀設定；平常取系統值，預覽工具可以指定。
+#[derive(Debug, Clone, Copy)]
+pub struct Style {
+    pub palette: Palette,
+    pub text_scale: f32,
+    pub orientation: Orientation,
+    /// 候選字的字級（DIP，100% 縮放、文字大小 100% 時）。
+    pub word_size: f32,
+}
+
+impl Style {
+    pub fn system() -> Self {
+        Self {
+            palette: Palette::system(),
+            text_scale: theme::text_scale(),
+            orientation: theme::preferred_orientation(),
+            word_size: WORD_SIZE,
+        }
+    }
+}
+
+/// 畫一頁候選需要的一切。
+struct Scene {
+    geometry: Geometry,
+    palette: Palette,
+    scale: f32,
+    selected: usize,
+    /// 每個候選的數字與字。
+    items: Vec<(IDWriteTextLayout, IDWriteTextLayout)>,
+    previous: Option<IDWriteTextLayout>,
+    next: Option<IDWriteTextLayout>,
+}
+
+#[derive(Clone)]
+struct Fonts {
+    /// （倍率, 候選字級）
+    key: (f32, f32),
+    word: IDWriteTextFormat,
+    number: IDWriteTextFormat,
+    icons: IDWriteTextFormat,
+}
+
+struct Painter {
+    d2d: ID2D1Factory,
+    dwrite: IDWriteFactory,
+    fonts: Option<Fonts>,
+    target: Option<ID2D1HwndRenderTarget>,
+    scene: Option<Scene>,
+}
+
+pub struct CandidateWindow {
+    hwnd: HWND,
+    instance: HINSTANCE,
+    /// 視窗程序經由 GWLP_USERDATA 讀它，所以放在固定位址。
+    painter: Box<RefCell<Painter>>,
+}
+
+/// 這段程式碼所在的模組：裝成輸入法時是 DLL，在預覽工具裡是 exe。
+fn this_module() -> HINSTANCE {
+    let mut module = HMODULE::default();
+    // SAFETY: 以本函式的位址查詢；不增加參考計數。
+    let _ = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            PCWSTR(this_module as *const u16),
+            &mut module,
+        )
+    };
+    module.into()
+}
+
+impl CandidateWindow {
+    pub fn new() -> Result<Self> {
+        let instance = this_module();
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: CLASS,
+            ..Default::default()
+        };
+        // SAFETY: 結構有效；同一個類別已經註冊過時會失敗，沿用即可。
+        unsafe { RegisterClassExW(&class) };
+        // SAFETY: 類別剛註冊；沒有父視窗。
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                CLASS,
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                Some(instance),
+                None,
+            )?
+        };
+        let set = |attr, value: u32| {
+            // SAFETY: 屬性值是 4 位元組的整數。
+            unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    attr,
+                    (&raw const value).cast(),
+                    size_of::<u32>() as u32,
+                )
+            }
+        };
+        // D1：不要 DWM 的出現與消失轉場。
+        let _ = set(DWMWA_TRANSITIONS_FORCEDISABLED, 1);
+        // Windows 11 的圓角與陰影；邊框自己畫（對比佈景主題要 2 DIP）。
+        let _ = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0 as u32);
+        let _ = set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+        // SAFETY: 單執行緒工廠，只在這條執行緒上用。
+        let (d2d, dwrite) = unsafe {
+            (
+                D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+                DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED)?,
+            )
+        };
+        let painter = Box::new(RefCell::new(Painter {
+            d2d,
+            dwrite,
+            fonts: None,
+            target: None,
+            scene: None,
+        }));
+        // SAFETY: `painter` 的位址在視窗存活期間不變（Drop 先摧毀視窗）。
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, &raw const *painter as isize) };
+        Ok(Self {
+            hwnd,
+            instance,
+            painter,
+        })
+    }
+
+    /// 以系統外觀顯示候選窗。`focus_left` 是游標所在段的左緣，`composition` 是整個組字區，
+    /// 都是螢幕座標。
+    pub fn show(&self, list: &CandidateList, focus_left: i32, composition: Bounds) -> Result<()> {
+        self.show_with(list, focus_left, composition, Style::system())
+    }
+
+    pub fn show_with(
+        &self,
+        list: &CandidateList,
+        focus_left: i32,
+        composition: Bounds,
+        style: Style,
+    ) -> Result<()> {
+        let rect = RECT {
+            left: composition.left,
+            top: composition.top,
+            right: composition.right,
+            bottom: composition.bottom,
+        };
+        // SAFETY: 矩形有效；找不到時取最近的螢幕。
+        let monitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) };
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: 結構大小正確。
+        unsafe { GetMonitorInfoW(monitor, &mut info).ok()? };
+        let work = Bounds {
+            left: info.rcWork.left,
+            top: info.rcWork.top,
+            right: info.rcWork.right,
+            bottom: info.rcWork.bottom,
+        };
+        let dpi = self.dpi(monitor);
+        let scale = dpi as f32 / 96.0 * style.text_scale;
+
+        let (width, height, first_word_x) = {
+            // 不會 panic 的借用：這裡由 COM 回呼叫到，重入時放棄這次重畫。
+            let Ok(mut painter) = self.painter.try_borrow_mut() else {
+                return Ok(());
+            };
+            let scene = painter.compose(list, &style, scale, work)?;
+            let g = &scene.geometry;
+            let size = (
+                g.width.ceil() as i32,
+                g.height.ceil() as i32,
+                g.first_word_x.round() as i32,
+            );
+            painter.scene = Some(scene);
+            size
+        };
+        let (x, y) = present::place((width, height), first_word_x, focus_left, composition, work);
+        // SAFETY: 視窗是我們建立的；不搶焦點。
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )?;
+            // 立刻同步重繪，不等訊息迴圈（D1：跟手）。
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+            let _ = UpdateWindow(self.hwnd);
+        }
+        Ok(())
+    }
+
+    /// 關閉候選窗並丟掉內容。
+    pub fn hide(&self) {
+        if let Ok(mut painter) = self.painter.try_borrow_mut() {
+            painter.scene = None;
+        }
+        // SAFETY: 視窗是我們建立的。
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    /// 暫時藏起來（例如宿主失去焦點），內容留著。
+    pub fn suspend(&self) {
+        // SAFETY: 同上。
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    /// 回復 `suspend` 前的樣子；已經 `hide` 過就什麼都不做。
+    pub fn resume(&self) {
+        let open = self
+            .painter
+            .try_borrow()
+            .is_ok_and(|painter| painter.scene.is_some());
+        if open {
+            // SAFETY: 同上。
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
+    /// 該螢幕的 DPI。宿主不是 per-monitor 感知時，座標是被 Windows 縮放過的，改用視窗的 DPI。
+    fn dpi(&self, monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> u32 {
+        // SAFETY: 都沒有前置條件。
+        unsafe {
+            let awareness = GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext());
+            if awareness == DPI_AWARENESS_PER_MONITOR_AWARE {
+                let (mut x, mut y) = (0, 0);
+                if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() {
+                    return x;
+                }
+            }
+            GetDpiForWindow(self.hwnd).max(96)
+        }
+    }
+}
+
+impl Drop for CandidateWindow {
+    fn drop(&mut self) {
+        // SAFETY: 先摧毀視窗，視窗程序就不會再讀 `painter`。
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+            // 同一個程序裡還有別的候選窗時會失敗，留給最後一個。
+            let _ = UnregisterClassW(CLASS, Some(self.instance));
+        }
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+impl Painter {
+    fn format(&self, families: &[PCWSTR], size: f32) -> Result<IDWriteTextFormat> {
+        // SAFETY: 參數都是有效的字串與常數。
+        unsafe {
+            let mut fonts: Option<IDWriteFontCollection> = None;
+            self.dwrite.GetSystemFontCollection(&mut fonts, false)?;
+            let family = fonts
+                .and_then(|fonts| {
+                    families.iter().copied().find(|f| {
+                        let (mut index, mut exists) = (0, BOOL(0));
+                        fonts.FindFamilyName(*f, &mut index, &mut exists).is_ok()
+                            && exists.as_bool()
+                    })
+                })
+                .unwrap_or(families[families.len() - 1]);
+            self.dwrite.CreateTextFormat(
+                family,
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!("zh-tw"),
+            )
+        }
+    }
+
+    fn layout(&self, text: &str, format: &IDWriteTextFormat) -> Result<IDWriteTextLayout> {
+        // SAFETY: 字串與格式有效。
+        unsafe {
+            self.dwrite
+                .CreateTextLayout(&wide(text), format, 10_000.0, 10_000.0)
+        }
+    }
+
+    /// 候選字、數字、箭頭的字型；倍率與字級不變時沿用，不在每個按鍵重建。
+    fn fonts(&mut self, scale: f32, word_size: f32) -> Result<Fonts> {
+        let key = (scale, word_size);
+        if let Some(fonts) = self.fonts.as_ref().filter(|f| f.key == key) {
+            return Ok(fonts.clone());
+        }
+        let fonts = Fonts {
+            key,
+            word: self.format(
+                &[w!("Microsoft JhengHei UI"), w!("Microsoft JhengHei")],
+                word_size * scale,
+            )?,
+            number: self.format(
+                &[w!("Segoe UI Variable Text"), w!("Segoe UI")],
+                NUMBER_SIZE * scale,
+            )?,
+            icons: self.format(
+                &[w!("Segoe Fluent Icons"), w!("Segoe MDL2 Assets")],
+                ARROW_SIZE * scale,
+            )?,
+        };
+        self.fonts = Some(fonts.clone());
+        Ok(fonts)
+    }
+
+    /// 量好這一頁並排版；橫式放不下螢幕時改直式（D5）。
+    fn compose(
+        &mut self,
+        list: &CandidateList,
+        style: &Style,
+        scale: f32,
+        work: Bounds,
+    ) -> Result<Scene> {
+        let Fonts {
+            word,
+            number,
+            icons,
+            ..
+        } = self.fonts(scale, style.word_size)?;
+        let mut items = Vec::new();
+        let mut sizes = Vec::new();
+        for (i, c) in list.page_items().iter().enumerate() {
+            let n = self.layout(&((i + 1) % 10).to_string(), &number)?;
+            let w = self.layout(&c.text, &word)?;
+            sizes.push(ItemSize {
+                number: width(&n),
+                word: width(&w),
+            });
+            items.push((n, w));
+        }
+        let line = style.word_size * LINE_HEIGHT * scale;
+        let frame = |orientation| Frame {
+            orientation,
+            scale,
+            border: style.palette.border,
+        };
+        let mut orientation = style.orientation;
+        let mut geometry = present::geometry(frame(orientation), &sizes, line);
+        if orientation == Orientation::Horizontal {
+            orientation = present::orientation(orientation, geometry.width, work.right - work.left);
+            if orientation == Orientation::Vertical {
+                geometry = present::geometry(frame(orientation), &sizes, line);
+            }
+        }
+        let (back, forward) = match orientation {
+            Orientation::Horizontal => ("\u{E76B}", "\u{E76C}"),
+            Orientation::Vertical => ("\u{E70E}", "\u{E70D}"),
+        };
+        let previous = list
+            .has_previous_page()
+            .then(|| self.layout(back, &icons))
+            .transpose()?;
+        let next = list
+            .has_next_page()
+            .then(|| self.layout(forward, &icons))
+            .transpose()?;
+        Ok(Scene {
+            geometry,
+            palette: style.palette,
+            scale,
+            selected: list.selected as usize % list.page_size.max(1) as usize,
+            items,
+            previous,
+            next,
+        })
+    }
+
+    fn paint(&mut self, hwnd: HWND) -> Result<()> {
+        let Some(scene) = &self.scene else {
+            return Ok(());
+        };
+        let size = D2D_SIZE_U {
+            width: scene.geometry.width.ceil() as u32,
+            height: scene.geometry.height.ceil() as u32,
+        };
+        let target = match &self.target {
+            Some(t) => {
+                // SAFETY: 目標仍然有效。
+                unsafe { t.Resize(&size)? };
+                t.clone()
+            }
+            None => {
+                let props = D2D1_RENDER_TARGET_PROPERTIES {
+                    // 軟體繪製：GPU 第一次建立裝置要 150–250 ms，每個程序第一次按 ↓ 都會卡；
+                    // 候選窗這麼小，CPU 畫只要不到 1 ms（candidate_latency 量的）。
+                    r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        alphaMode: D2D1_ALPHA_MODE_UNKNOWN,
+                        ..Default::default()
+                    },
+                    // 以實際像素作畫：排版已經乘過倍率。
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    ..Default::default()
+                };
+                let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                    hwnd,
+                    pixelSize: size,
+                    presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+                };
+                // SAFETY: 屬性有效。
+                let t = unsafe { self.d2d.CreateHwndRenderTarget(&props, &hwnd_props)? };
+                self.target = Some(t.clone());
+                t
+            }
+        };
+        let result = draw(&target.cast()?, scene);
+        if result.is_err() {
+            // 裝置遺失等錯誤：下次重建。
+            self.target = None;
+        }
+        result
+    }
+}
+
+fn width(layout: &IDWriteTextLayout) -> f32 {
+    let mut m = DWRITE_TEXT_METRICS::default();
+    // SAFETY: 版面有效。
+    let _ = unsafe { layout.GetMetrics(&mut m) };
+    m.widthIncludingTrailingWhitespace
+}
+
+fn height(layout: &IDWriteTextLayout) -> f32 {
+    let mut m = DWRITE_TEXT_METRICS::default();
+    // SAFETY: 版面有效。
+    let _ = unsafe { layout.GetMetrics(&mut m) };
+    m.height
+}
+
+fn baseline(layout: &IDWriteTextLayout) -> f32 {
+    let mut lines = [DWRITE_LINE_METRICS::default()];
+    let mut count = 0;
+    // SAFETY: 緩衝區可放一行；候選只有一行。
+    let _ = unsafe { layout.GetLineMetrics(Some(&mut lines), &mut count) };
+    lines[0].baseline
+}
+
+fn color(c: Color) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a: c.a,
+    }
+}
+
+fn rect(r: present::Rect) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: r.x,
+        top: r.y,
+        right: r.x + r.w,
+        bottom: r.y + r.h,
+    }
+}
+
+/// 畫一頁候選。任何 Direct2D 目標都可以（視窗或離屏點陣圖）。
+fn draw(target: &ID2D1RenderTarget, scene: &Scene) -> Result<()> {
+    let p = &scene.palette;
+    let s = scene.scale;
+    let g = &scene.geometry;
+    // SAFETY: 都在 BeginDraw 與 EndDraw 之間，資源屬於這個目標。
+    unsafe {
+        let brush = |c: Color| -> Result<ID2D1SolidColorBrush> {
+            target.CreateSolidColorBrush(&color(c), None)
+        };
+        let text = brush(p.text)?;
+        let secondary = brush(p.text_secondary)?;
+        let selected_text = brush(p.selected_text)?;
+        target.BeginDraw();
+        target.Clear(Some(&color(p.surface)));
+        let border = p.border * s;
+        let half = border / 2.0;
+        target.DrawRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: half,
+                    top: half,
+                    right: g.width - half,
+                    bottom: g.height - half,
+                },
+                radiusX: CORNER * s - half,
+                radiusY: CORNER * s - half,
+            },
+            &brush(p.stroke)?,
+            border,
+            None,
+        );
+        for (i, (item, (number, word))) in g.items.iter().zip(&scene.items).enumerate() {
+            let r = item.rect;
+            let selected = i == scene.selected;
+            if selected {
+                target.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: rect(r),
+                        radiusX: ITEM_CORNER * s,
+                        radiusY: ITEM_CORNER * s,
+                    },
+                    &brush(p.selected_fill)?,
+                );
+                let bar_h = r.h * BAR_HEIGHT;
+                target.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: r.x,
+                            top: r.y + (r.h - bar_h) / 2.0,
+                            right: r.x + BAR_WIDTH * s,
+                            bottom: r.y + (r.h + bar_h) / 2.0,
+                        },
+                        radiusX: BAR_WIDTH * s / 2.0,
+                        radiusY: BAR_WIDTH * s / 2.0,
+                    },
+                    &brush(p.accent)?,
+                );
+            }
+            // 字在候選裡垂直置中；數字和字對齊基線。
+            let word_top = r.y + (r.h - height(word)) / 2.0;
+            let line = word_top + baseline(word);
+            let (word_brush, number_brush) = if selected {
+                (&selected_text, &selected_text)
+            } else {
+                (&text, &secondary)
+            };
+            target.DrawTextLayout(
+                Vector2 {
+                    x: r.x + item.number_x,
+                    y: line - baseline(number),
+                },
+                number,
+                number_brush,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+            target.DrawTextLayout(
+                Vector2 {
+                    x: r.x + item.word_x,
+                    y: word_top,
+                },
+                word,
+                word_brush,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+        }
+        for (cell, arrow) in [(g.previous, &scene.previous), (g.next, &scene.next)] {
+            if let Some(arrow) = arrow {
+                target.DrawTextLayout(
+                    Vector2 {
+                        x: cell.x + (cell.w - width(arrow)) / 2.0,
+                        y: cell.y + (cell.h - height(arrow)) / 2.0,
+                    },
+                    arrow,
+                    &secondary,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
+        }
+        target.EndDraw(None, None)
+    }
+}
+
+extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        // 點到候選窗也不搶宿主的焦點。
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            // SAFETY: GWLP_USERDATA 是 `CandidateWindow::new` 放的 `Painter`，視窗摧毀前都有效。
+            unsafe {
+                let painter = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<Painter>;
+                if let Some(mut painter) = painter.as_ref().and_then(|p| p.try_borrow_mut().ok()) {
+                    let _ = painter.paint(hwnd);
+                }
+                let _ = ValidateRect(Some(hwnd), None);
+            }
+            LRESULT(0)
+        }
+        // SAFETY: 其他訊息交給預設處理。
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}

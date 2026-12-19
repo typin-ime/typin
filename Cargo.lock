@@ -55,6 +55,7 @@ dependencies = [
  "ime-protocol",
  "windows",
  "windows-core",
+ "windows-numerics",
  "windows-registry",
 ]
 

@@ -2,3 +2,428 @@
 //!
 //! 設計約束見 `docs/adr/0006-layered-capped-user-learning.md`：基礎模型永不修改；
 //! 只從明確信號學習；權重有上限並隨時間衰減。
+//!
+//! # 文字檔格式（UTF-8）
+//!
+//! ```text
+//! # Typin 使用者詞庫
+//! # 加入詞彙：詞彙 <空白> 音節...
+//! # 隱藏基礎詞：-詞彙 <空白> 音節...（或 - <空白> 詞彙 <空白> 音節...）
+//! 欣酷音 ㄒㄧㄣ ㄎㄨˋ ㄧㄣ
+//! -坂本 ㄅㄢˇ ㄅㄣˇ
+//! ```
+
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use ime_core::decoder::MAX_WORD_SYLLABLES;
+use ime_core::{Syllable, UserDict, UserDictData};
+
+const FILE_HEADER: &str = "\
+# Typin 使用者詞庫（UTF-8 純文字，可直接編輯與備份）\n\
+# 加入使用者詞：詞彙 音節1 音節2 ...\n\
+# 隱藏基礎詞：-詞彙 音節1 音節2 ...\n";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserDictError {
+    InvalidUtf8,
+    Corrupt { line: usize, reason: String },
+}
+
+impl fmt::Display for UserDictError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidUtf8 => write!(f, "user dictionary is not valid UTF-8"),
+            Self::Corrupt { line, reason } => {
+                write!(f, "corrupt user dictionary at line {line}: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for UserDictError {}
+
+/// 從位元組解析 UTF-8 純文字格式的使用者詞庫。
+pub fn parse_user_dict_bytes(bytes: &[u8]) -> Result<UserDictData, UserDictError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| UserDictError::InvalidUtf8)?;
+    parse_user_dict(text)
+}
+
+/// 解析 UTF-8 純文字格式的使用者詞庫。
+pub fn parse_user_dict(input: &str) -> Result<UserDictData, UserDictError> {
+    let mut data = UserDictData::new();
+    let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+    for (idx, raw) in input.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let first = parts.next().expect("non-empty line");
+        let (hidden, word) = if first == "-" {
+            let Some(w) = parts.next() else {
+                return Err(UserDictError::Corrupt {
+                    line: line_no,
+                    reason: "missing word after '-'".into(),
+                });
+            };
+            (true, w)
+        } else if let Some(rest) = first.strip_prefix('-') {
+            if rest.is_empty() {
+                return Err(UserDictError::Corrupt {
+                    line: line_no,
+                    reason: "empty hidden word".into(),
+                });
+            }
+            (true, rest)
+        } else {
+            (false, first)
+        };
+
+        let mut syllables = Vec::new();
+        for tok in parts {
+            let syl: Syllable = tok.parse().map_err(|_| UserDictError::Corrupt {
+                line: line_no,
+                reason: format!("invalid syllable '{tok}'"),
+            })?;
+            syllables.push(syl);
+        }
+        if syllables.is_empty() || syllables.len() > MAX_WORD_SYLLABLES {
+            return Err(UserDictError::Corrupt {
+                line: line_no,
+                reason: format!(
+                    "expected 1..={MAX_WORD_SYLLABLES} syllables, got {}",
+                    syllables.len()
+                ),
+            });
+        }
+        if hidden {
+            data.insert_hidden(syllables, word.to_owned());
+        } else {
+            data.insert_added(syllables, word.to_owned());
+        }
+    }
+    Ok(data)
+}
+
+/// 將使用者詞庫序列化成人可讀的 UTF-8 文字格式。
+pub fn format_user_dict(data: &UserDictData) -> String {
+    let mut out = String::from(FILE_HEADER);
+    for (syllables, words) in data.added() {
+        let reading = format_syllables(syllables);
+        for word in words {
+            out.push_str(word);
+            out.push(' ');
+            out.push_str(&reading);
+            out.push('\n');
+        }
+    }
+    for (syllables, word) in data.hidden() {
+        let reading = format_syllables(syllables);
+        out.push('-');
+        out.push_str(word);
+        out.push(' ');
+        out.push_str(&reading);
+        out.push('\n');
+    }
+    out
+}
+
+fn format_syllables(syllables: &[Syllable]) -> String {
+    let mut out = String::new();
+    for (i, s) in syllables.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(&s.to_string());
+    }
+    out
+}
+
+/// 預設使用者詞庫路徑：`%APPDATA%\Typin\user_dict.txt`。
+pub fn default_user_dict_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("Typin").join("user_dict.txt"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn read_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
+
+/// 把損毀的詞庫檔改名保留（不覆蓋既有備份），回傳備份路徑。
+fn quarantine_corrupt_file(path: &Path) -> Option<PathBuf> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("user_dict");
+    let ext = path.extension().and_then(|s| s.to_str());
+    for attempt in 0u32..1000 {
+        let name = match (attempt, ext) {
+            (0, Some(e)) => format!("{stem}.corrupt.{e}"),
+            (0, None) => format!("{stem}.corrupt"),
+            (n, Some(e)) => format!("{stem}.corrupt.{n}.{e}"),
+            (n, None) => format!("{stem}.corrupt.{n}"),
+        };
+        let target = parent.join(name);
+        if !target.exists() {
+            if fs::rename(path, &target).is_ok() {
+                return Some(target);
+            }
+            return None;
+        }
+    }
+    None
+}
+
+#[derive(Debug)]
+struct State {
+    data: Arc<UserDictData>,
+    stamp: Option<FileStamp>,
+}
+
+/// 對應到磁碟文字檔的使用者詞庫。
+///
+/// - 檔案不存在時以空詞庫啟動。
+/// - 檔案損毀時自動改名保留原檔（`*.corrupt.*`），並以空詞庫繼續運作。
+/// - 每次 `snapshot()` 檢查檔案中繼資料，手動編輯後立即重新載入生效。
+#[derive(Debug)]
+pub struct UserDictFile {
+    path: PathBuf,
+    state: Mutex<State>,
+}
+
+impl UserDictFile {
+    pub fn open(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let state = load_or_quarantine(&path).unwrap_or_else(|| State {
+            data: Arc::new(UserDictData::new()),
+            stamp: None,
+        });
+        Self {
+            path,
+            state: Mutex::new(state),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn sync_locked(&self, state: &mut State) {
+        let current = read_stamp(&self.path);
+        if current == state.stamp {
+            return;
+        }
+        if let Some(next) = load_or_quarantine(&self.path) {
+            *state = next;
+        }
+    }
+
+    fn mutate(&self, f: impl FnOnce(&mut UserDictData) -> bool) -> bool {
+        let mut state = self.state.lock().expect("user dict file lock");
+        self.sync_locked(&mut state);
+        let mut next = (*state.data).clone();
+        if !f(&mut next) {
+            return false;
+        }
+        if save_atomic(&self.path, &next).is_ok() {
+            state.stamp = read_stamp(&self.path);
+        }
+        state.data = Arc::new(next);
+        true
+    }
+}
+
+impl UserDict for UserDictFile {
+    fn snapshot(&self) -> Arc<UserDictData> {
+        let mut state = self.state.lock().expect("user dict file lock");
+        self.sync_locked(&mut state);
+        Arc::clone(&state.data)
+    }
+
+    fn add_phrase(&self, syllables: &[Syllable], text: &str) -> bool {
+        self.mutate(|d| d.insert_added(syllables.to_vec(), text.to_owned()))
+    }
+
+    fn remove_phrase(&self, syllables: &[Syllable], text: &str) -> bool {
+        self.mutate(|d| d.remove_added(syllables, text))
+    }
+
+    fn hide_phrase(&self, syllables: &[Syllable], text: &str) -> bool {
+        self.mutate(|d| d.insert_hidden(syllables.to_vec(), text.to_owned()))
+    }
+}
+
+/// 載入詞庫檔；若內容損毀則改名保留並回傳空詞庫。
+/// 若僅為暫時性 I/O 讀取錯誤（例如外部編輯器存檔瞬間鎖定）則回傳 `None`，保留舊快照待下次重試。
+fn load_or_quarantine(path: &Path) -> Option<State> {
+    let Some(stamp) = read_stamp(path) else {
+        return Some(State {
+            data: Arc::new(UserDictData::new()),
+            stamp: None,
+        });
+    };
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Some(State {
+                data: Arc::new(UserDictData::new()),
+                stamp: None,
+            });
+        }
+        Err(_) => return None,
+    };
+    match parse_user_dict_bytes(&bytes) {
+        Ok(data) => Some(State {
+            data: Arc::new(data),
+            stamp: Some(stamp),
+        }),
+        Err(_) => {
+            if let Some(backup) = quarantine_corrupt_file(path) {
+                eprintln!(
+                    "ime-learn: corrupt user dictionary moved to {}",
+                    backup.display()
+                );
+            }
+            Some(State {
+                data: Arc::new(UserDictData::new()),
+                stamp: None,
+            })
+        }
+    }
+}
+
+fn save_atomic(path: &Path, data: &UserDictData) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("txt.tmp");
+    let content = format_user_dict(data);
+    fs::write(&tmp, content.as_bytes())?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("typin-learn-{label}-{}-{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn syl(s: &str) -> Vec<Syllable> {
+        s.split_whitespace().map(|x| x.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn parse_and_format_round_trip() {
+        let text = "\
+# 註解行
+欣酷音 ㄒㄧㄣ ㄎㄨˋ ㄧㄣ
+
+-坂本 ㄅㄢˇ ㄅㄣˇ
+- 舊詞 ㄐㄧㄡˋ ㄘˊ
+";
+        let data = parse_user_dict(text).unwrap();
+        assert_eq!(data.phrases(&syl("ㄒㄧㄣ ㄎㄨˋ ㄧㄣ")), ["欣酷音"]);
+        assert!(data.is_hidden(&syl("ㄅㄢˇ ㄅㄣˇ"), "坂本"));
+        assert!(data.is_hidden(&syl("ㄐㄧㄡˋ ㄘˊ"), "舊詞"));
+
+        let written = format_user_dict(&data);
+        let reparsed = parse_user_dict(&written).unwrap();
+        assert_eq!(reparsed, data);
+
+        // 同一詞先加再隱藏時，隱藏應覆蓋加入而不殘留。
+        let override_data = parse_user_dict("坂本 ㄅㄢˇ ㄅㄣˇ\n-坂本 ㄅㄢˇ ㄅㄣˇ\n").unwrap();
+        assert!(override_data.is_hidden(&syl("ㄅㄢˇ ㄅㄣˇ"), "坂本"));
+        assert!(override_data.phrases(&syl("ㄅㄢˇ ㄅㄣˇ")).is_empty());
+
+        // 非 UTF-8 位元組回傳 InvalidUtf8。
+        assert_eq!(
+            parse_user_dict_bytes(&[0xFF, 0xFE]),
+            Err(UserDictError::InvalidUtf8)
+        );
+    }
+
+    #[test]
+    fn corrupt_file_is_quarantined_and_store_continues_empty() {
+        let dir = temp_dir("corrupt");
+        let path = dir.join("user_dict.txt");
+        let bad = "欣酷音 NOT_ZHUYIN\n";
+        fs::write(&path, bad).unwrap();
+
+        let store = UserDictFile::open(&path);
+        assert!(store.snapshot().is_empty());
+        assert!(!path.exists(), "corrupt original should be renamed aside");
+
+        let backup = dir.join("user_dict.corrupt.txt");
+        assert!(backup.exists(), "corrupt backup should exist");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), bad);
+
+        // 之後仍可正常加詞並寫入新檔。
+        assert!(store.add_phrase(&syl("ㄒㄧㄣ ㄎㄨˋ ㄧㄣ"), "欣酷音"));
+        assert!(path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_edit_reloads_automatically_on_snapshot() {
+        let dir = temp_dir("reload");
+        let path = dir.join("user_dict.txt");
+        let store = UserDictFile::open(&path);
+        assert!(store.snapshot().is_empty());
+
+        // 模擬使用者手動建立／編輯詞庫文字檔。
+        fs::write(&path, "欣酷音 ㄒㄧㄣ ㄎㄨˋ ㄧㄣ\n-坂本 ㄅㄢˇ ㄅㄣˇ\n").unwrap();
+        let snap = store.snapshot();
+        assert_eq!(snap.phrases(&syl("ㄒㄧㄣ ㄎㄨˋ ㄧㄣ")), ["欣酷音"]);
+        assert!(snap.is_hidden(&syl("ㄅㄢˇ ㄅㄣˇ"), "坂本"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mutations_persist_across_reopen() {
+        let dir = temp_dir("persist");
+        let path = dir.join("user_dict.txt");
+        {
+            let store = UserDictFile::open(&path);
+            assert!(store.add_phrase(&syl("ㄒㄧㄣ ㄎㄨˋ ㄧㄣ"), "欣酷音"));
+            assert!(store.hide_phrase(&syl("ㄅㄢˇ ㄅㄣˇ"), "坂本"));
+            assert!(store.add_phrase(&syl("ㄋㄧˇ ㄏㄠˇ"), "泥好"));
+            assert!(store.remove_phrase(&syl("ㄋㄧˇ ㄏㄠˇ"), "泥好"));
+        }
+        let reopened = UserDictFile::open(&path);
+        let snap = reopened.snapshot();
+        assert_eq!(snap.phrases(&syl("ㄒㄧㄣ ㄎㄨˋ ㄧㄣ")), ["欣酷音"]);
+        assert!(snap.is_hidden(&syl("ㄅㄢˇ ㄅㄣˇ"), "坂本"));
+        assert!(snap.phrases(&syl("ㄋㄧˇ ㄏㄠˇ")).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

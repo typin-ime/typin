@@ -24,7 +24,9 @@ use std::sync::Arc;
 use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Segment, phrase_score};
 use crate::dict::Dictionary;
 use crate::keyboard::{KeyResult, SyllableEditor};
+use crate::syllable::Syllable;
 use crate::symbols::SymbolTable;
+use crate::user_dict::{LayeredDict, NoopUserDict, UserDict};
 
 /// 組字區最多容納的音節數；超過時自動送出最前面的一段。
 pub const MAX_SYLLABLES: usize = 40;
@@ -253,6 +255,7 @@ enum Picker {
 pub struct Composer<D> {
     dict: D,
     symbols: Arc<SymbolTable>,
+    user_dict: Arc<dyn UserDict>,
     editor: SyllableEditor,
     lattice: Lattice,
     /// 目前的整句首選，每次網格改變後重新取出。
@@ -271,9 +274,18 @@ impl<D: Dictionary> Composer<D> {
     }
 
     pub fn with_symbols(dict: D, symbols: Arc<SymbolTable>) -> Self {
+        Self::with_resources(dict, symbols, Arc::new(NoopUserDict::default()))
+    }
+
+    pub fn with_resources(
+        dict: D,
+        symbols: Arc<SymbolTable>,
+        user_dict: Arc<dyn UserDict>,
+    ) -> Self {
         Self {
             dict,
             symbols,
+            user_dict,
             editor: SyllableEditor::new(),
             lattice: Lattice::new(),
             segments: Vec::new(),
@@ -281,6 +293,11 @@ impl<D: Dictionary> Composer<D> {
             picker: None,
             alternative: 0,
         }
+    }
+
+    pub fn with_user_dict(mut self, user_dict: Arc<dyn UserDict>) -> Self {
+        self.user_dict = user_dict;
+        self
     }
 
     pub fn dictionary(&self) -> &D {
@@ -303,6 +320,9 @@ impl<D: Dictionary> Composer<D> {
     /// 答案必須和之後 [`key`](Self::key) 是否回傳 [`Effect::PassThrough`] 一致。
     pub fn accepts(&self, event: impl Into<KeyEvent>) -> bool {
         let event = event.into();
+        if let Some(n) = add_phrase_length(event) {
+            return self.add_phrase_target(n).is_some();
+        }
         if event.ctrl || event.alt {
             return false;
         }
@@ -360,7 +380,14 @@ impl<D: Dictionary> Composer<D> {
     }
 
     fn handle(&mut self, event: KeyEvent) -> Vec<Effect> {
-        // Ctrl、Alt 組合鍵是宿主的快捷鍵，組字中也照常交給宿主。
+        if let Some(n) = add_phrase_length(event) {
+            return if let Some((syllables, text)) = self.add_phrase_target(n) {
+                self.add_user_phrase(&syllables, &text)
+            } else {
+                vec![Effect::PassThrough]
+            };
+        }
+        // 其餘 Ctrl、Alt 組合鍵是宿主的快捷鍵，組字中也照常交給宿主。
         if event.ctrl || event.alt {
             return vec![Effect::PassThrough];
         }
@@ -395,7 +422,7 @@ impl<D: Dictionary> Composer<D> {
             }
         }
         if self.picker.is_some() {
-            if let Some(effects) = self.selection_key(event.key) {
+            if let Some(effects) = self.selection_key(event) {
                 return effects;
             }
             // 與選字或符號表無關的鍵：關掉候選窗，再照一般方式處理。
@@ -418,13 +445,15 @@ impl<D: Dictionary> Composer<D> {
                 // 先刪未完成的注音符號，沒有時刪游標前的音節。
                 if !self.editor.backspace() && self.cursor > 0 {
                     self.cursor -= 1;
-                    self.lattice.remove(&self.dict, self.cursor);
+                    let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+                    self.lattice.remove(&dict, self.cursor);
                     self.refresh();
                 }
                 self.snapshot()
             }
             Key::Delete => {
-                if self.lattice.remove(&self.dict, self.cursor).is_some() {
+                let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+                if self.lattice.remove(&dict, self.cursor).is_some() {
                     self.refresh();
                 }
                 self.snapshot()
@@ -461,7 +490,8 @@ impl<D: Dictionary> Composer<D> {
     }
 
     /// 候選窗或符號表開著時的按鍵；與選擇無關時回傳 `None`。
-    fn selection_key(&mut self, key: Key) -> Option<Vec<Effect>> {
+    fn selection_key(&mut self, event: KeyEvent) -> Option<Vec<Effect>> {
+        let key = event.key;
         enum Nav {
             Pick(usize),
             Escape,
@@ -508,6 +538,7 @@ impl<D: Dictionary> Composer<D> {
 
         enum Action {
             ChooseWord(usize),
+            RemoveOrHideWord(usize),
             OpenCategory(usize),
             InsertSymbol(String),
             BackToCategories(usize),
@@ -516,12 +547,16 @@ impl<D: Dictionary> Composer<D> {
         }
         let action = match self.picker.as_mut()? {
             Picker::Words(list) => {
-                let len = list.items.len();
-                let page_size = list.page_size;
-                match navigate(&mut list.selected, len, page_size, key)? {
-                    Nav::Pick(i) => Action::ChooseWord(i),
-                    Nav::Escape => Action::Close,
-                    Nav::Moved => Action::Stay,
+                if event.shift && !event.ctrl && !event.alt && key == Key::Delete {
+                    Action::RemoveOrHideWord(list.selected)
+                } else {
+                    let len = list.items.len();
+                    let page_size = list.page_size;
+                    match navigate(&mut list.selected, len, page_size, key)? {
+                        Nav::Pick(i) => Action::ChooseWord(i),
+                        Nav::Escape => Action::Close,
+                        Nav::Moved => Action::Stay,
+                    }
                 }
             }
             Picker::SymbolCategories { selected } => {
@@ -547,6 +582,10 @@ impl<D: Dictionary> Composer<D> {
                 self.choose(index);
                 Some(self.snapshot())
             }
+            Action::RemoveOrHideWord(index) => {
+                self.remove_or_hide_candidate(index);
+                Some(self.snapshot())
+            }
             Action::OpenCategory(category) => {
                 self.picker = Some(Picker::SymbolItems {
                     category,
@@ -567,13 +606,75 @@ impl<D: Dictionary> Composer<D> {
         }
     }
 
+    /// 取得游標前 `n` 個音節與對應文字；若組字區不足 `n` 格、正在組注音或包含原樣字元則回傳 `None`。
+    fn add_phrase_target(&self, n: usize) -> Option<(Vec<Syllable>, String)> {
+        if !self.editor.pending().is_empty()
+            || !(2..=MAX_WORD_SYLLABLES).contains(&n)
+            || self.cursor < n
+        {
+            return None;
+        }
+        let start = self.cursor - n;
+        let end = self.cursor;
+        if self.lattice.has_literal(start, end) {
+            return None;
+        }
+        let text = slice_segments_text(&self.segments, start, end)?;
+        let syllables = self.lattice.syllables()[start..end].to_vec();
+        Some((syllables, text))
+    }
+
+    /// 把游標前一段加入使用者詞庫、重算網格並固定該詞。
+    fn add_user_phrase(&mut self, syllables: &[Syllable], text: &str) -> Vec<Effect> {
+        self.picker = None;
+        self.user_dict.add_phrase(syllables, text);
+        let start = self.cursor - syllables.len();
+        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+        self.lattice.rebuild(&dict);
+        self.lattice.pin(&dict, start, syllables.len(), text);
+        self.refresh();
+        self.snapshot()
+    }
+
+    /// 從候選窗刪除使用者詞，或隱藏基礎模型詞，並重算網格與更新候選列表。
+    fn remove_or_hide_candidate(&mut self, index: usize) {
+        let Some(Picker::Words(list)) = &self.picker else {
+            return;
+        };
+        let Some(c) = list.items.get(index).cloned() else {
+            return;
+        };
+        if self.lattice.has_literal(c.start, c.start + c.syllables) {
+            return;
+        }
+        let span = self.lattice.syllables()[c.start..c.start + c.syllables].to_vec();
+        if !self.user_dict.remove_phrase(&span, &c.text) {
+            self.user_dict.hide_phrase(&span, &c.text);
+        }
+        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+        self.lattice.rebuild(&dict);
+        self.refresh();
+        let items = self.candidate_items();
+        if items.is_empty() {
+            self.picker = None;
+        } else {
+            self.picker = Some(Picker::Words(CandidateList {
+                selected: index.min(items.len() - 1),
+                items,
+                page_size: PAGE_SIZE,
+                layout: CandidateLayout::Words,
+            }));
+        }
+    }
+
     /// 選定一個候選：固定成段落、關閉候選窗、游標移到這段之後。
     fn choose(&mut self, index: usize) {
         let Some(Picker::Words(list)) = self.picker.take() else {
             return;
         };
         let c = &list.items[index];
-        if self.lattice.pin(&self.dict, c.start, c.syllables, &c.text) {
+        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+        if self.lattice.pin(&dict, c.start, c.syllables, &c.text) {
             self.refresh();
             self.cursor = (c.start + c.syllables).min(self.lattice.len());
         }
@@ -597,6 +698,7 @@ impl<D: Dictionary> Composer<D> {
         let len = syllables.len();
         let at_end = self.cursor >= len;
         let room = if at_end { len } else { len - self.cursor };
+        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
         let mut items = Vec::new();
         for n in (1..=room.min(MAX_WORD_SYLLABLES)).rev() {
             let start = if at_end { len - n } else { self.cursor };
@@ -613,7 +715,7 @@ impl<D: Dictionary> Composer<D> {
                 continue;
             }
             let span = &syllables[start..start + n];
-            let mut phrases = self.dict.phrases(span);
+            let mut phrases = dict.phrases(span);
             phrases.sort_by(|a, b| phrase_score(b).total_cmp(&phrase_score(a)));
             let before = items.len();
             for p in phrases {
@@ -644,7 +746,8 @@ impl<D: Dictionary> Composer<D> {
         let best = self.lattice.best();
         let best_text: String = best.iter().map(|s| s.text.as_str()).collect();
         let mut alternatives = vec![best];
-        for h in self.lattice.n_best(&self.dict, MAX_ALTERNATIVES) {
+        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+        for h in self.lattice.n_best(&dict, MAX_ALTERNATIVES) {
             if alternatives.len() == MAX_ALTERNATIVES {
                 break;
             }
@@ -662,7 +765,8 @@ impl<D: Dictionary> Composer<D> {
         match self.editor.key(c) {
             KeyResult::Absorbed => self.snapshot(),
             KeyResult::Completed(syllable) => {
-                self.lattice.insert(&self.dict, self.cursor, syllable);
+                let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+                self.lattice.insert(&dict, self.cursor, syllable);
                 self.inserted()
             }
             KeyResult::Ignored => self.ignore(empty),
@@ -672,16 +776,19 @@ impl<D: Dictionary> Composer<D> {
     /// 游標處插入一個不參與注音選字的字元（英數或全形英數）。
     fn insert_literal(&mut self, c: char) -> Vec<Effect> {
         self.picker = None;
-        self.lattice.insert_literal(&self.dict, self.cursor, c);
+        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+        self.lattice.insert_literal(&dict, self.cursor, c);
         self.inserted()
     }
 
     /// 從符號表選定符號：插進組字區並關掉符號表。
     fn insert_symbol(&mut self, symbol: &str) -> Vec<Effect> {
         self.picker = None;
+        let user = self.user_dict.snapshot();
         let mut effects = Vec::new();
         for c in symbol.chars() {
-            self.lattice.insert_literal(&self.dict, self.cursor, c);
+            let dict = LayeredDict::new(&self.dict, Arc::clone(&user));
+            self.lattice.insert_literal(&dict, self.cursor, c);
             self.cursor += 1;
             self.refresh();
             if self.lattice.len() > MAX_SYLLABLES {
@@ -735,7 +842,8 @@ impl<D: Dictionary> Composer<D> {
 
     fn commit_first_segment(&mut self) -> Effect {
         let first = self.segments.remove(0);
-        self.lattice.drain_front(&self.dict, first.syllables);
+        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+        self.lattice.drain_front(&dict, first.syllables);
         self.cursor = self.cursor.saturating_sub(first.syllables);
         self.refresh();
         Effect::Commit(first.text)
@@ -830,6 +938,47 @@ impl<D: Dictionary> Composer<D> {
             effects.push(Effect::Candidates(list));
         }
         effects
+    }
+}
+
+fn add_phrase_length(event: KeyEvent) -> Option<usize> {
+    if !event.ctrl || event.alt || event.shift {
+        return None;
+    }
+    match event.key {
+        Key::Char(c @ '2'..='9') => Some((c as u8 - b'0') as usize),
+        _ => None,
+    }
+}
+
+/// 從目前顯示的段落擷取音節範圍 `[start, end)` 對應的文字。
+fn slice_segments_text(segments: &[Segment], start: usize, end: usize) -> Option<String> {
+    if start >= end {
+        return None;
+    }
+    let mut out = String::new();
+    let mut pos = 0;
+    for seg in segments {
+        let seg_end = pos + seg.syllables;
+        if seg_end > start && pos < end {
+            let from = start.saturating_sub(pos);
+            let to = end.min(seg_end) - pos;
+            if from == 0 && to == seg.syllables {
+                out.push_str(&seg.text);
+            } else if seg.text.chars().count() == seg.syllables {
+                for ch in seg.text.chars().skip(from).take(to - from) {
+                    out.push(ch);
+                }
+            } else {
+                return None;
+            }
+        }
+        pos = seg_end;
+    }
+    if pos < end || out.is_empty() {
+        None
+    } else {
+        Some(out)
     }
 }
 
@@ -1788,5 +1937,208 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn user_dict_fixture_bytes() -> Vec<u8> {
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        // 版本 vs 坂本（同音雙字詞）
+        b.add_phrase("版", &syl("ㄅㄢˇ"), -3.5, p);
+        b.add_phrase("坂", &syl("ㄅㄢˇ"), -5.2, p);
+        b.add_phrase("本", &syl("ㄅㄣˇ"), -3.0, p);
+        b.add_phrase("版本", &syl("ㄅㄢˇ ㄅㄣˇ"), -3.8, p);
+        b.add_phrase("坂本", &syl("ㄅㄢˇ ㄅㄣˇ"), -5.5, p);
+        // 基礎詞庫沒有「欣酷音」，只有單字
+        b.add_phrase("欣", &syl("ㄒㄧㄣ"), -2.8, p);
+        b.add_phrase("心", &syl("ㄒㄧㄣ"), -2.6, p);
+        b.add_phrase("酷", &syl("ㄎㄨˋ"), -4.5, p);
+        b.add_phrase("庫", &syl("ㄎㄨˋ"), -3.8, p);
+        b.add_phrase("音", &syl("ㄧㄣ"), -3.2, p);
+        b.add_phrase("因", &syl("ㄧㄣ"), -2.9, p);
+        // 不含使用者詞的測試句（含 bigram 與常用詞）
+        b.add_phrase("今", &syl("ㄐㄧㄣ"), -3.0, p);
+        b.add_phrase("天", &syl("ㄊㄧㄢ"), -2.8, p);
+        b.add_phrase("今天", &syl("ㄐㄧㄣ ㄊㄧㄢ"), -3.2, p);
+        b.add_phrase("你", &syl("ㄋㄧˇ"), -2.5, p);
+        b.add_phrase("好", &syl("ㄏㄠˇ"), -2.4, p);
+        b.add_phrase("你好", &syl("ㄋㄧˇ ㄏㄠˇ"), -4.0, p);
+        b.add_phrase("是", &syl("ㄕˋ"), -1.5, p);
+        b.add_phrase("市", &syl("ㄕˋ"), -3.5, p);
+        b.add_phrase("場", &syl("ㄔㄤˇ"), -3.0, p);
+        b.add_bigram("市", "場", -0.3);
+        b.add_bigram("今天", "版本", -0.8);
+        b.build()
+    }
+
+    fn ctrl_char(c: char) -> KeyEvent {
+        KeyEvent {
+            ctrl: true,
+            ..KeyEvent::plain(Key::Char(c))
+        }
+    }
+
+    fn shift_delete() -> KeyEvent {
+        KeyEvent {
+            shift: true,
+            ..KeyEvent::plain(Key::Delete)
+        }
+    }
+
+    #[test]
+    fn added_user_phrase_ranks_ahead_of_homophone_base_phrase() {
+        let bytes = user_dict_fixture_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let user = Arc::new(crate::user_dict::MemoryUserDict::new());
+        let mut c = Composer::new(dict).with_user_dict(user);
+
+        // ㄅㄢˇ(103) ㄅㄣˇ(1p3)：基礎模型首選為「版本」。
+        let eff = press(&mut c, "1031p3");
+        assert_eq!(preedit(&eff).text(), "版本");
+
+        // 選第二個候選「坂本」，再用 Ctrl+2 加入使用者詞庫。
+        c.key(Key::Down);
+        let eff = c.key(Key::Char('2'));
+        assert_eq!(preedit(&eff).text(), "坂本");
+        let eff = c.key(ctrl_char('2'));
+        assert_eq!(preedit(&eff).text(), "坂本");
+        c.key(Key::Enter);
+
+        // 重新輸入 ㄅㄢˇ ㄅㄣˇ：「坂本」成為首選且排在候選最前。
+        let eff = press(&mut c, "1031p3");
+        assert_eq!(preedit(&eff).text(), "坂本");
+        let eff = c.key(Key::Down);
+        assert_eq!(texts(candidates(&eff).unwrap())[0], "坂本");
+    }
+
+    #[test]
+    fn adding_novel_user_phrase_does_not_alter_unrelated_sentences() {
+        let bytes = user_dict_fixture_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let user = Arc::new(crate::user_dict::MemoryUserDict::new());
+        let mut c = Composer::new(dict).with_user_dict(Arc::clone(&user) as Arc<dyn UserDict>);
+
+        // 記錄加詞前的測試句解碼結果（含 bigram 強脈絡「今天版本」）。
+        let sentences = ["rup wu0 1031p3", "su3cl3", "g4t;3"];
+        let run_all = |c: &mut Composer<BaseDict<'_>>| -> Vec<String> {
+            sentences
+                .iter()
+                .map(|keys| {
+                    let mut last = Vec::new();
+                    for ch in keys.chars() {
+                        last = if ch == ' ' {
+                            c.key(Key::Space)
+                        } else {
+                            c.key(Key::Char(ch))
+                        };
+                    }
+                    let text = preedit(&last).text();
+                    c.reset();
+                    text
+                })
+                .collect()
+        };
+        let before = run_all(&mut c);
+        assert_eq!(before, ["今天版本", "你好", "市場"]);
+
+        // 1) 加入同音詞「坂本」與跨詞界重疊音節詞「天版」：
+        //    單獨打 ㄅㄢˇ ㄅㄣˇ 會出「坂本」，但因加分有上限（ADR 0006），
+        //    在強 bigram 脈絡「今天版本」中不會把常用詞改錯成「今天坂本」或「今／天版／本」。
+        user.add_phrase(&syl("ㄅㄢˇ ㄅㄣˇ"), "坂本");
+        user.add_phrase(&syl("ㄊㄧㄢ ㄅㄢˇ"), "天版");
+        assert_eq!(preedit(&press(&mut c, "1031p3")).text(), "坂本");
+        c.reset();
+
+        // 2) 組出基礎詞庫沒有的 3 字詞「欣酷音」（ㄒㄧㄣ vup、ㄎㄨˋ dj4、ㄧㄣ up）並以 Ctrl+3 加入。
+        c.key(Key::Char('v'));
+        c.key(Key::Char('u'));
+        c.key(Key::Char('p'));
+        c.key(Key::Space);
+        c.key(Key::Down);
+        c.key(Key::Char('2')); // 新
+        c.key(Key::Char('d'));
+        c.key(Key::Char('j'));
+        c.key(Key::Char('4'));
+        c.key(Key::Down);
+        c.key(Key::Char('2')); // 酷
+        c.key(Key::Char('u'));
+        c.key(Key::Char('p'));
+        c.key(Key::Space);
+        c.key(Key::Down);
+        c.key(Key::Char('2')); // 音
+        let eff = c.key(ctrl_char('3'));
+        assert_eq!(preedit(&eff).text(), "欣酷音");
+        c.key(Key::Enter);
+
+        // 再次輸入 ㄒㄧㄣ ㄎㄨˋ ㄧㄣ：直接出「欣酷音」。
+        let mut last = Vec::new();
+        for ch in "vup dj4up ".chars() {
+            last = if ch == ' ' {
+                c.key(Key::Space)
+            } else {
+                c.key(Key::Char(ch))
+            };
+        }
+        assert_eq!(preedit(&last).text(), "欣酷音");
+        c.reset();
+
+        // 所有測試句結果維持不變（包含重疊音節的強脈絡「今天版本」，上限確實生效）。
+        assert_eq!(run_all(&mut c), before);
+    }
+
+    #[test]
+    fn shift_delete_removes_user_phrase_and_hides_base_phrase() {
+        let bytes = user_dict_fixture_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let user = Arc::new(crate::user_dict::MemoryUserDict::new());
+        let mut c = Composer::new(dict).with_user_dict(user);
+
+        // 1) 加入使用者詞「坂本」，確認成為首選。
+        press(&mut c, "1031p3");
+        c.key(Key::Down);
+        c.key(Key::Char('2'));
+        c.key(ctrl_char('2'));
+        c.key(Key::Enter);
+
+        let eff = press(&mut c, "1031p3");
+        assert_eq!(preedit(&eff).text(), "坂本");
+
+        // 2) 開候選窗按 Shift+Delete 刪除使用者詞「坂本」：恢復基礎首選「版本」。
+        c.key(Key::Down);
+        let eff = c.key(shift_delete());
+        assert_eq!(preedit(&eff).text(), "版本");
+        assert_eq!(texts(candidates(&eff).unwrap())[0], "版本");
+        c.reset();
+
+        // 3) 再次打 ㄅㄢˇ ㄅㄣˇ，開候選窗按 Shift+Delete 隱藏基礎詞「版本」：改出「坂本」。
+        press(&mut c, "1031p3");
+        c.key(Key::Down);
+        let eff = c.key(shift_delete());
+        assert_eq!(preedit(&eff).text(), "坂本");
+        assert!(!texts(candidates(&eff).unwrap()).contains(&"版本"));
+        c.reset();
+
+        // 重新輸入後，被隱藏的「版本」不再成為首選。
+        let eff = press(&mut c, "1031p3");
+        assert_eq!(preedit(&eff).text(), "坂本");
+    }
+
+    #[test]
+    fn ctrl_digits_pass_through_when_empty_or_too_few_syllables() {
+        let bytes = user_dict_fixture_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let user = Arc::new(crate::user_dict::MemoryUserDict::new());
+        let mut c = Composer::new(dict).with_user_dict(user);
+
+        // 空組字區：Ctrl+2..9 全數交還宿主（不影響瀏覽器切分頁）。
+        for d in '2'..='9' {
+            assert!(!c.accepts(ctrl_char(d)));
+            assert_eq!(c.key(ctrl_char(d)), [Effect::PassThrough]);
+        }
+
+        // 只有 2 個音節時：Ctrl+2 接受、Ctrl+3 交還宿主。
+        press(&mut c, "1031p3");
+        assert!(c.accepts(ctrl_char('2')));
+        assert!(!c.accepts(ctrl_char('3')));
+        assert_eq!(c.key(ctrl_char('3')), [Effect::PassThrough]);
     }
 }

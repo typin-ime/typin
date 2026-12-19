@@ -9,6 +9,7 @@ pub mod gold;
 pub mod keyboard;
 pub mod syllable;
 pub mod symbols;
+pub mod user_dict;
 
 pub use composer::{
     Candidate, CandidateLayout, CandidateList, Composer, Effect, Key, KeyEvent, Preedit,
@@ -18,3 +19,4 @@ pub use dict::{BaseDict, DictBuilder, DictError, Dictionary, Phrase, Variant, Wo
 pub use keyboard::{KeyResult, SyllableEditor, daqian_keys};
 pub use syllable::{Final, Initial, Medial, ParseSyllableError, Syllable, Tone};
 pub use symbols::{SymbolCategory, SymbolError, SymbolTable};
+pub use user_dict::{LayeredDict, MemoryUserDict, NoopUserDict, UserDict, UserDictData};

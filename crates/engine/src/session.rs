@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ime_core::{Composer, Dictionary, SymbolTable};
+use ime_core::{Composer, Dictionary, SymbolTable, UserDict};
 use ime_protocol::{self as proto, ContextId, Request, Response, VERSION};
 
 pub const ENGINE_NAME: &str = concat!("ime-engine ", env!("CARGO_PKG_VERSION"));
@@ -20,6 +20,7 @@ pub enum Flow {
 pub struct Session<D> {
     dict: D,
     symbols: Arc<SymbolTable>,
+    user_dict: Arc<dyn UserDict>,
     greeted: bool,
     contexts: HashMap<ContextId, Composer<D>>,
 }
@@ -27,13 +28,22 @@ pub struct Session<D> {
 impl<D: Dictionary + Copy> Session<D> {
     #[cfg(test)]
     pub fn new(dict: D) -> Self {
-        Self::with_symbols(dict, Arc::new(SymbolTable::default()))
+        Self::with_resources(
+            dict,
+            Arc::new(SymbolTable::default()),
+            Arc::new(ime_core::NoopUserDict::default()),
+        )
     }
 
-    pub fn with_symbols(dict: D, symbols: Arc<SymbolTable>) -> Self {
+    pub fn with_resources(
+        dict: D,
+        symbols: Arc<SymbolTable>,
+        user_dict: Arc<dyn UserDict>,
+    ) -> Self {
         Self {
             dict,
             symbols,
+            user_dict,
             greeted: false,
             contexts: HashMap::new(),
         }
@@ -63,7 +73,11 @@ impl<D: Dictionary + Copy> Session<D> {
             Request::CreateContext { context } => {
                 self.contexts.insert(
                     context,
-                    Composer::with_symbols(self.dict, Arc::clone(&self.symbols)),
+                    Composer::with_resources(
+                        self.dict,
+                        Arc::clone(&self.symbols),
+                        Arc::clone(&self.user_dict),
+                    ),
                 );
                 Response::Ok
             }

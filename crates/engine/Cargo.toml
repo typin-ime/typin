@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 ime-core.workspace = true
+ime-learn.workspace = true
 ime-protocol.workspace = true
 memmap2 = "0.9.12"
 

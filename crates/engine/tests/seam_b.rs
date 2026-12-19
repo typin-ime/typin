@@ -45,8 +45,13 @@ struct Engine {
 
 impl Engine {
     fn start(dict: &Path) -> Self {
+        let user_dict = std::env::temp_dir().join(format!("{}.txt", unique("user-dict")));
+        Self::start_with_user_dict(dict, &user_dict)
+    }
+
+    fn start_with_user_dict(dict: &Path, user_dict: &Path) -> Self {
         let pipe = format!(r"\\.\pipe\{}", unique("engine"));
-        let child = spawn(dict, &pipe);
+        let child = spawn(dict, user_dict, &pipe);
         Self { child, pipe }
     }
 
@@ -74,10 +79,12 @@ impl Drop for Engine {
     }
 }
 
-fn spawn(dict: &Path, pipe: &str) -> Child {
+fn spawn(dict: &Path, user_dict: &Path, pipe: &str) -> Child {
     Command::new(env!("CARGO_BIN_EXE_ime-engine"))
         .arg("--dict")
         .arg(dict)
+        .arg("--user-dict")
+        .arg(user_dict)
         .arg("--pipe")
         .arg(pipe)
         .spawn()
@@ -206,7 +213,8 @@ fn second_engine_on_the_same_pipe_exits() {
     let dict = test_dict();
     let engine = Engine::start(&dict);
     drop(engine.connect()); // 確定第一個已經擁有 pipe。
-    let mut second = spawn(&dict, &engine.pipe);
+    let second_user = std::env::temp_dir().join(format!("{}.txt", unique("user-dict")));
+    let mut second = spawn(&dict, &second_user, &engine.pipe);
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(s) = second.try_wait().unwrap() {
@@ -398,9 +406,53 @@ fn engine_restart_after_forced_kill_resumes_typing() {
     );
 
     // 在同一條管線重新啟動引擎，客戶端重連後可照常打字。
-    engine.child = spawn(&dict, &pipe);
+    let user_dict = std::env::temp_dir().join(format!("{}.txt", unique("user-dict")));
+    engine.child = spawn(&dict, &user_dict, &pipe);
     let mut c2 = engine.session();
     assert_eq!(type_sentence(&mut c2, "g4t;3"), "市場");
     drop(engine);
     let _ = std::fs::remove_file(dict);
+    let _ = std::fs::remove_file(user_dict);
+}
+
+#[test]
+fn user_dict_hot_reloads_manual_edit() {
+    let dict = test_dict();
+    let dir = std::env::temp_dir().join(unique("ud-reload"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let user_dict = dir.join("user_dict.txt");
+
+    let engine = Engine::start_with_user_dict(&dict, &user_dict);
+    let mut c = engine.session();
+    assert_eq!(type_sentence(&mut c, "su3cl3"), "你好");
+
+    // 手動編輯文字檔，不重啟引擎直接生效。
+    std::fs::write(&user_dict, "擬好 ㄋㄧˇ ㄏㄠˇ\n").unwrap();
+    assert_eq!(type_sentence(&mut c, "su3cl3"), "擬好");
+
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn corrupt_user_dict_is_quarantined_and_engine_keeps_working() {
+    let dict = test_dict();
+    let dir = std::env::temp_dir().join(unique("ud-corrupt"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let user_dict = dir.join("user_dict.txt");
+    let bad = "壞掉的一行 BAD_ZHUYIN\n";
+    std::fs::write(&user_dict, bad).unwrap();
+
+    let engine = Engine::start_with_user_dict(&dict, &user_dict);
+    let mut c = engine.session();
+    assert_eq!(type_sentence(&mut c, "su3cl3"), "你好");
+
+    let backup = dir.join("user_dict.corrupt.txt");
+    assert!(backup.exists(), "corrupt user dict should be quarantined");
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), bad);
+
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+    let _ = std::fs::remove_dir_all(dir);
 }

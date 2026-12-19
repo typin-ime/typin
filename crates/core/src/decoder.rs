@@ -241,6 +241,34 @@ impl Lattice {
         }
     }
 
+    /// 依最新詞庫重算整個網格（例如使用者新增、刪除或隱藏詞之後）。
+    /// 若某個既有固定段在新詞庫中已不存在，一併移除該固定以免網格無解。
+    pub fn rebuild(&mut self, dict: &impl Dictionary) {
+        let syllables = &self.syllables;
+        let units = &self.units;
+        self.pins.retain(|p| {
+            let end = p.end();
+            if end > units.len() {
+                return false;
+            }
+            if units[p.start..end]
+                .iter()
+                .any(|u| matches!(u, Unit::Literal(_)))
+            {
+                return p.syllables == 1
+                    && matches!(units[p.start], Unit::Literal(c) if c.to_string() == p.text);
+            }
+            let span = &syllables[p.start..end];
+            dict.phrases(span).iter().any(|ph| ph.text == p.text)
+                || (p.syllables == 1
+                    && dict.phrases(span).is_empty()
+                    && span[0].to_string() == p.text)
+        });
+        if !self.units.is_empty() {
+            self.rebuild_from(dict, 0);
+        }
+    }
+
     /// 重算所有結尾在 `from` 之後的欄。
     fn rebuild_from(&mut self, dict: &impl Dictionary, from: usize) {
         let rest = self.truncate(from);

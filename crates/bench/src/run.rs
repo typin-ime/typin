@@ -478,6 +478,15 @@ mod tests {
     }
 
     #[test]
+    fn floats_round_trip_exactly() {
+        // 延遲是任意浮點數；serde_json 預設的解析可能差最後一位，需要 float_roundtrip。
+        let values: Vec<f64> = (1..20_000).map(|i| i as f64 * 0.1 / 7.0 + 1e-3).collect();
+        let back: Vec<f64> =
+            serde_json::from_str(&serde_json::to_string(&values).unwrap()).unwrap();
+        assert_eq!(back, values);
+    }
+
+    #[test]
     fn result_round_trips_through_json() {
         let bytes = dict_bytes();
         let dict = BaseDict::from_bytes(&bytes).unwrap();

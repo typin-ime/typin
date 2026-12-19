@@ -648,10 +648,13 @@ impl TextService_Impl {
         if tapped {
             self.toggle_mode(context);
         } else if vk == VK_CAPITAL.0 {
-            // Caps Lock 開著等同英文：指示器跟著變，並浮出小膠囊提示（這次的誤會就是看不出來）。
+            // Caps Lock 開著等同英文：清掉未完成注音、關候選窗、更新指示器並浮出小膠囊提示。
+            let effects =
+                with(&self.state, |s| s.link.mode_changed(Instant::now())).unwrap_or_default();
+            settle_dropped_link(self);
             self.refresh_indicator();
             let look = with(&self.state, |s| s.look()).unwrap_or_default();
-            self.announce(context, look.text(), Vec::new());
+            self.announce(context, look.text(), effects);
         }
     }
 

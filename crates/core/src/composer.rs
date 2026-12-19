@@ -308,14 +308,21 @@ impl<D: Dictionary> Composer<D> {
         effects
     }
 
-    /// 切換了中英模式（單按 Shift、點工作列指示器）：候選窗開著就關掉，組字區與
-    /// 未完成的注音符號都保留。沒有東西要重畫時回傳空的。
+    /// 切換了中英模式（單按 Shift、點工作列指示器、Caps Lock）：關掉候選窗，清掉尚未完成的
+    /// 注音符號，保留已組好的組字區文字。沒有東西要重畫時回傳空的。
     pub fn mode_changed(&mut self) -> Vec<Effect> {
-        if self.candidates.take().is_none() {
+        let cleared_pending = !self.editor.pending().is_empty();
+        if cleared_pending {
+            self.editor = SyllableEditor::new();
+        }
+        let hid_candidates = self.candidates.take().is_some();
+        if !cleared_pending && !hid_candidates {
             return Vec::new();
         }
         let mut effects = self.snapshot();
-        effects.push(Effect::HideCandidates);
+        if hid_candidates {
+            effects.push(Effect::HideCandidates);
+        }
         effects
     }
 
@@ -972,16 +979,23 @@ mod tests {
     }
 
     #[test]
-    fn half_typed_symbols_survive_switching_modes() {
+    fn mode_switch_clears_pending_zhuyin_and_keeps_composed_text() {
         let bytes = dict_bytes();
         let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+
+        // 只有未完成注音時切到英文：清掉注音、組字區變空，接著打英文直接交還宿主。
         press(&mut c, "su");
-        assert_eq!(c.mode_changed(), [], "nothing to redraw");
-        let p = preedit(&c.key(english(Key::Char('a')))).clone();
-        assert_eq!((p.text().as_str(), p.pending.as_str()), ("a", "ㄋㄧ"));
-        // 切回中文接著打完。
-        let p = preedit(&press(&mut c, "3")).clone();
-        assert_eq!((p.text().as_str(), p.pending.as_str()), ("a你", ""));
+        let effects = c.mode_changed();
+        assert!(preedit(&effects).is_empty());
+        assert!(c.is_empty());
+        assert_eq!(c.key(english(Key::Char('a'))), [Effect::PassThrough]);
+
+        // 已有組字再帶未完成注音時切英文：清掉未完成注音、保留已組好的字。
+        press(&mut c, "su3cl");
+        let effects = c.mode_changed();
+        let p = preedit(&effects);
+        assert_eq!((p.text().as_str(), p.pending.as_str()), ("你", ""));
+        assert_eq!(preedit(&c.key(english(Key::Char('a')))).text(), "你a");
     }
 
     #[test]

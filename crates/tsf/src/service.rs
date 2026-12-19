@@ -355,9 +355,8 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
 }
 
 impl ITfThreadFocusSink_Impl for TextService_Impl {
-    /// 宿主回到前景：候選窗還開著就照原樣顯示；離開期間 Caps Lock、模式或焦點欄位可能變了。
+    /// 宿主回到前景：離開期間 Caps Lock、模式或焦點欄位可能變了，重新同步狀態與指示器。
     fn OnSetThreadFocus(&self) -> Result<()> {
-        self.with_window(CandidateWindow::resume);
         let _ = with(&self.state, |s| {
             if let Some((c, _)) = &s.compartment {
                 s.english = mode::read(c);
@@ -370,10 +369,9 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
         Ok(())
     }
 
-    /// 切到別的程式：候選窗與小膠囊不能留在畫面上。
+    /// 切到別的程式：未送出的組字留在原文件並結束組字、重置引擎，關閉候選窗與小膠囊。
     fn OnKillThreadFocus(&self) -> Result<()> {
-        self.with_window(CandidateWindow::suspend);
-        self.hide_pill();
+        self.settle_focus_loss();
         Ok(())
     }
 }
@@ -387,9 +385,9 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
         Ok(())
     }
 
-    /// 同一個程式裡換到別的文件（例如另一個分頁或欄位）：候選窗關閉，並重檢是否為密碼欄位。
+    /// 同一個程式裡換到別的文件（例如另一個分頁或欄位）：結束原組字區並重檢是否為密碼欄位。
     fn OnSetFocus(&self, focus: Ref<ITfDocumentMgr>, _prev: Ref<ITfDocumentMgr>) -> Result<()> {
-        self.hide_candidates();
+        self.settle_focus_loss();
         // SAFETY: TSF 傳入的文件管理員指標有效。
         let context = focus.as_ref().and_then(|dm| unsafe { dm.GetTop().ok() });
         self.check_password(context, false);
@@ -430,9 +428,9 @@ fn chorded(m: Modifiers) -> bool {
 
 impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
-        // 換成別的輸入法接手按鍵：候選窗關閉。
+        // 換成別的輸入法接手按鍵：未送出的組字留在文件裡並結束組字，關掉候選窗與小膠囊。
         if !foreground.as_bool() {
-            self.hide_candidates();
+            self.settle_focus_loss();
         }
         Ok(())
     }
@@ -573,6 +571,19 @@ impl TextService_Impl {
                 None => KeyAction::PassThrough,
             }
         })
+    }
+
+    /// 焦點離開（切換視窗、分頁、欄位或輸入法）：把未送出的組字保留在原文件並結束組字、
+    /// 重置引擎、關掉候選窗與小膠囊，避免組字跑到別的視窗或消失。
+    fn settle_focus_loss(&self) {
+        self.hide_candidates();
+        self.hide_pill();
+        let _ = keep_composition_async(self);
+        let _ = with(&self.state, |s| {
+            s.tap = ShiftTap::default();
+            s.link.reset(Instant::now());
+        });
+        self.refresh_indicator();
     }
 
     /// 套用密碼欄位狀態；若剛進入密碼欄位，清掉殘留的組字區與候選窗。
@@ -793,9 +804,10 @@ fn settle_dropped_link(service: &TextService_Impl) {
     }
 }
 
-/// 結束宿主裡的組字區，但文字留在文件裡（連線斷掉時用）。沒有組字區就什麼都不做。
+/// 結束宿主裡的組字區，但文字留在文件裡（連線斷掉或焦點離開時用）。沒有組字區就什麼都不做。
+/// 先把 `self.composition` 取走再排程，避免延遲執行的工作階段誤殺新欄位的組字區。
 fn keep_composition_async(service: &TextService_Impl) -> Result<()> {
-    let Some(composition) = with(&service.composition, |c| c.clone())? else {
+    let Some(composition) = with(&service.composition, |c| c.take())? else {
         return Ok(());
     };
     // SAFETY: 介面指標有效。
@@ -807,6 +819,7 @@ fn keep_composition_async(service: &TextService_Impl) -> Result<()> {
             context: context.clone(),
             effects: Vec::new(),
         }),
+        composition: Sta(composition),
     }
     .into();
     // SAFETY: 非同步要求，由 TSF 在可以編輯時執行。
@@ -817,15 +830,16 @@ fn keep_composition_async(service: &TextService_Impl) -> Result<()> {
     }
 }
 
-/// 結束組字區、保留文字。
+/// 結束指定的組字區、保留文字。
 #[implement(ITfEditSession)]
 struct KeepSession {
     inner: Sta<Inner>,
+    composition: Sta<ITfComposition>,
 }
 
 impl ITfEditSession_Impl for KeepSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
-        self.inner.keep(ec)
+        self.inner.keep(ec, &self.composition)
     }
 }
 
@@ -975,11 +989,8 @@ impl Inner {
         with(&self.service.composition, |c| c.take())
     }
 
-    /// 結束組字：文字留在文件裡、拿掉底線，插入點放在尾端。
-    fn keep(&self, ec: u32) -> Result<()> {
-        let Some(composition) = self.take_composition()? else {
-            return Ok(());
-        };
+    /// 結束指定的組字區：文字留在文件裡、拿掉底線，插入點放在尾端。
+    fn keep(&self, ec: u32, composition: &ITfComposition) -> Result<()> {
         // SAFETY: 在 TSF 給的編輯工作階段 `ec` 之內。
         unsafe {
             let range = composition.GetRange()?;

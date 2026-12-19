@@ -1,8 +1,8 @@
 //! 薄殼與引擎程序之間的連線：找不到引擎就啟動它、握手、轉送按鍵。
 //!
-//! 任何錯誤（連不上、版本不符、引擎中途結束）都讓連線暫時停用：這時的按鍵一律交還宿主，
-//! 宿主照常能打英文。之後的按鍵會再試著連上：引擎中途結束時下一個鍵就試，
-//! 連線失敗後至少隔 `RETRY_COOLDOWN` 才再試，免得每個按鍵都卡在等引擎。逾時處理之後再加。
+//! 任何錯誤（連不上、版本不符、引擎中途結束、單次呼叫超過 `CALL_TIMEOUT`）都讓連線暫時停用：
+//! 這時的按鍵一律交還宿主，宿主照常能打英文。之後的按鍵會再試著連上：引擎中途結束時下一個鍵
+//! 就試，連線失敗後至少隔 `RETRY_COOLDOWN` 才再試，免得每個按鍵都卡在等引擎。
 
 use std::io;
 use std::os::windows::process::CommandExt;
@@ -20,6 +20,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 /// 剛啟動的引擎要載入詞庫，給它一點時間建立 pipe。
 const SPAWN_WAIT: Duration = Duration::from_secs(3);
+/// 等待引擎回應的上限；超過就把按鍵交還宿主，不讓宿主卡住。
+pub const CALL_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// 連線失敗後，至少隔這麼久才再試一次。
 pub const RETRY_COOLDOWN: Duration = Duration::from_secs(5);
@@ -162,12 +164,16 @@ impl<E: Engine> Link<E> {
         let resp = self.connected(now)?.call(req);
         match resp {
             Ok(Response::Error(_)) | Err(_) => {
-                // 引擎中途結束或狀態錯亂：這個鍵交還宿主。用了一陣子才斷的，下一個鍵就重連；
-                // 剛連上就斷的多半是一啟動就當掉，等冷卻，免得每隔一個鍵就卡住宿主等引擎。
+                let timed_out = matches!(&resp, Err(e) if e.kind() == io::ErrorKind::TimedOut);
+                // 引擎中途結束、逾時或狀態錯亂：這個鍵交還宿主。
+                // 逾時代表引擎可能仍佔著管線但無回應，直接進冷卻免得下一個鍵又卡住；
+                // 用了一陣子才斷線的，下一個鍵就重連；剛連上就斷的等冷卻。
                 let State::Connected { since, .. } = self.state else {
                     return None;
                 };
-                let retry_at = if now.duration_since(since) < RETRY_COOLDOWN {
+                let retry_at = if timed_out {
+                    now + RETRY_COOLDOWN
+                } else if now.duration_since(since) < RETRY_COOLDOWN {
                     since + RETRY_COOLDOWN
                 } else {
                     now
@@ -181,13 +187,18 @@ impl<E: Engine> Link<E> {
     }
 }
 
+const ERROR_FILE_NOT_FOUND: i32 = 2;
+
 fn open(dir: &Path) -> io::Result<Client> {
     let name = pipe_name();
-    if let Ok(client) = Client::connect(&name, Duration::ZERO) {
-        return Ok(client);
+    match Client::connect(&name, Duration::ZERO) {
+        Ok(client) => return Ok(client.with_timeout(Some(CALL_TIMEOUT))),
+        // 只有找不到管線（引擎不在）才啟動並等它就緒；管線忙碌代表引擎卡住，不該再啟動並阻塞 3 秒。
+        Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND) => {}
+        Err(e) => return Err(e),
     }
     spawn(&dir.join(ENGINE_EXE))?;
-    Client::connect(&name, SPAWN_WAIT)
+    Ok(Client::connect(&name, SPAWN_WAIT)?.with_timeout(Some(CALL_TIMEOUT)))
 }
 
 /// 握手並建立輸入情境；版本不符時回傳 `None`。
@@ -366,5 +377,36 @@ mod tests {
             link.key(a(), Instant::now() + RETRY_COOLDOWN * 10)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn timeout_hands_key_to_host_and_waits_cooldown() {
+        struct StallingEngine;
+        impl Engine for StallingEngine {
+            fn call(&mut self, _req: &Request) -> io::Result<Response> {
+                Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"))
+            }
+        }
+        let opens = Rc::new(Cell::new(0u32));
+        let opens_ref = Rc::clone(&opens);
+        let t0 = Instant::now();
+        let mut link = Link::new(
+            Box::new(move || {
+                opens_ref.set(opens_ref.get() + 1);
+                Some(StallingEngine)
+            }),
+            t0,
+        );
+        assert!(link.is_up());
+        let t1 = t0 + RETRY_COOLDOWN * 2;
+        assert!(link.key(a(), t1).is_none());
+        assert!(!link.is_up());
+        assert!(link.take_dropped());
+        // 逾時後進入冷卻，下一個鍵不會立刻重連再卡一次。
+        assert!(link.key(a(), t1 + Duration::from_secs(1)).is_none());
+        assert_eq!(opens.get(), 1);
+        // 冷卻過後才會再嘗試重連。
+        assert!(link.key(a(), t1 + RETRY_COOLDOWN).is_none());
+        assert_eq!(opens.get(), 2);
     }
 }

@@ -318,3 +318,89 @@ fn key_round_trip_latency_with_real_dict() {
     let (p50, p99) = measure(&mut c, &sentences, 200);
     println!("Seam B 按鍵來回（真實詞庫）：p50 {p50:?}，p99 {p99:?}");
 }
+
+#[test]
+fn two_contexts_on_same_connection_do_not_interfere() {
+    let dict = test_dict();
+    let engine = Engine::start(&dict);
+    let mut c = engine.session();
+    const CTX_B: u32 = 2;
+    assert_eq!(
+        c.call(&Request::CreateContext { context: CTX_B }).unwrap(),
+        Response::Ok
+    );
+
+    let send = |c: &mut Client, ctx: u32, ch: char| match c
+        .call(&Request::Key {
+            context: ctx,
+            event: KeyEvent::plain(Key::Char(ch)),
+        })
+        .unwrap()
+    {
+        Response::Effects(e) => e,
+        other => panic!("unexpected response {other:?}"),
+    };
+    let commit = |c: &mut Client, ctx: u32| -> String {
+        match c
+            .call(&Request::Key {
+                context: ctx,
+                event: KeyEvent::plain(Key::Enter),
+            })
+            .unwrap()
+        {
+            Response::Effects(e) => e
+                .into_iter()
+                .filter_map(|ef| match ef {
+                    Effect::Commit(t) => Some(t),
+                    _ => None,
+                })
+                .collect(),
+            other => panic!("unexpected response {other:?}"),
+        }
+    };
+
+    // 兩個情境交錯打字，彼此組字區完全獨立。
+    send(&mut c, CONTEXT, 's');
+    send(&mut c, CTX_B, 'g');
+    send(&mut c, CONTEXT, 'u');
+    send(&mut c, CTX_B, '4');
+    send(&mut c, CONTEXT, '3');
+    send(&mut c, CTX_B, 't');
+    send(&mut c, CONTEXT, 'c');
+    send(&mut c, CTX_B, ';');
+    send(&mut c, CONTEXT, 'l');
+    send(&mut c, CTX_B, '3');
+    send(&mut c, CONTEXT, '3');
+
+    assert_eq!(commit(&mut c, CTX_B), "市場");
+    assert_eq!(commit(&mut c, CONTEXT), "你好");
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+}
+
+#[test]
+fn engine_restart_after_forced_kill_resumes_typing() {
+    let dict = test_dict();
+    let mut engine = Engine::start(&dict);
+    let pipe = engine.pipe.clone();
+    let mut c = engine.session();
+    assert_eq!(type_sentence(&mut c, "su3cl3"), "你好");
+
+    // 強制結束引擎，舊連線立刻回報錯誤。
+    engine.child.kill().unwrap();
+    engine.child.wait().unwrap();
+    assert!(
+        c.call(&Request::Key {
+            context: CONTEXT,
+            event: KeyEvent::plain(Key::Char('s')),
+        })
+        .is_err()
+    );
+
+    // 在同一條管線重新啟動引擎，客戶端重連後可照常打字。
+    engine.child = spawn(&dict, &pipe);
+    let mut c2 = engine.session();
+    assert_eq!(type_sentence(&mut c2, "g4t;3"), "市場");
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+}

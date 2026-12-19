@@ -8,6 +8,7 @@
 //! - `real_host show "<腳本>" [dark] [字級 pt] [秒數]`：開宿主、按完腳本，印出內容區在螢幕上的
 //!   `x y 寬 高`，停留指定秒數讓外部截圖，再關掉。
 //! - `real_host switch [輪數]`：反覆在 Typin 與英文鍵盤之間切換，每次切回來確認打得出中文。
+//! - `real_host mode`：驗證 Shift、Caps Lock、候選窗與中英混合組字。
 //! - `real_host revive`：組字到一半時結束引擎，確認打好的字留著、之後會自己重連。
 //!
 //! 會開測試視窗並模擬按鍵，執行期間別操作電腦；測試視窗一失去前景就停止按鍵。
@@ -23,12 +24,16 @@ fn main() {
     let mode = args.get(1).map(String::as_str).unwrap_or("");
     let script = args.get(2).cloned().unwrap_or_default();
     match mode {
+        "mode" => mode_test().unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }),
         "dry" => dry(&script),
         "show" => show(&script, &args[3..]),
         "switch" => switch(script.parse().unwrap_or(20)),
         "revive" => revive(),
         _ => eprintln!(
-            "用法：real_host dry \"<腳本>\" | show \"<腳本>\" [dark] [字級] [秒數] | switch [輪數] | revive"
+            "用法：real_host dry \"<腳本>\" | show \"<腳本>\" [dark] [字級] [秒數] | switch [輪數] | revive | mode"
         ),
     }
 }
@@ -37,35 +42,77 @@ fn main() {
 fn main() {}
 
 #[cfg(windows)]
-fn keys(script: &str) -> Vec<(String, ime_protocol::Key)> {
-    use ime_protocol::Key;
-    let mut out = Vec::new();
-    let mut chars = script.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '{' {
-            let name: String = chars.by_ref().take_while(|&c| c != '}').collect();
-            let key = match name.as_str() {
-                "down" => Key::Down,
-                "up" => Key::Up,
-                "left" => Key::Left,
-                "right" => Key::Right,
-                "home" => Key::Home,
-                "end" => Key::End,
-                "pgdn" => Key::PageDown,
-                "pgup" => Key::PageUp,
-                "enter" => Key::Enter,
-                "esc" => Key::Esc,
-                "tab" => Key::Tab,
-                _ => panic!("不認得的鍵 {{{name}}}"),
-            };
-            out.push((format!("{{{name}}}"), key));
-        } else if ch == ' ' {
-            out.push(("␣".into(), Key::Space));
-        } else {
-            out.push((ch.to_string(), Key::Char(ch)));
+fn mode_test() -> Result<(), String> {
+    use ime_tsf::mode;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::TextServices::{CLSID_TF_ThreadMgr, ITfThreadMgr};
+
+    let host = host::start("Typin 中英切換測試", host::Look::default()).ok_or("拿不到前景視窗")?;
+    let result = (|| {
+        // SAFETY: 宿主已在這條執行緒初始化 COM；Activate 和 Deactivate 成對。
+        let tm: ITfThreadMgr =
+            unsafe { CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| e.to_string())?;
+        let c = mode::compartment(&tm).ok_or("拿不到全域中英模式")?;
+        let id = unsafe { tm.Activate() }.map_err(|e| e.to_string())?;
+        let original = mode::read(&c);
+        mode::write(&c, id, false);
+        host::settle(std::time::Duration::from_millis(100));
+        let result = check_mode(&host);
+        mode::write(&c, id, original);
+        let restored = mode::read(&c) == original;
+        // SAFETY: 對應上方成功的 Activate。
+        unsafe { tm.Deactivate() }.map_err(|e| e.to_string())?;
+        if !restored {
+            return Err("未能還原全域中英模式".into());
         }
+        result
+    })();
+    host.close();
+    result
+}
+
+#[cfg(windows)]
+fn check_mode(host: &host::Host) -> Result<(), String> {
+    let send = |script| {
+        if host::type_script(host, script) {
+            Ok(())
+        } else {
+            Err("測試視窗失去前景".to_string())
+        }
+    };
+    let expect = |expected: &str| {
+        let actual = host.text();
+        if actual == expected {
+            Ok(())
+        } else {
+            Err(format!("預期 {expected:?}，實際 {actual:?}"))
+        }
+    };
+    send("{shift}a")?;
+    expect("a")?;
+    host.clear();
+    send("{shift}rup ")?;
+    let word = host.text();
+    if !host::has_chinese(&word) {
+        return Err(format!("切回中文後得到 {word:?}"));
     }
-    out
+    send("{down}")?;
+    if !host::candidates_visible() {
+        return Err("候選窗未開啟".into());
+    }
+    send("{shift}")?;
+    if host::candidates_visible() {
+        return Err("切英文後候選窗仍開著".into());
+    }
+    expect(&word)?;
+    send("ok{enter}")?;
+    expect(&format!("{word}ok"))?;
+    host.clear();
+    send("{shift}{caps}a{caps}rup {enter}")?;
+    expect(&format!("A{word}"))?;
+    println!("Shift 切換、關閉候選窗、混合組字與 Caps Lock 通過。");
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -73,19 +120,41 @@ fn dry(script: &str) {
     use std::time::Duration;
 
     use ime_protocol::client::{Client, Handshake, pipe_name};
-    use ime_protocol::{Effect, KeyEvent, Request, Response};
+    use ime_protocol::{Effect, Request, Response};
+    use ime_tsf::keys::{Modifiers, key_event};
 
     let mut c = Client::connect(&pipe_name(), Duration::from_secs(2)).expect("連不上引擎");
     assert!(matches!(c.handshake().unwrap(), Handshake::Ready { .. }));
     let ctx = 9_002;
     c.call(&Request::CreateContext { context: ctx }).unwrap();
-    for (label, key) in keys(script) {
-        let r = c
-            .call(&Request::Key {
+    let mut english = false;
+    let mut modifiers = Modifiers::default();
+    let mut chars = script.chars();
+    while let Some(ch) = chars.next() {
+        let (label, vk) = if ch == '{' {
+            let name: String = chars.by_ref().take_while(|&c| c != '}').collect();
+            (
+                format!("{{{name}}}"),
+                host::named(&name).expect("不認得的功能鍵"),
+            )
+        } else {
+            (ch.to_string(), host::vk_of(ch))
+        };
+        let request = match label.as_str() {
+            "{shift}" => {
+                english = !english;
+                Request::ModeChanged { context: ctx }
+            }
+            "{caps}" => {
+                modifiers.caps_lock = !modifiers.caps_lock;
+                continue;
+            }
+            _ => Request::Key {
                 context: ctx,
-                event: KeyEvent::plain(key),
-            })
-            .unwrap();
+                event: key_event(vk.0, modifiers, english).expect("不認得的鍵"),
+            },
+        };
+        let r = c.call(&request).unwrap();
         let Response::Effects(effects) = r else {
             panic!("{r:?}")
         };

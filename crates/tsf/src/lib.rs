@@ -11,7 +11,15 @@ mod attributes;
 #[cfg(windows)]
 pub mod candidate;
 #[cfg(windows)]
+pub mod canvas;
+#[cfg(windows)]
+pub mod indicator;
+#[cfg(windows)]
 mod link;
+#[cfg(windows)]
+pub mod mode;
+#[cfg(windows)]
+pub mod pill;
 #[cfg(windows)]
 mod register;
 #[cfg(windows)]

@@ -14,7 +14,8 @@ pub struct Modifiers {
 }
 
 /// 輸入法不處理的鍵（修飾鍵本身、功能鍵、數字鍵盤……）回傳 `None`，直接交還宿主。
-pub fn key_event(vk: u16, m: Modifiers) -> Option<KeyEvent> {
+/// `english` 是目前的中英模式，跟著按鍵交給引擎。
+pub fn key_event(vk: u16, m: Modifiers, english: bool) -> Option<KeyEvent> {
     let key = match vk {
         0x41..=0x5A => Key::Char(char::from(vk as u8).to_ascii_lowercase()),
         0x30..=0x39 => Key::Char(char::from(vk as u8)),
@@ -51,7 +52,36 @@ pub fn key_event(vk: u16, m: Modifiers) -> Option<KeyEvent> {
         ctrl: m.ctrl,
         alt: m.alt,
         caps_lock: m.caps_lock,
+        english,
     })
+}
+
+fn is_shift(vk: u16) -> bool {
+    matches!(vk, 0x10 | 0xA0 | 0xA1)
+}
+
+/// 偵測單按 Shift：按下到放開之間沒有按其他鍵，也沒有按住 Ctrl、Alt、Windows 鍵。
+/// 不限按住多久。
+///
+/// 要看到宿主自己處理的按鍵與放開按鍵的事件，所以放在薄殼、不經過引擎。
+/// TSF 可能對同一次按鍵呼叫兩次（先測試再處理），這裡兩次都無害。
+#[derive(Debug, Default)]
+pub struct ShiftTap {
+    armed: bool,
+}
+
+impl ShiftTap {
+    /// 任何鍵按下。`chorded` 是當下有沒有按住 Ctrl、Alt 或 Windows 鍵。
+    ///
+    /// 自動重複只會重複最後按下的鍵，所以 Shift 的重複事件只出現在還沒按其他鍵之前。
+    pub fn key_down(&mut self, vk: u16, chorded: bool) {
+        self.armed = is_shift(vk) && !chorded;
+    }
+
+    /// 任何鍵放開；回傳這次是不是單按 Shift。同一次按壓只回報一次。
+    pub fn key_up(&mut self, vk: u16) -> bool {
+        is_shift(vk) && std::mem::take(&mut self.armed)
+    }
 }
 
 #[cfg(test)]
@@ -59,7 +89,7 @@ mod tests {
     use super::*;
 
     fn plain(vk: u16) -> Option<Key> {
-        key_event(vk, Modifiers::default()).map(|e| e.key)
+        key_event(vk, Modifiers::default(), false).map(|e| e.key)
     }
 
     #[test]
@@ -87,9 +117,65 @@ mod tests {
             alt: false,
             caps_lock: true,
         };
-        let e = key_event(0x41, m).unwrap();
+        let e = key_event(0x41, m, false).unwrap();
         assert_eq!(e.key, Key::Char('a'));
         assert!(e.shift && e.caps_lock && !e.ctrl && !e.alt);
+    }
+
+    #[test]
+    fn english_mode_is_carried_with_the_key() {
+        let e = key_event(0x41, Modifiers::default(), true).unwrap();
+        assert!(e.english);
+        assert!(
+            !key_event(0x41, Modifiers::default(), false)
+                .unwrap()
+                .english
+        );
+    }
+
+    const SHIFT: u16 = 0x10;
+    const LSHIFT: u16 = 0xA0;
+    const CTRL: u16 = 0x11;
+
+    #[test]
+    fn a_shift_pressed_and_released_alone_is_a_tap() {
+        let mut tap = ShiftTap::default();
+        tap.key_down(SHIFT, false);
+        assert!(tap.key_up(SHIFT));
+        // 按住不放時的自動重複也還是單按；放開只算一次。
+        tap.key_down(LSHIFT, false);
+        tap.key_down(LSHIFT, false);
+        tap.key_down(LSHIFT, false);
+        assert!(tap.key_up(LSHIFT));
+        assert!(!tap.key_up(LSHIFT), "a second key-up for the same press");
+    }
+
+    #[test]
+    fn shift_with_another_key_is_not_a_tap() {
+        let mut tap = ShiftTap::default();
+        tap.key_down(SHIFT, false);
+        tap.key_down(0x41, false); // Shift+A
+        assert!(!tap.key_up(SHIFT));
+
+        tap.key_down(SHIFT, false);
+        tap.key_down(0x25, false); // Shift+←
+        tap.key_up(0x25);
+        assert!(!tap.key_up(SHIFT));
+
+        // Ctrl 先按住再按 Shift（切換鍵盤配置的快捷鍵）。
+        tap.key_down(SHIFT, true);
+        assert!(!tap.key_up(SHIFT));
+        // Shift 先按住再按 Ctrl。
+        tap.key_down(SHIFT, false);
+        tap.key_down(CTRL, true);
+        assert!(!tap.key_up(SHIFT));
+    }
+
+    #[test]
+    fn releasing_other_keys_does_not_tap() {
+        let mut tap = ShiftTap::default();
+        assert!(!tap.key_up(0x41));
+        assert!(!tap.key_up(SHIFT), "never pressed");
     }
 
     #[test]

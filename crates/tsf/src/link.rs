@@ -117,9 +117,26 @@ impl<E: Engine> Link<E> {
 
     /// 丟掉引擎端的組字區（宿主結束了組字）。沒連上時不必為此重連：新的連線本來就是空的。
     pub fn reset(&mut self, now: Instant) {
-        if matches!(self.state, State::Connected { .. }) {
+        if self.is_up() {
             self.call(&Request::Reset { context: CONTEXT }, now);
         }
+    }
+
+    /// 告訴引擎模式切換了，回傳要套用到宿主的效果（候選窗開著時會關掉）。
+    /// 沒連上時沒有組字區要處理，也不為此重連。
+    pub fn mode_changed(&mut self, now: Instant) -> Vec<Effect> {
+        if !self.is_up() {
+            return Vec::new();
+        }
+        match self.call(&Request::ModeChanged { context: CONTEXT }, now) {
+            Some(Response::Effects(effects)) => effects,
+            _ => Vec::new(),
+        }
+    }
+
+    /// 目前連著引擎（沒連上時按鍵交還宿主，指示器顯示降級）。
+    pub fn is_up(&self) -> bool {
+        matches!(self.state, State::Connected { .. })
     }
 
     /// 連著就回傳引擎；斷了而且到了可以再試的時候，先試著連一次。

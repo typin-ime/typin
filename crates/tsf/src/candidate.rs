@@ -121,7 +121,7 @@ pub struct CandidateWindow {
 }
 
 /// 這段程式碼所在的模組：裝成輸入法時是 DLL，在預覽工具裡是 exe。
-fn this_module() -> HINSTANCE {
+pub(crate) fn this_module() -> HINSTANCE {
     let mut module = HMODULE::default();
     // SAFETY: 以本函式的位址查詢；不增加參考計數。
     let _ = unsafe {

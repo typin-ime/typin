@@ -19,7 +19,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, SetFocus, VIRTUAL_KEY, VK_CAPITAL, VK_DOWN,
     VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_COMMA, VK_OEM_MINUS,
-    VK_OEM_PERIOD, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+    VK_OEM_PERIOD, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfileMgr,
@@ -69,7 +69,7 @@ pub struct Host {
     pub window: HWND,
     pub edit: HWND,
     /// 測試開始時 Caps Lock 是開著的、被我們暫時關掉；關視窗前要恢復。
-    caps_was_on: std::cell::Cell<bool>,
+    caps_was_on: std::cell::Cell<Option<bool>>,
 }
 
 /// 開測試宿主、啟用輸入法、搶前景；Caps Lock 開著時暫時關掉（開著時輸入法本來就輸出英文），
@@ -83,10 +83,15 @@ pub fn start(title: &str, look: Look) -> Option<Host> {
     }
     // 輸入法剛啟用時要先連上引擎，太早按的鍵會直接打進宿主。
     settle(Duration::from_millis(800));
-    if caps_lock() {
+    if !host.is_foreground() {
+        host.close();
+        return None;
+    }
+    let original_caps = caps_lock();
+    host.caps_was_on.set(Some(original_caps));
+    if original_caps {
         press(VK_CAPITAL);
         settle(Duration::from_millis(100));
-        host.caps_was_on.set(true);
     }
     Some(host)
 }
@@ -207,7 +212,7 @@ impl Host {
             Host {
                 window,
                 edit,
-                caps_was_on: std::cell::Cell::new(false),
+                caps_was_on: std::cell::Cell::new(None),
             }
         }
     }
@@ -315,7 +320,11 @@ impl Host {
         }
         // Caps Lock 是全系統共用的狀態、不會打出字，失去前景也要還原，
         // 不然使用者的 Caps Lock 會一直被關著。
-        if self.caps_was_on.get() && !caps_lock() {
+        if self
+            .caps_was_on
+            .get()
+            .is_some_and(|original| original != caps_lock())
+        {
             press(VK_CAPITAL);
             settle(Duration::from_millis(100));
         }
@@ -382,6 +391,9 @@ pub fn named(name: &str) -> Option<VIRTUAL_KEY> {
         "enter" => VK_RETURN,
         "esc" => VK_ESCAPE,
         "tab" => VK_TAB,
+        // 單按 Shift（切換中英）與 Caps Lock。
+        "shift" => VK_SHIFT,
+        "caps" => VK_CAPITAL,
         _ => return None,
     })
 }

@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -46,6 +46,8 @@ pub struct KeyEvent {
     pub ctrl: bool,
     pub alt: bool,
     pub caps_lock: bool,
+    /// 目前是英文模式（模式由薄殼持有，所有程式共用）。
+    pub english: bool,
 }
 
 impl KeyEvent {
@@ -56,6 +58,7 @@ impl KeyEvent {
             ctrl: false,
             alt: false,
             caps_lock: false,
+            english: false,
         }
     }
 }
@@ -267,6 +270,10 @@ pub enum Request {
         context: ContextId,
         event: KeyEvent,
     },
+    /// 使用者切換了中英模式：候選窗開著就關掉，組字區保留。回應 [`Response::Effects`]。
+    ModeChanged {
+        context: ContextId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,6 +341,7 @@ mod tag {
     pub const RESET: u8 = 4;
     pub const TEST_KEY: u8 = 5;
     pub const KEY: u8 = 6;
+    pub const MODE_CHANGED: u8 = 7;
 
     pub const R_HELLO: u8 = 101;
     pub const R_OK: u8 = 102;
@@ -377,6 +385,10 @@ pub fn encode_request(req: &Request) -> Vec<u8> {
             put_u32(&mut w, *context);
             put_key_event(&mut w, event);
         }
+        Request::ModeChanged { context } => {
+            w.push(tag::MODE_CHANGED);
+            put_u32(&mut w, *context);
+        }
     }
     w
 }
@@ -396,6 +408,7 @@ pub fn decode_request(buf: &[u8]) -> io::Result<Request> {
             context: r.u32()?,
             event: r.key_event()?,
         },
+        tag::MODE_CHANGED => Request::ModeChanged { context: r.u32()? },
         t => return Err(invalid_owned(format!("unknown request tag {t}"))),
     };
     r.finish()?;
@@ -488,7 +501,8 @@ fn put_key_event(w: &mut Vec<u8>, e: &KeyEvent) {
     let mods = u8::from(e.shift)
         | u8::from(e.ctrl) << 1
         | u8::from(e.alt) << 2
-        | u8::from(e.caps_lock) << 3;
+        | u8::from(e.caps_lock) << 3
+        | u8::from(e.english) << 4;
     w.push(mods);
 }
 
@@ -581,7 +595,7 @@ impl Reader<'_> {
             c => return Err(invalid_owned(format!("unknown key code {c}"))),
         };
         let mods = self.u8()?;
-        if mods & !0b1111 != 0 {
+        if mods & !0b1_1111 != 0 {
             return Err(invalid("unknown modifier bits"));
         }
         Ok(KeyEvent {
@@ -590,6 +604,7 @@ impl Reader<'_> {
             ctrl: mods & 2 != 0,
             alt: mods & 4 != 0,
             caps_lock: mods & 8 != 0,
+            english: mods & 16 != 0,
         })
     }
 
@@ -687,12 +702,14 @@ mod tests {
             ctrl: false,
             alt: true,
             caps_lock: true,
+            english: true,
         };
         let reqs = [
             Request::Hello { version: VERSION },
             Request::CreateContext { context: 7 },
             Request::DestroyContext { context: 7 },
             Request::Reset { context: u32::MAX },
+            Request::ModeChanged { context: 3 },
             Request::TestKey { context: 1, event },
             Request::Key {
                 context: 2,

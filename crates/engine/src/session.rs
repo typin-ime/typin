@@ -82,6 +82,12 @@ impl<D: Dictionary + Copy> Session<D> {
                 ),
                 None => unknown(context),
             },
+            Request::ModeChanged { context } => match self.contexts.get_mut(&context) {
+                Some(c) => {
+                    Response::Effects(c.mode_changed().into_iter().map(wire_effect).collect())
+                }
+                None => unknown(context),
+            },
         };
         (resp, Flow::Continue)
     }
@@ -117,6 +123,7 @@ fn core_event(e: proto::KeyEvent) -> ime_core::KeyEvent {
         ctrl: e.ctrl,
         alt: e.alt,
         caps_lock: e.caps_lock,
+        english: e.english,
     }
 }
 

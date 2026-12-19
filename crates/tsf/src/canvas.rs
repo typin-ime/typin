@@ -1,0 +1,229 @@
+//! 離屏畫布：Direct2D 畫進 32 位元、預乘 alpha 的 DIB。工作列指示器的圖示與
+//! 模式切換小膠囊（分層視窗）都要帶透明度的點陣圖，不能直接畫在視窗上。
+
+use windows::Win32::Foundation::RECT;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
+    ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS, DWriteCreateFactory,
+    IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteDC, DeleteObject, HBITMAP, HDC, HGDIOBJ, SelectObject,
+};
+use windows_core::{BOOL, PCWSTR, Result, w};
+
+use crate::theme::Color;
+
+/// Direct2D 與 DirectWrite 工廠，一條執行緒建一次。
+pub struct Factories {
+    pub d2d: ID2D1Factory,
+    pub dwrite: IDWriteFactory,
+}
+
+impl Factories {
+    pub fn new() -> Result<Self> {
+        // SAFETY: 單執行緒工廠，只在建立它的執行緒上用。
+        unsafe {
+            Ok(Self {
+                d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+                dwrite: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+            })
+        }
+    }
+
+    /// 依序找第一個裝了的字型；都沒有時用最後一個（交給 DirectWrite 的備援字型）。
+    pub fn format(
+        &self,
+        families: &[PCWSTR],
+        size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+    ) -> Result<IDWriteTextFormat> {
+        // SAFETY: 參數都是有效的字串與常數。
+        unsafe {
+            let mut fonts: Option<IDWriteFontCollection> = None;
+            self.dwrite.GetSystemFontCollection(&mut fonts, false)?;
+            let family = fonts
+                .and_then(|fonts| {
+                    families.iter().copied().find(|f| {
+                        let (mut index, mut exists) = (0, BOOL(0));
+                        fonts.FindFamilyName(*f, &mut index, &mut exists).is_ok()
+                            && exists.as_bool()
+                    })
+                })
+                .unwrap_or(families[families.len() - 1]);
+            self.dwrite.CreateTextFormat(
+                family,
+                None,
+                weight,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!("zh-tw"),
+            )
+        }
+    }
+
+    pub fn layout(&self, text: &str, format: &IDWriteTextFormat) -> Result<IDWriteTextLayout> {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: 字串與格式有效。
+        unsafe {
+            self.dwrite
+                .CreateTextLayout(&text, format, 10_000.0, 10_000.0)
+        }
+    }
+}
+
+/// 一行文字的寬、高與基線。
+pub struct Metrics {
+    pub width: f32,
+    pub height: f32,
+    pub baseline: f32,
+}
+
+pub fn metrics(layout: &IDWriteTextLayout) -> Metrics {
+    let mut m = DWRITE_TEXT_METRICS::default();
+    let mut lines = [DWRITE_LINE_METRICS::default()];
+    let mut count = 0;
+    // SAFETY: 版面有效；緩衝區放得下一行（這裡只排一行字）。
+    unsafe {
+        let _ = layout.GetMetrics(&mut m);
+        let _ = layout.GetLineMetrics(Some(&mut lines), &mut count);
+    }
+    Metrics {
+        width: m.widthIncludingTrailingWhitespace,
+        height: m.height,
+        baseline: lines[0].baseline,
+    }
+}
+
+pub fn color(c: Color) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a: c.a,
+    }
+}
+
+/// 一張 `width × height` 像素的透明畫布。
+pub struct Canvas {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    bits: *mut u8,
+    pub width: i32,
+    pub height: i32,
+    target: ID2D1DCRenderTarget,
+}
+
+impl Canvas {
+    pub fn new(factories: &Factories, width: i32, height: i32) -> Result<Self> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                // 負的高度：由上而下排列，和 Direct2D 一樣。
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            // 以實際像素作畫。
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        // SAFETY: 結構有效；GDI 物件建好之後交給 `Canvas`，失敗時由 Drop 釋放。
+        unsafe {
+            let target = factories.d2d.CreateDCRenderTarget(&props)?;
+            let dc = CreateCompatibleDC(None);
+            let mut bits = std::ptr::null_mut();
+            let bitmap = match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+            {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = DeleteDC(dc);
+                    return Err(e);
+                }
+            };
+            let previous = SelectObject(dc, bitmap.into());
+            let canvas = Self {
+                dc,
+                bitmap,
+                previous,
+                bits: bits.cast(),
+                width,
+                height,
+                target,
+            };
+            let rect = RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            };
+            canvas.target.BindDC(dc, &rect)?;
+            // 透明底上不能用 ClearType。
+            canvas
+                .target
+                .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            Ok(canvas)
+        }
+    }
+
+    pub fn target(&self) -> ID2D1RenderTarget {
+        // 轉型不會失敗：DC 目標本來就是一種 render target。
+        windows_core::Interface::cast(&self.target).expect("DC render target is a render target")
+    }
+
+    pub fn dc(&self) -> HDC {
+        self.dc
+    }
+
+    pub fn bitmap(&self) -> HBITMAP {
+        self.bitmap
+    }
+
+    /// 畫好的像素：BGRA、預乘 alpha、由上而下。
+    pub fn pixels(&self) -> &[u8] {
+        // SAFETY: DIB 的記憶體在畫布存活期間有效，大小是寬 × 高 × 4。
+        unsafe { std::slice::from_raw_parts(self.bits, (self.width * self.height * 4) as usize) }
+    }
+
+    pub fn pixels_mut(&mut self) -> &mut [u8] {
+        // SAFETY: 同上；可變借用保證沒有別人在讀。
+        unsafe {
+            std::slice::from_raw_parts_mut(self.bits, (self.width * self.height * 4) as usize)
+        }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        // SAFETY: 都是 `new` 建立的物件；先換回原本的點陣圖再刪。
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}

@@ -15,18 +15,20 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT,
+    GetKeyState, VK_CAPITAL, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_PROP_ATTRIBUTE, IEnumTfDisplayAttributeInfo,
-    INSERT_TEXT_AT_SELECTION_FLAGS, ITfCategoryMgr, ITfComposition, ITfCompositionSink,
-    ITfCompositionSink_Impl, ITfContext, ITfContextComposition, ITfDisplayAttributeInfo,
-    ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditSession,
-    ITfEditSession_Impl, ITfInsertAtSelection, ITfKeyEventSink, ITfKeyEventSink_Impl,
-    ITfKeystrokeMgr, ITfRange, ITfSource, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx,
-    ITfTextInputProcessorEx_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr,
-    ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START,
-    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION,
+    INSERT_TEXT_AT_SELECTION_FLAGS, ITfCategoryMgr, ITfCompartment, ITfCompartmentEventSink,
+    ITfCompartmentEventSink_Impl, ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl,
+    ITfContext, ITfContextComposition, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider,
+    ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl,
+    ITfInsertAtSelection, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr,
+    ITfLangBarItemButton, ITfLangBarItemMgr, ITfRange, ITfSource, ITfTextInputProcessor_Impl,
+    ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadFocusSink,
+    ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
+    TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+    TF_DEFAULT_SELECTION, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION,
     TF_SELECTIONSTYLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
@@ -34,13 +36,16 @@ use windows_core::{BOOL, ComObject, Error, GUID, IUnknownImpl, Interface, Ref, R
 
 use crate::attributes::{ATTRIBUTES, AttributeInfo, EnumAttributes};
 use crate::candidate::CandidateWindow;
-use crate::keys::{Modifiers, key_event};
+use crate::indicator::{Indicator, Look};
+use crate::keys::{Modifiers, ShiftTap, key_event};
 use crate::link::Link;
+use crate::mode;
+use crate::pill::Pill;
 use crate::present::{self, Bounds, Marks};
 
 /// TSF 只在建立文字服務的那條 STA 執行緒上呼叫它，但 `windows` 要求 COM 物件是
 /// `Send + Sync`。這個包裝承諾內容只在那條執行緒上使用。
-struct Sta<T>(T);
+pub(crate) struct Sta<T>(pub(crate) T);
 
 // SAFETY: 文字服務與編輯工作階段只由 TSF 在同一條 STA 執行緒上呼叫（見上）。
 unsafe impl<T> Send for Sta<T> {}
@@ -70,6 +75,24 @@ struct State {
     atoms: [u32; 3],
     /// 執行緒焦點與文件焦點事件的訂閱。
     cookies: Vec<u32>,
+    /// 單按 Shift 的偵測。
+    tap: ShiftTap,
+    /// 目前的中英模式（全域 compartment 的值，變動時由 OnChange 更新）。
+    english: bool,
+    /// 所有程式共用的模式 compartment 與它的變動通知訂閱。
+    compartment: Option<(ITfCompartment, u32)>,
+    /// 工作列指示器。
+    indicator: Option<ComObject<Indicator>>,
+}
+
+impl State {
+    fn look(&self) -> Look {
+        Look {
+            english: self.english,
+            caps_lock: modifiers().caps_lock,
+            degraded: !self.link.is_up(),
+        }
+    }
 }
 
 #[implement(
@@ -78,7 +101,8 @@ struct State {
     ITfCompositionSink,
     ITfDisplayAttributeProvider,
     ITfThreadFocusSink,
-    ITfThreadMgrEventSink
+    ITfThreadMgrEventSink,
+    ITfCompartmentEventSink
 )]
 pub struct TextService {
     state: Sta<RefCell<State>>,
@@ -86,6 +110,8 @@ pub struct TextService {
     composition: Sta<RefCell<Option<ITfComposition>>>,
     /// 候選窗；第一次有候選時才建立。和 `state` 分開，畫圖時不必借用其他狀態。
     window: Sta<RefCell<Option<CandidateWindow>>>,
+    /// 模式切換小膠囊；第一次切換時才建立。
+    pill: Sta<RefCell<Option<Pill>>>,
 }
 
 impl TextService {
@@ -98,10 +124,43 @@ impl TextService {
                 link: Link::off(),
                 atoms: [0; 3],
                 cookies: Vec::new(),
+                tap: ShiftTap::default(),
+                english: false,
+                compartment: None,
+                indicator: None,
             })),
             composition: Sta(RefCell::new(None)),
             window: Sta(RefCell::new(None)),
+            pill: Sta(RefCell::new(None)),
         }
+    }
+
+    /// 依目前的模式、Caps Lock 與連線狀態更新工作列指示器（有變才重畫）。
+    fn refresh_indicator(&self) {
+        if let Ok((Some(indicator), look)) = with(&self.state, |s| (s.indicator.clone(), s.look()))
+        {
+            indicator.set(look);
+        }
+    }
+
+    fn hide_pill(&self) {
+        if let Ok(pill) = self.pill.try_borrow() {
+            if let Some(p) = pill.as_ref() {
+                p.hide();
+            }
+        }
+    }
+
+    /// 在 `anchor` 旁浮出模式小膠囊；畫不出來不影響打字。
+    fn show_pill(&self, text: &str, anchor: Bounds) {
+        let _ = with(&self.pill, |slot| {
+            if slot.is_none() {
+                *slot = Pill::new().ok();
+            }
+            if let Some(pill) = slot.as_ref() {
+                let _ = pill.show(text, anchor);
+            }
+        });
     }
 
     /// 關閉候選窗（送出、清除、切換文件、停用時）。
@@ -137,16 +196,37 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 let _ = end_composition_async(self, c);
             }
         });
-        // 候選窗屬於這條執行緒，停用時一起收掉；失敗也要繼續取消下面的訂閱。
+        // 候選窗與小膠囊屬於這條執行緒，停用時一起收掉；失敗也要繼續取消下面的訂閱。
         let _ = with(&self.window, |w| *w = None);
-        let (thread_mgr, client_id, cookies) = with(&self.state, |s| {
+        let _ = with(&self.pill, |p| *p = None);
+        let (thread_mgr, client_id, cookies, compartment, indicator) = with(&self.state, |s| {
             s.link = Link::off();
             (
                 s.thread_mgr.take(),
                 s.client_id,
                 std::mem::take(&mut s.cookies),
+                s.compartment.take(),
+                s.indicator.take(),
             )
         })?;
+        if let Some((compartment, cookie)) = compartment {
+            if let Ok(source) = compartment.cast::<ITfSource>() {
+                // SAFETY: cookie 是 ActivateEx 時 AdviseSink 給的。
+                let _ = unsafe { source.UnadviseSink(cookie) };
+            }
+        }
+        if let Some(indicator) = indicator {
+            // 指示器持有切換模式的回呼（回呼又持有文字服務），先解開。
+            indicator.on_click(None);
+            if let Some(items) = thread_mgr
+                .as_ref()
+                .and_then(|tm| tm.cast::<ITfLangBarItemMgr>().ok())
+            {
+                let item: ITfLangBarItemButton = indicator.to_interface();
+                // SAFETY: 介面指標有效。
+                let _ = unsafe { items.RemoveItem(&item) };
+            }
+        }
         if let Some(tm) = thread_mgr {
             if let Ok(source) = tm.cast::<ITfSource>() {
                 for cookie in cookies {
@@ -197,13 +277,36 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
         }
         let link = Link::connect(crate::module_dir(), Instant::now());
         let atoms = register_atoms();
-        with(&self.state, |s| {
-            s.thread_mgr = Some(tm);
+        // 模式所有程式共用：讀目前的值，並訂閱別的程式切換時的通知。
+        let compartment = mode::compartment(&tm).and_then(|c| {
+            let source: ITfSource = c.cast().ok()?;
+            let sink: ITfCompartmentEventSink = self.to_interface();
+            // SAFETY: 介面指標都是有效的 COM 物件。
+            let cookie = unsafe { source.AdviseSink(&ITfCompartmentEventSink::IID, &sink) }.ok()?;
+            Some((c, cookie))
+        });
+        let english = compartment.as_ref().is_some_and(|(c, _)| mode::read(c));
+        let indicator = with(&self.state, |s| {
+            s.thread_mgr = Some(tm.clone());
             s.client_id = tid;
             s.link = link;
             s.atoms = atoms;
             s.cookies = cookies;
-        })
+            s.english = english;
+            s.compartment = compartment;
+            let indicator = ComObject::new(Indicator::new(crate::CLSID, s.look()));
+            s.indicator = Some(indicator.clone());
+            indicator
+        })?;
+        // 點工作列指示器等於單按 Shift。指示器加不上去不影響打字。
+        let service = self.to_object();
+        indicator.on_click(Some(Box::new(move || service.toggle_mode(None))));
+        if let Ok(items) = tm.cast::<ITfLangBarItemMgr>() {
+            let item: ITfLangBarItemButton = indicator.to_interface();
+            // SAFETY: 介面指標有效。
+            let _ = unsafe { items.AddItem(&item) };
+        }
+        Ok(())
     }
 }
 
@@ -222,15 +325,22 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
 }
 
 impl ITfThreadFocusSink_Impl for TextService_Impl {
-    /// 宿主回到前景：候選窗還開著就照原樣顯示。
+    /// 宿主回到前景：候選窗還開著就照原樣顯示；離開期間 Caps Lock 或模式可能變了。
     fn OnSetThreadFocus(&self) -> Result<()> {
         self.with_window(CandidateWindow::resume);
+        let _ = with(&self.state, |s| {
+            if let Some((c, _)) = &s.compartment {
+                s.english = mode::read(c);
+            }
+        });
+        self.refresh_indicator();
         Ok(())
     }
 
-    /// 切到別的程式：候選窗不能留在畫面上。
+    /// 切到別的程式：候選窗與小膠囊不能留在畫面上。
     fn OnKillThreadFocus(&self) -> Result<()> {
         self.with_window(CandidateWindow::suspend);
+        self.hide_pill();
         Ok(())
     }
 }
@@ -259,17 +369,25 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     }
 }
 
-fn modifiers() -> Modifiers {
+fn key_down(vk: u16) -> bool {
     // SAFETY: GetKeyState 沒有前置條件。
-    let down = |vk: u16| unsafe { GetKeyState(i32::from(vk)) } < 0;
-    // SAFETY: 同上；最低位元是切換狀態。
+    unsafe { GetKeyState(i32::from(vk)) < 0 }
+}
+
+fn modifiers() -> Modifiers {
+    // SAFETY: GetKeyState 沒有前置條件；最低位元是切換狀態。
     let caps_lock = unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) } & 1 != 0;
     Modifiers {
-        shift: down(VK_SHIFT.0),
-        ctrl: down(VK_CONTROL.0),
-        alt: down(VK_MENU.0),
+        shift: key_down(VK_SHIFT.0),
+        ctrl: key_down(VK_CONTROL.0),
+        alt: key_down(VK_MENU.0),
         caps_lock,
     }
+}
+
+/// 按住了 Ctrl、Alt 或 Windows 鍵：這時的 Shift 是組合鍵的一部分，不算單按。
+fn chorded(m: Modifiers) -> bool {
+    m.ctrl || m.alt || key_down(VK_LWIN.0) || key_down(VK_RWIN.0)
 }
 
 impl ITfKeyEventSink_Impl for TextService_Impl {
@@ -287,20 +405,22 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: WPARAM,
         _lparam: LPARAM,
     ) -> Result<BOOL> {
-        let Some(event) = key_event(wparam.0 as u16, modifiers()) else {
+        let Some(event) = self.key_event(wparam)? else {
             return Ok(FALSE);
         };
         let accepted = with(&self.state, |s| s.link.test_key(event, Instant::now()))?;
         settle_dropped_link(self);
+        self.refresh_indicator();
         Ok(accepted.into())
     }
 
     fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
-        let Some(event) = key_event(wparam.0 as u16, modifiers()) else {
+        let Some(event) = self.key_event(wparam)? else {
             return Ok(FALSE);
         };
         let effects = with(&self.state, |s| s.link.key(event, Instant::now()))?;
         settle_dropped_link(self);
+        self.refresh_indicator();
         let Some(effects) = effects else {
             return Ok(FALSE);
         };
@@ -324,11 +444,15 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         Ok(TRUE)
     }
 
-    fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    /// 放開按鍵一律交還宿主；單按 Shift 在這裡切換模式，Caps Lock 在這裡提示。
+    fn OnTestKeyUp(&self, pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+        self.key_up(pic.cloned(), wparam.0 as u16);
         Ok(FALSE)
     }
 
-    fn OnKeyUp(&self, _pic: Ref<ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    /// 通常不會被呼叫（OnTestKeyUp 都回 FALSE）；萬一被直接呼叫，單按也只算一次。
+    fn OnKeyUp(&self, pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+        self.key_up(pic.cloned(), wparam.0 as u16);
         Ok(FALSE)
     }
 
@@ -347,6 +471,125 @@ impl ITfCompositionSink_Impl for TextService_Impl {
         with(&self.composition, |c| *c = None)?;
         self.hide_candidates();
         with(&self.state, |s| s.link.reset(Instant::now()))
+    }
+}
+
+impl ITfCompartmentEventSink_Impl for TextService_Impl {
+    /// 別的程式（或自己）切換了中英模式。
+    fn OnChange(&self, rguid: *const GUID) -> Result<()> {
+        // SAFETY: TSF 給的指標；空指標當成不相關。
+        if unsafe { rguid.as_ref() } != Some(&mode::GUID_MODE) {
+            return Ok(());
+        }
+        with(&self.state, |s| {
+            if let Some((c, _)) = &s.compartment {
+                s.english = mode::read(c);
+            }
+        })?;
+        self.refresh_indicator();
+        Ok(())
+    }
+}
+
+impl TextService_Impl {
+    /// 記下這個按下的鍵（偵測單按 Shift），轉成要交給引擎的按鍵事件。
+    fn key_event(&self, wparam: WPARAM) -> Result<Option<ime_protocol::KeyEvent>> {
+        let vk = wparam.0 as u16;
+        let m = modifiers();
+        with(&self.state, |s| {
+            s.tap.key_down(vk, chorded(m));
+            key_event(vk, m, s.english)
+        })
+    }
+
+    fn key_up(&self, context: Option<ITfContext>, vk: u16) {
+        let tapped = with(&self.state, |s| s.tap.key_up(vk)).unwrap_or(false);
+        if tapped {
+            self.toggle_mode(context);
+        } else if vk == VK_CAPITAL.0 {
+            // Caps Lock 開著等同英文：指示器跟著變，並浮出小膠囊提示（這次的誤會就是看不出來）。
+            self.refresh_indicator();
+            let look = with(&self.state, |s| s.look()).unwrap_or_default();
+            self.announce(context, look.text(), Vec::new());
+        }
+    }
+
+    /// 切換中英模式（單按 Shift、點工作列指示器）：所有程式一起切換，候選窗關掉，
+    /// 指示器更新，游標旁浮出小膠囊。
+    fn toggle_mode(&self, context: Option<ITfContext>) {
+        let Ok((english, effects, compartment, client_id)) = with(&self.state, |s| {
+            s.english = !s.english;
+            let effects = s.link.mode_changed(Instant::now());
+            (
+                s.english,
+                effects,
+                s.compartment.as_ref().map(|(c, _)| c.clone()),
+                s.client_id,
+            )
+        }) else {
+            return;
+        };
+        if let Some(c) = compartment {
+            mode::write(&c, client_id, english);
+        }
+        settle_dropped_link(self);
+        self.refresh_indicator();
+        let look = with(&self.state, |s| s.look()).unwrap_or_default();
+        self.announce(context, look.text(), effects);
+    }
+
+    /// 套用 `effects`，再在游標旁浮出 `text` 的小膠囊。游標位置要在編輯工作階段裡才問得到；
+    /// 拿不到文件時退而用系統插入點。
+    fn announce(&self, context: Option<ITfContext>, text: &'static str, effects: Vec<Effect>) {
+        let context = context.or_else(|| self.focused_context());
+        let requested = context.and_then(|context| {
+            let client_id = with(&self.state, |s| s.client_id).ok()?;
+            let session: ITfEditSession = ModeSession {
+                inner: Sta(Inner {
+                    service: self.to_object(),
+                    context: context.clone(),
+                    effects,
+                }),
+                text,
+            }
+            .into();
+            // SAFETY: 非同步要求，由 TSF 在可以編輯時執行。
+            unsafe { context.RequestEditSession(client_id, &session, TF_ES_READWRITE) }
+                .ok()
+                .filter(|hr| hr.is_ok())
+        });
+        if requested.is_none() {
+            if let Some(anchor) = caret_bounds() {
+                self.show_pill(text, anchor);
+            }
+        }
+    }
+
+    /// 目前有焦點的文件最上層的情境（點工作列指示器時沒有按鍵帶來的情境）。
+    fn focused_context(&self) -> Option<ITfContext> {
+        let tm = with(&self.state, |s| s.thread_mgr.clone()).ok()??;
+        // SAFETY: 介面指標有效。
+        unsafe { tm.GetFocus().ok()?.GetTop().ok() }
+    }
+}
+
+/// 模式切換後：套用引擎的效果（關候選窗），再浮出小膠囊。
+#[implement(ITfEditSession)]
+struct ModeSession {
+    inner: Sta<Inner>,
+    text: &'static str,
+}
+
+impl ITfEditSession_Impl for ModeSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let inner = &*self.inner;
+        if !inner.effects.is_empty() {
+            inner.apply(ec)?;
+        }
+        if let Some(anchor) = inner.anchor(ec).or_else(caret_bounds) {
+            inner.service.show_pill(self.text, anchor);
+        }
+        Ok(())
     }
 }
 
@@ -431,28 +674,7 @@ struct EditSession {
 
 impl ITfEditSession_Impl for EditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
-        let inner = &*self.inner;
-        // 快照裡的候選窗狀態；組字區的粗實線要知道候選窗正在改哪一段。
-        let candidates = inner.effects.iter().rev().find_map(|e| match e {
-            Effect::Candidates(c) => Some(c),
-            _ => None,
-        });
-        let mut marks = None;
-        for effect in &inner.effects {
-            match effect {
-                Effect::Commit(text) => inner.commit(ec, text)?,
-                Effect::Preedit(p) => marks = inner.show(ec, p, candidates)?,
-                Effect::PassThrough | Effect::Candidates(_) | Effect::HideCandidates => {}
-            }
-        }
-        match (candidates, marks) {
-            (Some(list), Some(marks)) => inner.show_candidates(ec, list, &marks),
-            // 候選窗關閉、送出、組字區清空：一定關掉。
-            _ => {
-                inner.service.hide_candidates();
-                Ok(())
-            }
-        }
+        self.inner.apply(ec)
     }
 }
 
@@ -525,6 +747,61 @@ fn attribute_value(atom: u32) -> VARIANT {
 }
 
 impl Inner {
+    /// 把 `effects` 寫進宿主文件，並開關候選窗。
+    fn apply(&self, ec: u32) -> Result<()> {
+        // 快照裡的候選窗狀態；組字區的粗實線要知道候選窗正在改哪一段。
+        let candidates = self.effects.iter().rev().find_map(|e| match e {
+            Effect::Candidates(c) => Some(c),
+            _ => None,
+        });
+        let mut marks = None;
+        for effect in &self.effects {
+            match effect {
+                Effect::Commit(text) => self.commit(ec, text)?,
+                Effect::Preedit(p) => marks = self.show(ec, p, candidates)?,
+                Effect::PassThrough | Effect::Candidates(_) | Effect::HideCandidates => {}
+            }
+        }
+        match (candidates, marks) {
+            (Some(list), Some(marks)) => self.show_candidates(ec, list, &marks),
+            // 候選窗關閉、送出、組字區清空：一定關掉。
+            _ => {
+                self.service.hide_candidates();
+                Ok(())
+            }
+        }
+    }
+
+    /// 小膠囊要靠著的位置：有組字區時是整個組字區（膠囊放在它右邊、不遮字），
+    /// 沒有時是插入點。宿主說不出位置時回傳 `None`。
+    fn anchor(&self, ec: u32) -> Option<Bounds> {
+        let composition = with(&self.service.composition, |c| c.clone()).ok()?;
+        // SAFETY: 在編輯工作階段 `ec` 之內；選取範圍用完後釋放。
+        unsafe {
+            let view = self.context.GetActiveView().ok()?;
+            let range = match composition {
+                Some(c) => c.GetRange().ok()?,
+                None => {
+                    let mut selection = [TF_SELECTION::default()];
+                    let mut fetched = 0;
+                    self.context
+                        .GetSelection(ec, TF_DEFAULT_SELECTION, &mut selection, &mut fetched)
+                        .ok()?;
+                    let [first] = selection;
+                    let range = ManuallyDrop::into_inner(first.range);
+                    if fetched == 0 {
+                        return None;
+                    }
+                    range?
+                }
+            };
+            let mut rect = RECT::default();
+            let mut clipped = BOOL(0);
+            view.GetTextExt(ec, &range, &mut rect, &mut clipped).ok()?;
+            (rect.bottom > rect.top).then(|| bounds(rect))
+        }
+    }
+
     fn take_composition(&self) -> Result<Option<ITfComposition>> {
         with(&self.service.composition, |c| c.take())
     }

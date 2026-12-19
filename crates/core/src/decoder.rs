@@ -66,6 +66,13 @@ pub const MAX_PHRASES_PER_SPAN: usize = 24;
 /// 詞庫查不到任何單字時，用注音本身當作佔位詞的分數。
 const UNKNOWN_LOG_PROB: f32 = -20.0;
 
+/// 詞網格的一格：一個音節，或原樣保留、不查詞庫的字元（英文模式下打進組字區的字母）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    Syllable(Syllable),
+    Literal(char),
+}
+
 /// 解碼結果的一段：一個詞。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Segment {
@@ -125,8 +132,13 @@ pub fn decode(dict: &impl Dictionary, syllables: &[Syllable]) -> Vec<Segment> {
 ///
 /// 使用者固定的段落（[`Pin`]）是硬限制：建網格時就把不相容的詞排除，所以首選、N-best
 /// 與 `path_score` 都自動遵守。插入或刪除音節時，落在固定段落裡的修改會解除那個固定。
+///
+/// 原樣字元（[`Unit::Literal`]）自成一段、沒有其他寫法，任何詞都不跨過它；位置以格計，
+/// 和音節一樣。它對所有路徑的分數都一樣，不影響前後中文的選字，只是切斷兩邊的 bigram。
 #[derive(Debug)]
 pub struct Lattice {
+    units: Vec<Unit>,
+    /// 和 `units` 一一對應，供詞庫查詢；原樣字元的位置是空音節，永遠不會被查到。
     syllables: Vec<Syllable>,
     /// nodes[j]：所有在第 j 個音節之前結束的詞；nodes[0] 永遠是空的。
     nodes: Vec<Vec<Node>>,
@@ -143,14 +155,31 @@ impl Default for Lattice {
 impl Lattice {
     pub fn new() -> Self {
         Self {
+            units: Vec::new(),
             syllables: Vec::new(),
             nodes: vec![Vec::new()],
             pins: Vec::new(),
         }
     }
 
+    /// 每一格的音節；原樣字元的位置是空音節，查詢前先用 [`literal`](Self::literal) 排除。
     pub fn syllables(&self) -> &[Syllable] {
         &self.syllables
+    }
+
+    /// 第 `at` 格是原樣字元時回傳它。
+    pub fn literal(&self, at: usize) -> Option<char> {
+        match self.units.get(at) {
+            Some(Unit::Literal(c)) => Some(*c),
+            _ => None,
+        }
+    }
+
+    /// `[start, end)` 裡有沒有原樣字元（有的話不能查詞庫）。
+    pub fn has_literal(&self, start: usize, end: usize) -> bool {
+        self.units[start..end]
+            .iter()
+            .any(|u| matches!(u, Unit::Literal(_)))
     }
 
     /// 目前的固定段落，依位置排序。
@@ -172,9 +201,13 @@ impl Lattice {
         if syllables == 0 || end > self.len() {
             return false;
         }
-        let span = &self.syllables[start..end];
-        let known = dict.phrases(span).iter().any(|p| p.text == text)
-            || (syllables == 1 && dict.phrases(span).is_empty() && span[0].to_string() == text);
+        let known = if self.has_literal(start, end) {
+            syllables == 1 && self.literal(start).is_some_and(|c| c.to_string() == text)
+        } else {
+            let span = &self.syllables[start..end];
+            dict.phrases(span).iter().any(|p| p.text == text)
+                || (syllables == 1 && dict.phrases(span).is_empty() && span[0].to_string() == text)
+        };
         if !known {
             return false;
         }
@@ -211,8 +244,8 @@ impl Lattice {
     /// 重算所有結尾在 `from` 之後的欄。
     fn rebuild_from(&mut self, dict: &impl Dictionary, from: usize) {
         let rest = self.truncate(from);
-        for s in rest {
-            self.push(dict, s);
+        for u in rest {
+            self.push_unit(dict, u);
         }
     }
 
@@ -221,19 +254,41 @@ impl Lattice {
     }
 
     pub fn len(&self) -> usize {
-        self.syllables.len()
+        self.units.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.syllables.is_empty()
+        self.units.is_empty()
     }
 
     /// 在尾端加一個音節，算出以它結尾的所有詞。
     pub fn push(&mut self, dict: &impl Dictionary, syllable: Syllable) {
+        self.push_unit(dict, Unit::Syllable(syllable));
+    }
+
+    /// 在尾端加一格，算出以它結尾的所有詞。
+    fn push_unit(&mut self, dict: &impl Dictionary, unit: Unit) {
+        self.units.push(unit);
+        let syllable = match unit {
+            Unit::Syllable(s) => s,
+            Unit::Literal(_) => Syllable::default(),
+        };
         self.syllables.push(syllable);
-        let end = self.syllables.len();
+        let end = self.units.len();
+        if let Unit::Literal(c) = unit {
+            self.push_literal(dict, c);
+            return;
+        }
+        // 詞不跨過原樣字元。
+        let mut first = end.saturating_sub(MAX_WORD_SYLLABLES);
+        if let Some(i) = self.units[first..end - 1]
+            .iter()
+            .rposition(|u| matches!(u, Unit::Literal(_)))
+        {
+            first += i + 1;
+        }
         let mut column = Vec::new();
-        for start in end.saturating_sub(MAX_WORD_SYLLABLES)..end {
+        for start in first..end {
             if start > 0 && self.nodes[start].is_empty() {
                 continue;
             }
@@ -277,11 +332,33 @@ impl Lattice {
         self.nodes.push(column);
     }
 
-    /// 刪掉尾端的音節。
-    pub fn pop(&mut self) -> Option<Syllable> {
-        let syllable = self.syllables.pop()?;
+    /// 尾端剛加上的原樣字元：唯一的一個節點，分數不影響其他選擇。
+    fn push_literal(&mut self, dict: &impl Dictionary, c: char) {
+        let end = self.units.len();
+        let start = end - 1;
+        let text = c.to_string();
+        let mut column = Vec::new();
+        if self.allowed(start, end, &text) {
+            let (best, back) = best_predecessor(dict, &self.nodes[start], start, None, 0.0);
+            column.push(Node {
+                start,
+                text,
+                word: None,
+                log_prob: 0.0,
+                penalty: 0.0,
+                best,
+                back,
+            });
+        }
+        self.nodes.push(column);
+    }
+
+    /// 刪掉尾端的一格。
+    pub fn pop(&mut self) -> Option<Unit> {
+        let unit = self.units.pop()?;
+        self.syllables.pop();
         self.nodes.pop();
-        Some(syllable)
+        Some(unit)
     }
 
     pub fn clear(&mut self) {
@@ -290,16 +367,17 @@ impl Lattice {
 
     /// 刪掉前 `count` 個音節並重建網格（只在組字區溢出時發生）。之後的固定段落跟著前移。
     pub fn drain_front(&mut self, dict: &impl Dictionary, count: usize) {
-        let count = count.min(self.syllables.len());
-        let rest = self.syllables.split_off(count);
+        let count = count.min(self.units.len());
+        let rest = self.units.split_off(count);
         self.pins.retain(|p| p.start >= count);
         for p in &mut self.pins {
             p.start -= count;
         }
+        self.units.clear();
         self.syllables.clear();
         self.nodes = vec![Vec::new()];
-        for s in rest {
-            self.push(dict, s);
+        for u in rest {
+            self.push_unit(dict, u);
         }
     }
 
@@ -308,26 +386,35 @@ impl Lattice {
     /// 結尾在 `at` 之前的欄不受影響，只重算其後的欄，所以成本與插入點之後的長度成正比。
     /// 插在固定段落中間會解除那個固定；之後的固定跟著後移。
     pub fn insert(&mut self, dict: &impl Dictionary, at: usize, syllable: Syllable) {
-        let at = at.min(self.syllables.len());
+        self.insert_unit(dict, at, Unit::Syllable(syllable));
+    }
+
+    /// 在第 `at` 格之前插入一個原樣字元，規則同 [`insert`](Self::insert)。
+    pub fn insert_literal(&mut self, dict: &impl Dictionary, at: usize, c: char) {
+        self.insert_unit(dict, at, Unit::Literal(c));
+    }
+
+    fn insert_unit(&mut self, dict: &impl Dictionary, at: usize, unit: Unit) {
+        let at = at.min(self.units.len());
         let from = self.shift_pins(at, |p| p.start < at && at < p.end(), 1);
         let rest = self.truncate(from);
         let (before, after) = rest.split_at(at - from);
-        for &s in before.iter().chain([syllable].iter()).chain(after) {
-            self.push(dict, s);
+        for &u in before.iter().chain([unit].iter()).chain(after) {
+            self.push_unit(dict, u);
         }
     }
 
-    /// 刪掉第 `at` 個音節（0 起算），回傳被刪的音節；超出範圍時不做事。
+    /// 刪掉第 `at` 格（0 起算），回傳被刪的那格；超出範圍時不做事。
     /// 刪到固定段落裡的音節會解除那個固定；之後的固定跟著前移。
-    pub fn remove(&mut self, dict: &impl Dictionary, at: usize) -> Option<Syllable> {
-        if at >= self.syllables.len() {
+    pub fn remove(&mut self, dict: &impl Dictionary, at: usize) -> Option<Unit> {
+        if at >= self.units.len() {
             return None;
         }
         let from = self.shift_pins(at, |p| p.start <= at && at < p.end(), -1);
         let mut rest = self.truncate(from);
         let removed = rest.remove(at - from);
-        for s in rest {
-            self.push(dict, s);
+        for u in rest {
+            self.push_unit(dict, u);
         }
         Some(removed)
     }
@@ -352,10 +439,11 @@ impl Lattice {
         from
     }
 
-    /// 只留前 `len` 個音節，回傳被切掉的部分。
-    fn truncate(&mut self, len: usize) -> Vec<Syllable> {
+    /// 只留前 `len` 格，回傳被切掉的部分。
+    fn truncate(&mut self, len: usize) -> Vec<Unit> {
         self.nodes.truncate(len + 1);
-        self.syllables.split_off(len)
+        self.syllables.truncate(len);
+        self.units.split_off(len)
     }
 
     /// 目前分數最高的整句。
@@ -667,10 +755,16 @@ mod tests {
         lattice.insert(&dict, 0, syl("ㄋㄧˇ")[0]);
         assert_eq!(lattice.best(), decode(&dict, &syl("ㄋㄧˇ ㄕˋ ㄔㄤˇ ㄏㄠˇ")));
 
-        assert_eq!(lattice.remove(&dict, 1), Some(syl("ㄕˋ")[0]));
+        assert_eq!(
+            lattice.remove(&dict, 1),
+            Some(Unit::Syllable(syl("ㄕˋ")[0]))
+        );
         assert_eq!(lattice.best(), decode(&dict, &syl("ㄋㄧˇ ㄔㄤˇ ㄏㄠˇ")));
         assert_eq!(lattice.remove(&dict, 3), None, "out of range");
-        assert_eq!(lattice.remove(&dict, 2), Some(syl("ㄏㄠˇ")[0]));
+        assert_eq!(
+            lattice.remove(&dict, 2),
+            Some(Unit::Syllable(syl("ㄏㄠˇ")[0]))
+        );
         assert_eq!(lattice.best(), decode(&dict, &syl("ㄋㄧˇ ㄔㄤˇ")));
         lattice.insert(&dict, 99, syl("ㄏㄠˇ")[0]);
         assert_eq!(

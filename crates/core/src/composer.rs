@@ -8,6 +8,10 @@
 //! 翻頁、固定段落）、Tab 換整句，以及空組字區時把無關按鍵交還宿主。
 //! 全形標點與符號表由後續 ticket 加上。
 //!
+//! 中英模式由平台殼持有、隨按鍵帶進來；Caps Lock 開著等同英文模式。英文時組字區空著就把
+//! 按鍵交還宿主，組字區有字時把字元原樣插在游標處，按 Enter 和中文一起送出。
+//! Ctrl、Alt 組合鍵永遠交還宿主，組字中也一樣。
+//!
 //! 游標以音節計，未完成的注音符號永遠在游標處。正在組注音時方向鍵不移動游標，
 //! 免得組到一半的符號跟著跑到別的位置。
 //!
@@ -52,10 +56,12 @@ pub struct KeyEvent {
     pub ctrl: bool,
     pub alt: bool,
     pub caps_lock: bool,
+    /// 目前是英文模式。模式由平台殼持有（所有程式共用），隨每個按鍵帶進來。
+    pub english: bool,
 }
 
 impl KeyEvent {
-    /// 沒有任何修飾鍵的按鍵。
+    /// 沒有任何修飾鍵、中文模式的按鍵。
     pub const fn plain(key: Key) -> Self {
         Self {
             key,
@@ -63,8 +69,60 @@ impl KeyEvent {
             ctrl: false,
             alt: false,
             caps_lock: false,
+            english: false,
         }
     }
+
+    /// 這個鍵要打英文：英文模式，或 Caps Lock 開著。
+    fn latin(&self) -> bool {
+        self.english || self.caps_lock
+    }
+
+    /// 英文時這個鍵打出的字元，大小寫照 Caps Lock 與 Shift、符號照美式鍵盤。
+    fn typed(&self) -> Option<char> {
+        match self.key {
+            Key::Space => Some(' '),
+            Key::Char(c) if c.is_ascii_alphabetic() => Some(if self.shift != self.caps_lock {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            }),
+            Key::Char(c) if self.shift => Some(us_shifted(c)),
+            Key::Char(c) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+/// 美式鍵盤上按住 Shift 打出的符號。
+fn us_shifted(c: char) -> char {
+    const PAIRS: &[(char, char)] = &[
+        ('1', '!'),
+        ('2', '@'),
+        ('3', '#'),
+        ('4', '$'),
+        ('5', '%'),
+        ('6', '^'),
+        ('7', '&'),
+        ('8', '*'),
+        ('9', '('),
+        ('0', ')'),
+        ('-', '_'),
+        ('=', '+'),
+        ('[', '{'),
+        (']', '}'),
+        ('\\', '|'),
+        (';', ':'),
+        ('\'', '"'),
+        (',', '<'),
+        ('.', '>'),
+        ('/', '?'),
+        ('`', '~'),
+    ];
+    PAIRS
+        .iter()
+        .find_map(|&(plain, shifted)| (plain == c).then_some(shifted))
+        .unwrap_or(c)
 }
 
 impl From<Key> for KeyEvent {
@@ -210,10 +268,13 @@ impl<D: Dictionary> Composer<D> {
     /// 答案必須和之後 [`key`](Self::key) 是否回傳 [`Effect::PassThrough`] 一致。
     pub fn accepts(&self, event: impl Into<KeyEvent>) -> bool {
         let event = event.into();
+        if event.ctrl || event.alt {
+            return false;
+        }
         if !self.is_empty() {
             return true;
         }
-        if not_zhuyin(&event) {
+        if event.latin() || shifted_char(&event) {
             return false;
         }
         match event.key {
@@ -234,9 +295,33 @@ impl<D: Dictionary> Composer<D> {
         effects
     }
 
+    /// 切換了中英模式（單按 Shift、點工作列指示器）：候選窗開著就關掉，組字區與
+    /// 未完成的注音符號都保留。沒有東西要重畫時回傳空的。
+    pub fn mode_changed(&mut self) -> Vec<Effect> {
+        if self.candidates.take().is_none() {
+            return Vec::new();
+        }
+        let mut effects = self.snapshot();
+        effects.push(Effect::HideCandidates);
+        effects
+    }
+
     fn handle(&mut self, event: KeyEvent) -> Vec<Effect> {
+        // Ctrl、Alt 組合鍵是宿主的快捷鍵，組字中也照常交給宿主。
+        if event.ctrl || event.alt {
+            return vec![Effect::PassThrough];
+        }
         let empty = self.is_empty();
-        if not_zhuyin(&event) {
+        if event.latin() {
+            if let Some(c) = event.typed() {
+                if empty {
+                    return vec![Effect::PassThrough];
+                }
+                self.candidates = None;
+                self.lattice.insert_literal(&self.dict, self.cursor, c);
+                return self.inserted();
+            }
+        } else if shifted_char(&event) {
             return self.ignore(empty);
         }
         if self.candidates.is_some() {
@@ -368,6 +453,17 @@ impl<D: Dictionary> Composer<D> {
         let mut items = Vec::new();
         for n in (1..=room.min(MAX_WORD_SYLLABLES)).rev() {
             let start = if at_end { len - n } else { self.cursor };
+            if self.lattice.has_literal(start, start + n) {
+                // 英文字母沒有其他寫法，唯一的候選就是它自己。
+                if let Some(c) = self.lattice.literal(start).filter(|_| n == 1) {
+                    items.push(Candidate {
+                        text: c.to_string(),
+                        start,
+                        syllables: 1,
+                    });
+                }
+                continue;
+            }
             let span = &syllables[start..start + n];
             let mut phrases = self.dict.phrases(span);
             phrases.sort_by(|a, b| phrase_score(b).total_cmp(&phrase_score(a)));
@@ -417,17 +513,22 @@ impl<D: Dictionary> Composer<D> {
             KeyResult::Absorbed => self.snapshot(),
             KeyResult::Completed(syllable) => {
                 self.lattice.insert(&self.dict, self.cursor, syllable);
-                self.cursor += 1;
-                self.refresh();
-                let mut effects = Vec::new();
-                if self.lattice.len() > MAX_SYLLABLES {
-                    effects.push(self.commit_first_segment());
-                }
-                effects.extend(self.snapshot());
-                effects
+                self.inserted()
             }
             KeyResult::Ignored => self.ignore(empty),
         }
+    }
+
+    /// 游標處剛插入一格：游標後移、重算整句，超過上限就送出最前段。
+    fn inserted(&mut self) -> Vec<Effect> {
+        self.cursor += 1;
+        self.refresh();
+        let mut effects = Vec::new();
+        if self.lattice.len() > MAX_SYLLABLES {
+            effects.push(self.commit_first_segment());
+        }
+        effects.extend(self.snapshot());
+        effects
     }
 
     /// 不歸注音處理的按鍵：組字區空著就交還宿主，否則先吞下並回傳目前快照。
@@ -508,9 +609,9 @@ impl<D: Dictionary> Composer<D> {
     }
 }
 
-/// 修飾鍵組合、Caps Lock（英文）與 Shift 加字元（全形標點，尚未實作）都不組注音。
-fn not_zhuyin(event: &KeyEvent) -> bool {
-    event.ctrl || event.alt || event.caps_lock || (event.shift && matches!(event.key, Key::Char(_)))
+/// 中文模式下的 Shift 加字元（加字母、全形標點，屬於 14b）：還不組注音。
+fn shifted_char(event: &KeyEvent) -> bool {
+    event.shift && matches!(event.key, Key::Char(_))
 }
 
 #[cfg(test)]
@@ -698,13 +799,14 @@ mod tests {
         ];
         for (state, lefts) in states {
             for &key in &keys {
-                for mods in 0..16u8 {
+                for mods in 0..32u8 {
                     let event = KeyEvent {
                         key,
                         shift: mods & 1 != 0,
                         ctrl: mods & 2 != 0,
                         alt: mods & 4 != 0,
                         caps_lock: mods & 8 != 0,
+                        english: mods & 16 != 0,
                     };
                     let mut c = Composer::new(dict);
                     press(&mut c, state);
@@ -720,13 +822,127 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_absorbed_while_composing() {
+    fn ctrl_and_alt_combinations_pass_through_even_while_composing() {
         let bytes = dict_bytes();
         let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
         press(&mut c, "su3");
-        for event in [ctrl('c'), KeyEvent::plain(Key::Left)] {
-            assert_eq!(preedit(&c.key(event)).text(), "你", "{event:?}");
+        let alt_tab = KeyEvent {
+            alt: true,
+            ..KeyEvent::plain(Key::Tab)
+        };
+        for event in [ctrl('c'), ctrl('v'), alt_tab] {
+            assert!(!c.accepts(event), "{event:?}");
+            assert_eq!(c.key(event), [Effect::PassThrough], "{event:?}");
         }
+        // 組字區不受影響。
+        assert_eq!(preedit(&c.key(Key::Left)).text(), "你");
+    }
+
+    fn english(key: Key) -> KeyEvent {
+        KeyEvent {
+            english: true,
+            ..KeyEvent::plain(key)
+        }
+    }
+
+    fn caps(key: Key) -> KeyEvent {
+        KeyEvent {
+            caps_lock: true,
+            ..KeyEvent::plain(key)
+        }
+    }
+
+    #[test]
+    fn english_mode_hands_letters_to_the_host_when_nothing_is_composed() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        for key in [Key::Char('s'), Key::Char('3'), Key::Char(','), Key::Space] {
+            assert!(!c.accepts(english(key)), "{key:?}");
+            assert_eq!(c.key(english(key)), [Effect::PassThrough], "{key:?}");
+        }
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn english_mode_types_into_an_open_composition_and_enter_sends_both() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3");
+        c.key(english(Key::Char('o')));
+        c.key(english(Key::Char('k')));
+        let shifted = KeyEvent {
+            shift: true,
+            ..english(Key::Char('1'))
+        };
+        let p = preedit(&c.key(shifted)).clone();
+        assert_eq!((p.text().as_str(), p.cursor), ("你ok!", 4));
+        // 空白鍵和字母一樣打進組字區，退格刪掉它。
+        assert_eq!(preedit(&c.key(english(Key::Space))).text(), "你ok! ");
+        assert_eq!(preedit(&c.key(english(Key::Backspace))).text(), "你ok!");
+        assert_eq!(
+            c.key(english(Key::Enter))[0],
+            Effect::Commit("你ok!".into())
+        );
+    }
+
+    #[test]
+    fn letters_typed_in_english_are_kept_as_they_are() {
+        // 英文字母不參與選字：前後的中文照常重算，字母本身沒有其他候選。
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "g4");
+        c.key(english(Key::Char('a')));
+        let p = preedit(&press(&mut c, "t;3")).clone();
+        assert_eq!(p.text(), "是a場");
+        c.key(Key::Left);
+        c.key(Key::Left);
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list), ["a"]);
+        c.key(Key::Esc);
+        // 刪掉字母後，「市場」又連成一個詞。
+        c.key(Key::Right);
+        c.key(Key::Backspace);
+        assert_eq!(preedit(&c.key(Key::End)).text(), "市場");
+    }
+
+    #[test]
+    fn half_typed_symbols_survive_switching_modes() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su");
+        assert_eq!(c.mode_changed(), [], "nothing to redraw");
+        let p = preedit(&c.key(english(Key::Char('a')))).clone();
+        assert_eq!((p.text().as_str(), p.pending.as_str()), ("a", "ㄋㄧ"));
+        // 切回中文接著打完。
+        let p = preedit(&press(&mut c, "3")).clone();
+        assert_eq!((p.text().as_str(), p.pending.as_str()), ("a你", ""));
+    }
+
+    #[test]
+    fn switching_modes_closes_the_candidate_window_and_keeps_the_composition() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3cl3");
+        c.key(Key::Down);
+        let effects = c.mode_changed();
+        assert!(candidates(&effects).is_none());
+        assert_eq!(effects.last(), Some(&Effect::HideCandidates));
+        assert_eq!(preedit(&effects).text(), "你好");
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("你好".into()));
+    }
+
+    #[test]
+    fn caps_lock_types_english_with_case_from_caps_and_shift() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        assert_eq!(c.key(caps(Key::Char('a'))), [Effect::PassThrough]);
+        press(&mut c, "su3");
+        c.key(caps(Key::Char('o')));
+        let shifted = KeyEvent {
+            shift: true,
+            ..caps(Key::Char('k'))
+        };
+        assert_eq!(preedit(&c.key(shifted)).text(), "你Ok");
     }
 
     #[test]

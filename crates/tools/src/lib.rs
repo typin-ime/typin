@@ -4,5 +4,7 @@
 //! 產出的資料檔放在獨立的資料 repo，不編譯進任何二進位檔。
 
 pub mod arpa;
+pub mod autogold;
+pub mod g2p;
 pub mod libchewing;
 pub mod recfile;

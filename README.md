@@ -41,6 +41,18 @@ cargo run --release -p ime-bench -- type "su3cl3"
 
 `build-dict` 會同時寫出 `data/base.dict.NOTICE.txt`（授權與出處），詞庫檔散佈時必須附上。
 
+### 評測
+
+影響選字的變更都要附評測分數（ADR 0008）。先產生自動標註集，再跑評測：
+
+```powershell
+./scripts/fetch-corpora.ps1
+cargo run --release -p ime-tools -- build-gold --rev eb757bc1ce32738596303261bf65d5d6e0c83624
+cargo run --release -p ime-bench -- run --out data/bench/after.json --baseline data/bench/before.json
+```
+
+評測句格式、黃金集與自動標註集的差別、指標怎麼算，見 [gold/README.md](gold/README.md)。
+
 ## 授權
 
 引擎程式碼：MIT OR Apache-2.0。詞庫與模型資料另行授權（見 [ADR 0002](docs/adr/0002-separate-engine-and-data-licensing.md)）。

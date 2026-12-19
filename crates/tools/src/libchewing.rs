@@ -44,30 +44,33 @@ pub struct Conversion {
     pub report: Report,
 }
 
-struct RawEntry {
-    text: String,
-    syllables: Vec<Syllable>,
-    variant: Variant,
+/// 詞庫中的一筆（詞, 讀音），依來源檔案順序排列。
+pub struct RawEntry {
+    pub text: String,
+    pub syllables: Vec<Syllable>,
+    pub variant: Variant,
+}
+
+/// 讀取 ARPA 檔的 1-gram：詞 → log10 機率。
+pub fn read_unigrams(path: &Path) -> io::Result<HashMap<String, f32>> {
+    let mut unigrams = HashMap::new();
+    let reader = BufReader::new(fs::File::open(path)?);
+    arpa::for_each(reader, 1, |n| {
+        unigrams.insert(n.words.into_iter().next().unwrap(), n.log_prob);
+    })?;
+    Ok(unigrams)
 }
 
 pub fn convert(source: &Path) -> io::Result<Conversion> {
     let mut report = Report::default();
     let raw = read_entries(&source.join("dictionary"), &mut report)?;
 
-    let mut unigrams: HashMap<String, f32> = HashMap::new();
-    let reader = BufReader::new(fs::File::open(source.join("tsi_unigram.arpa"))?);
-    arpa::for_each(reader, 1, |n| {
-        unigrams.insert(n.words.into_iter().next().unwrap(), n.log_prob);
-    })?;
+    let unigrams = read_unigrams(&source.join("tsi_unigram.arpa"))?;
     let min = unigrams.values().copied().fold(f32::INFINITY, f32::min);
     report.floor_log_prob = if min.is_finite() { min - 1.0 } else { -10.0 };
 
     // tsi_unigram 沒收錄的詞，先用 bigram 模型自帶的 unigram（同為 log10 機率）補上。
-    let mut lm_unigrams: HashMap<String, f32> = HashMap::new();
-    let reader = BufReader::new(fs::File::open(source.join("static_lm.arpa"))?);
-    arpa::for_each(reader, 1, |n| {
-        lm_unigrams.insert(n.words.into_iter().next().unwrap(), n.log_prob);
-    })?;
+    let lm_unigrams = read_unigrams(&source.join("static_lm.arpa"))?;
 
     let mut builder = DictBuilder::new();
     let mut known: HashSet<&str> = HashSet::new();
@@ -112,7 +115,8 @@ pub fn convert(source: &Path) -> io::Result<Conversion> {
     })
 }
 
-fn read_entries(dir: &Path, report: &mut Report) -> io::Result<Vec<RawEntry>> {
+/// 讀取 `dictionary/*.rec` 的所有詞條（檔名排序、檔內依記錄順序），去除重複的（詞, 讀音）。
+pub fn read_entries(dir: &Path, report: &mut Report) -> io::Result<Vec<RawEntry>> {
     let mut paths: Vec<_> = fs::read_dir(dir)?
         .map(|e| e.map(|e| e.path()))
         .collect::<io::Result<_>>()?;

@@ -63,6 +63,26 @@ fn daqian(key: char) -> Option<Symbol> {
     Some(symbol)
 }
 
+/// 大千配列的所有按鍵。
+const DAQIAN_KEYS: &str = "1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/- 6347";
+
+/// 打出這個音節的大千按鍵：聲母、介音、韻母、聲調依序排列，第一聲是空白鍵。
+pub fn daqian_keys(syllable: &Syllable) -> String {
+    let key_for = |symbol: Symbol| {
+        DAQIAN_KEYS
+            .chars()
+            .find(|&k| daqian(k) == Some(symbol))
+            .expect("every symbol has a daqian key")
+    };
+    let symbols = [
+        syllable.initial.map(Symbol::Initial),
+        syllable.medial.map(Symbol::Medial),
+        syllable.final_.map(Symbol::Final),
+        Some(Symbol::Tone(syllable.tone.unwrap_or(Tone::First))),
+    ];
+    symbols.into_iter().flatten().map(key_for).collect()
+}
+
 /// 按下一個鍵之後的結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyResult {
@@ -192,9 +212,22 @@ mod tests {
     }
 
     #[test]
+    fn syllables_turn_back_into_keys() {
+        for (zhuyin, keys) in [
+            ("ㄋㄧˇ", "su3"),
+            ("ㄧㄥ", "u/ "),
+            ("ㄇㄚ˙", "a87"),
+            ("ㄦˊ", "-6"),
+        ] {
+            let syllable: Syllable = zhuyin.parse().unwrap();
+            assert_eq!(daqian_keys(&syllable), keys);
+            assert_eq!(type_keys(keys), [zhuyin]);
+        }
+    }
+
+    #[test]
     fn daqian_covers_every_symbol_exactly_once() {
-        let keys = "1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/- 6347";
-        let symbols: Vec<_> = keys.chars().map(|k| daqian(k).unwrap()).collect();
+        let symbols: Vec<_> = DAQIAN_KEYS.chars().map(|k| daqian(k).unwrap()).collect();
         assert_eq!(symbols.len(), 21 + 3 + 13 + 5);
         for (i, a) in symbols.iter().enumerate() {
             assert!(!symbols[i + 1..].contains(a), "{a:?} mapped twice");

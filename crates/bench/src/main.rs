@@ -3,8 +3,11 @@
 //! - `keys <大千按鍵>`：檢查按鍵如何被組成音節
 //! - `lookup [--dict <詞庫檔>] <音節>...`：查詢一段音節序列對應的詞與分數
 //! - `type [--dict <詞庫檔>] <大千按鍵>`：走完整的組字狀態機，最後按 Enter，印出送出的文字
-//!
-//! 黃金集評測會在之後加上。
+//! - `run [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>]`：
+//!   評測黃金集與自動標註集
+//! - `diff <前次.json> <這次.json>`：比較兩次評測結果
+
+mod run;
 
 use ime_core::{
     BaseDict, Composer, Dictionary, Effect, Key, KeyResult, Syllable, SyllableEditor, Variant,
@@ -12,8 +15,15 @@ use ime_core::{
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage:\n  ime-bench keys <大千按鍵序列>\n  ime-bench lookup [--dict <詞庫檔>] <音節>...\n  ime-bench type [--dict <詞庫檔>] <大千按鍵序列>";
+const USAGE: &str = "usage:
+  ime-bench keys <大千按鍵序列>
+  ime-bench lookup [--dict <詞庫檔>] <音節>...
+  ime-bench type [--dict <詞庫檔>] <大千按鍵序列>
+  ime-bench run [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--show <錯例數>]
+  ime-bench diff <前次.json> <這次.json>";
 const DEFAULT_DICT: &str = "data/base.dict";
+/// 預設的評測句位置：人工校對的黃金集放在 repo 裡，自動標註集由 ime-tools 產生在 data/。
+const DEFAULT_GOLD: [&str; 2] = ["gold", "data/gold"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -24,6 +34,11 @@ fn main() -> ExitCode {
         }
         Some("lookup") => lookup(&args[1..]),
         Some("type") => type_keys(&args[1..]),
+        Some("run") => run_bench(&args[1..]),
+        Some("diff") => match &args[1..] {
+            [old, new] => diff_files(old, new),
+            _ => Err(USAGE.into()),
+        },
         _ => Err(USAGE.into()),
     };
     match result {
@@ -46,6 +61,107 @@ fn keys_to_syllables(keys: &str) -> Vec<String> {
 }
 
 type Error = Box<dyn std::error::Error>;
+
+fn read_result(path: &str) -> Result<run::RunResult, Error> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let result: run::RunResult = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    if result.schema != run::SCHEMA {
+        return Err(format!("{path}: unsupported schema {}", result.schema).into());
+    }
+    Ok(result)
+}
+
+fn diff_files(old: &str, new: &str) -> Result<(), Error> {
+    print!("{}", run::diff(&read_result(old)?, &read_result(new)?));
+    Ok(())
+}
+
+fn run_bench(args: &[String]) -> Result<(), Error> {
+    let mut dict_path = DEFAULT_DICT.to_owned();
+    let mut gold: Vec<String> = Vec::new();
+    let mut out = None;
+    let mut baseline = None;
+    let mut show = 10usize;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?
+            .clone();
+        match flag.as_str() {
+            "--dict" => dict_path = value,
+            "--gold" => gold.push(value),
+            "--out" => out = Some(value),
+            "--baseline" => baseline = Some(value),
+            "--show" => show = value.parse().map_err(|_| format!("--show: {value}"))?,
+            _ => return Err(format!("unknown flag {flag}\n{USAGE}").into()),
+        }
+    }
+    if gold.is_empty() {
+        gold = DEFAULT_GOLD.iter().map(|s| s.to_string()).collect();
+    }
+    if cfg!(debug_assertions) {
+        eprintln!("警告：這是 debug 建置，延遲數字沒有參考價值；請用 cargo run --release。");
+    }
+
+    let (sentences, files) = run::load(&gold)?;
+    if sentences.is_empty() {
+        return Err(format!("找不到評測句（{}）", gold.join("、")).into());
+    }
+    let map = map_dict(&dict_path)?;
+    let dict = BaseDict::from_bytes(&map)?;
+
+    let start = Instant::now();
+    let mut result = run::run(dict, &sentences);
+    let elapsed = start.elapsed();
+    result.dict = dict_path.clone();
+    result.gold_files = files;
+
+    println!(
+        "詞庫 {dict_path}；{} 句，耗時 {elapsed:.1?}（{} 建置）",
+        sentences.len(),
+        result.profile
+    );
+    for name in ["verified", "auto"] {
+        let label = run::subset_label(name);
+        let Some(m) = result.subsets.get(name) else {
+            println!("{label}：0 句");
+            continue;
+        };
+        println!(
+            "{label}：{} 句、{} 字\n  首選正確率 {:.2}%（{}/{}）\n  字錯誤率   {:.2}%\n  每句選字   {:.3}（估計）\n  每鍵延遲   p50 {:.1} µs、p99 {:.1} µs、最慢 {:.1} µs（{} 鍵）",
+            m.sentences,
+            m.chars,
+            m.sentence_accuracy * 100.0,
+            m.correct,
+            m.sentences,
+            m.cer * 100.0,
+            m.selections_per_sentence,
+            m.latency_p50_us,
+            m.latency_p99_us,
+            m.latency_max_us,
+            m.keys,
+        );
+    }
+    if show > 0 && !result.failures.is_empty() {
+        println!("錯例（前 {show} 句；正確 ← 送出）：");
+        for f in result.failures.iter().take(show) {
+            println!("  {}：{} ← {}", f.id, f.expected, f.got);
+        }
+    }
+    if let Some(path) = &baseline {
+        println!("\n與 {path} 比較：");
+        print!("{}", run::diff(&read_result(path)?, &result));
+    }
+    if let Some(path) = &out {
+        if let Some(dir) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(&result)?)?;
+        println!("結果已存到 {path}");
+    }
+    Ok(())
+}
 
 /// 拆出開頭的 `--dict <路徑>`。
 fn dict_arg(args: &[String]) -> (&str, &[String]) {

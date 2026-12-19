@@ -1,0 +1,416 @@
+//! `ime-bench run`：把評測句經組字狀態機打完，計算指標並與前一次比較。
+//!
+//! 每一句轉成大千按鍵序列，送進一個新的 [`Composer`]，最後按 Enter，比對送出的文字。
+//! 這和測試走的是同一條程式路徑（Seam A）。
+
+use ime_core::gold::{self, Sentence, Status};
+use ime_core::{Composer, Dictionary, Effect, Key, daqian_keys};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+use std::time::Instant;
+
+pub const SCHEMA: u32 = 1;
+
+/// 一個子集（黃金集或自動標註集）的指標。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Metrics {
+    pub sentences: usize,
+    pub chars: usize,
+    /// 整句完全正確的句數。
+    pub correct: usize,
+    /// 首選正確率（0–1）。
+    pub sentence_accuracy: f64,
+    /// 送出文字與正確文字的字元編輯距離總和。
+    pub char_errors: usize,
+    /// 字錯誤率（0–1）。
+    pub cer: f64,
+    /// 估計的選字次數總和（見 [`selections`]）。
+    pub selections: usize,
+    pub selections_per_sentence: f64,
+    pub keys: usize,
+    pub latency_p50_us: f64,
+    pub latency_p99_us: f64,
+    pub latency_max_us: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Failure {
+    pub id: String,
+    pub expected: String,
+    pub got: String,
+}
+
+/// 一次評測的完整結果，存成 JSON 供之後比較。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunResult {
+    pub schema: u32,
+    pub created_unix: u64,
+    /// `release` 或 `debug`；延遲只有 release 有意義。
+    pub profile: String,
+    pub dict: String,
+    pub gold_files: Vec<String>,
+    /// 鍵為 `verified`（黃金集）或 `auto`（自動標註集）。
+    pub subsets: BTreeMap<String, Metrics>,
+    /// 評測過的所有句子編號。
+    pub evaluated: Vec<String>,
+    pub failures: Vec<Failure>,
+}
+
+/// 讀取評測句：路徑可以是檔案或資料夾（資料夾內所有 `.tsv`）；不存在的路徑略過。
+pub fn load(paths: &[String]) -> Result<(Vec<Sentence>, Vec<String>), String> {
+    let mut files = Vec::new();
+    for p in paths {
+        let path = Path::new(p);
+        if path.is_dir() {
+            let mut found: Vec<_> = std::fs::read_dir(path)
+                .map_err(|e| format!("{p}: {e}"))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|f| f.extension().is_some_and(|x| x == "tsv"))
+                .collect();
+            found.sort();
+            files.extend(found);
+        } else if path.is_file() {
+            files.push(path.to_path_buf());
+        }
+    }
+    let mut sentences = Vec::new();
+    let mut ids = HashSet::new();
+    for f in &files {
+        let text = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        for s in gold::parse(&text).map_err(|e| format!("{}: {e}", f.display()))? {
+            if !ids.insert(s.id.clone()) {
+                return Err(format!("{}: duplicate id {}", f.display(), s.id));
+            }
+            sentences.push(s);
+        }
+    }
+    let names = files.iter().map(|f| f.display().to_string()).collect();
+    Ok((sentences, names))
+}
+
+/// 一句的評測結果。
+pub struct Outcome {
+    pub got: String,
+    pub latencies_us: Vec<f64>,
+}
+
+/// 打完一句並按 Enter，回傳送出的文字與每鍵延遲。
+pub fn type_sentence<D: Dictionary + Copy>(dict: D, sentence: &Sentence) -> Outcome {
+    let mut composer = Composer::new(dict);
+    let keys: String = sentence.syllables.iter().map(daqian_keys).collect();
+    let events = keys
+        .chars()
+        .map(|c| if c == ' ' { Key::Space } else { Key::Char(c) })
+        .chain([Key::Enter]);
+    let mut got = String::new();
+    let mut latencies_us = Vec::new();
+    for key in events {
+        let start = Instant::now();
+        let effects = composer.key(key);
+        latencies_us.push(start.elapsed().as_secs_f64() * 1e6);
+        for e in effects {
+            if let Effect::Commit(t) = e {
+                got.push_str(&t);
+            }
+        }
+    }
+    Outcome { got, latencies_us }
+}
+
+pub fn run<D: Dictionary + Copy>(dict: D, sentences: &[Sentence]) -> RunResult {
+    let mut acc: BTreeMap<Status, (Metrics, Vec<f64>)> = BTreeMap::new();
+    let mut failures = Vec::new();
+    for s in sentences {
+        let outcome = type_sentence(dict, s);
+        let (m, lat) = acc.entry(s.status).or_default();
+        let errors = edit_distance(&s.text, &outcome.got);
+        m.sentences += 1;
+        m.chars += s.text.chars().count();
+        m.char_errors += errors;
+        m.selections += selections(&s.text, &outcome.got);
+        m.keys += outcome.latencies_us.len();
+        lat.extend(&outcome.latencies_us);
+        if errors == 0 {
+            m.correct += 1;
+        } else {
+            failures.push(Failure {
+                id: s.id.clone(),
+                expected: s.text.clone(),
+                got: outcome.got,
+            });
+        }
+    }
+    let subsets = acc
+        .into_iter()
+        .map(|(status, (mut m, mut lat))| {
+            m.sentence_accuracy = ratio(m.correct, m.sentences);
+            m.cer = ratio(m.char_errors, m.chars);
+            m.selections_per_sentence = ratio(m.selections, m.sentences);
+            lat.sort_by(f64::total_cmp);
+            m.latency_p50_us = percentile(&lat, 0.50);
+            m.latency_p99_us = percentile(&lat, 0.99);
+            m.latency_max_us = lat.last().copied().unwrap_or(0.0);
+            (status.as_str().to_owned(), m)
+        })
+        .collect();
+    RunResult {
+        schema: SCHEMA,
+        created_unix: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        profile: if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        }
+        .to_owned(),
+        dict: String::new(),
+        gold_files: Vec::new(),
+        subsets,
+        evaluated: sentences.iter().map(|s| s.id.clone()).collect(),
+        failures,
+    }
+}
+
+fn ratio(a: usize, b: usize) -> f64 {
+    if b == 0 { 0.0 } else { a as f64 / b as f64 }
+}
+
+/// 已排序資料的百分位數（最近排名法）。
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let rank = (p * sorted.len() as f64).ceil() as usize;
+    sorted[rank.clamp(1, sorted.len()) - 1]
+}
+
+/// 字元層級的編輯距離。
+pub fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            let substitute = prev[j - 1] + usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = substitute.min(prev[j] + 1).min(cur[j - 1] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// 估計改到正確需要的選字次數：錯字的連續段數（每段選一次字）。
+///
+/// 這是選字功能完成前的近似；之後會改成實際模擬「移到錯處、選正確的詞、重算」。
+/// 字數不同時（例如詞庫查不到而以注音佔位）退回編輯距離。
+pub fn selections(expected: &str, got: &str) -> usize {
+    let e: Vec<char> = expected.chars().collect();
+    let g: Vec<char> = got.chars().collect();
+    if e.len() != g.len() {
+        return edit_distance(expected, got);
+    }
+    let mut runs = 0;
+    let mut in_error = false;
+    for (a, b) in e.iter().zip(&g) {
+        let wrong = a != b;
+        if wrong && !in_error {
+            runs += 1;
+        }
+        in_error = wrong;
+    }
+    runs
+}
+
+/// 兩次評測的差異報告。
+pub fn diff(old: &RunResult, new: &RunResult) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for (name, n) in &new.subsets {
+        let label = subset_label(name);
+        let Some(o) = old.subsets.get(name) else {
+            let _ = writeln!(out, "{label}：前一次沒有這個子集");
+            continue;
+        };
+        let _ = writeln!(
+            out,
+            "{label}（{} → {} 句）\n  首選正確率 {:.2}% → {:.2}%（{:+.2} 個百分點）\n  字錯誤率   {:.2}% → {:.2}%（{:+.2} 個百分點）\n  每句選字   {:.3} → {:.3}（{:+.3}）\n  每鍵延遲   p50 {:.1} → {:.1} µs、p99 {:.1} → {:.1} µs",
+            o.sentences,
+            n.sentences,
+            o.sentence_accuracy * 100.0,
+            n.sentence_accuracy * 100.0,
+            (n.sentence_accuracy - o.sentence_accuracy) * 100.0,
+            o.cer * 100.0,
+            n.cer * 100.0,
+            (n.cer - o.cer) * 100.0,
+            o.selections_per_sentence,
+            n.selections_per_sentence,
+            n.selections_per_sentence - o.selections_per_sentence,
+            o.latency_p50_us,
+            n.latency_p50_us,
+            o.latency_p99_us,
+            n.latency_p99_us,
+        );
+    }
+    // 只比較兩次都評測過的句子。
+    let both: HashSet<&str> = old
+        .evaluated
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>()
+        .intersection(&new.evaluated.iter().map(String::as_str).collect())
+        .copied()
+        .collect();
+    let old_fail: HashSet<&str> = old.failures.iter().map(|f| f.id.as_str()).collect();
+    let new_fail: HashSet<&str> = new.failures.iter().map(|f| f.id.as_str()).collect();
+    let mut fixed: Vec<&Failure> = old
+        .failures
+        .iter()
+        .filter(|f| both.contains(f.id.as_str()) && !new_fail.contains(f.id.as_str()))
+        .collect();
+    let mut broken: Vec<&Failure> = new
+        .failures
+        .iter()
+        .filter(|f| both.contains(f.id.as_str()) && !old_fail.contains(f.id.as_str()))
+        .collect();
+    fixed.sort_by(|a, b| a.id.cmp(&b.id));
+    broken.sort_by(|a, b| a.id.cmp(&b.id));
+    let _ = writeln!(
+        out,
+        "兩次都評測的 {} 句中：改對 {} 句、改錯 {} 句",
+        both.len(),
+        fixed.len(),
+        broken.len()
+    );
+    // 「改錯」顯示新的錯誤輸出，「改對」顯示舊的錯誤輸出；各列前 10 句。
+    for (title, list) in [("改錯", &broken), ("改對", &fixed)] {
+        for f in list.iter().take(10) {
+            let _ = writeln!(out, "  {title} {}：{} ← {}", f.id, f.expected, f.got);
+        }
+    }
+    out
+}
+
+pub fn subset_label(name: &str) -> &'static str {
+    match name {
+        "verified" => "黃金集（人工校對）",
+        "auto" => "自動標註集（只看趨勢）",
+        _ => "其他",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ime_core::{BaseDict, DictBuilder, Syllable, Variant};
+
+    fn syl(s: &str) -> Vec<Syllable> {
+        s.split_whitespace().map(|x| x.parse().unwrap()).collect()
+    }
+
+    fn sentence(id: &str, status: Status, text: &str, zhuyin: &str) -> Sentence {
+        Sentence {
+            id: id.into(),
+            status,
+            text: text.into(),
+            syllables: syl(zhuyin),
+            source: "test".into(),
+            note: String::new(),
+        }
+    }
+
+    fn dict_bytes() -> Vec<u8> {
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        b.add_phrase("你好", &syl("ㄋㄧˇ ㄏㄠˇ"), -4.0, p);
+        b.add_phrase("你", &syl("ㄋㄧˇ"), -2.5, p);
+        b.add_phrase("好", &syl("ㄏㄠˇ"), -2.4, p);
+        b.add_phrase("是", &syl("ㄕˋ"), -1.5, p);
+        b.add_phrase("市", &syl("ㄕˋ"), -3.5, p);
+        b.build()
+    }
+
+    #[test]
+    fn computes_metrics_per_subset() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let sentences = [
+            sentence("a", Status::Verified, "你好", "ㄋㄧˇ ㄏㄠˇ"),
+            sentence("b", Status::Verified, "市", "ㄕˋ"),
+            sentence("c", Status::Auto, "你好", "ㄋㄧˇ ㄏㄠˇ"),
+        ];
+        let r = run(dict, &sentences);
+        let v = &r.subsets["verified"];
+        assert_eq!(
+            (v.sentences, v.correct, v.chars, v.char_errors),
+            (2, 1, 3, 1)
+        );
+        assert!((v.sentence_accuracy - 0.5).abs() < 1e-9);
+        assert_eq!(v.selections, 1);
+        assert_eq!(
+            v.keys,
+            (6 + 1) + (2 + 1),
+            "keys plus one Enter per sentence"
+        );
+        assert_eq!(r.subsets["auto"].correct, 1);
+        assert_eq!(
+            r.failures,
+            [Failure {
+                id: "b".into(),
+                expected: "市".into(),
+                got: "是".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn edit_distance_and_selections() {
+        assert_eq!(edit_distance("版本", "坂本"), 1);
+        assert_eq!(edit_distance("abc", ""), 3);
+        assert_eq!(selections("今天天氣很好", "今天添器很好"), 1);
+        assert_eq!(selections("今天天氣很好", "金天天氣很號"), 2);
+        assert_eq!(selections("你好", "你好"), 0);
+    }
+
+    #[test]
+    fn percentile_uses_nearest_rank() {
+        let data: Vec<f64> = (1..=100).map(f64::from).collect();
+        assert_eq!(percentile(&data, 0.5), 50.0);
+        assert_eq!(percentile(&data, 0.99), 99.0);
+        assert_eq!(percentile(&[], 0.5), 0.0);
+    }
+
+    #[test]
+    fn diff_reports_fixed_and_broken() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let sentences = [
+            sentence("a", Status::Auto, "你好", "ㄋㄧˇ ㄏㄠˇ"),
+            sentence("b", Status::Auto, "市", "ㄕˋ"),
+        ];
+        let old = run(dict, &sentences);
+        let mut new = old.clone();
+        new.failures = vec![Failure {
+            id: "a".into(),
+            expected: "你好".into(),
+            got: "你號".into(),
+        }];
+        let report = diff(&old, &new);
+        assert!(report.contains("改對 1 句、改錯 1 句"), "{report}");
+        assert!(report.contains("改錯 a：你好 ← 你號"), "{report}");
+    }
+
+    #[test]
+    fn result_round_trips_through_json() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let r = run(dict, &[sentence("a", Status::Auto, "你好", "ㄋㄧˇ ㄏㄠˇ")]);
+        let json = serde_json::to_string(&r).unwrap();
+        let back: RunResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.subsets, r.subsets);
+        assert_eq!(back.evaluated, r.evaluated);
+    }
+}

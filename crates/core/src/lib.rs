@@ -5,10 +5,11 @@
 pub mod composer;
 pub mod decoder;
 pub mod dict;
+pub mod gold;
 pub mod keyboard;
 pub mod syllable;
 
 pub use composer::{Composer, Effect, Key, KeyEvent, Preedit, PreeditSegment};
 pub use dict::{BaseDict, DictBuilder, DictError, Dictionary, Phrase, Variant, WordId};
-pub use keyboard::{KeyResult, SyllableEditor};
+pub use keyboard::{KeyResult, SyllableEditor, daqian_keys};
 pub use syllable::{Final, Initial, Medial, ParseSyllableError, Syllable, Tone};

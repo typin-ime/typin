@@ -2,10 +2,13 @@
 //!
 //! 這個 crate 不碰任何平台 API 或 I/O，讓所有平台殼與評測基準共用同一份邏輯。
 
+pub mod composer;
+pub mod decoder;
 pub mod dict;
 pub mod keyboard;
 pub mod syllable;
 
+pub use composer::{Composer, Effect, Key, KeyEvent, Preedit, PreeditSegment};
 pub use dict::{BaseDict, DictBuilder, DictError, Dictionary, Phrase, Variant, WordId};
 pub use keyboard::{KeyResult, SyllableEditor};
 pub use syllable::{Final, Initial, Medial, ParseSyllableError, Syllable, Tone};

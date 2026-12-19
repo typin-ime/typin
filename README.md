@@ -34,7 +34,10 @@ cargo run -p ime-bench -- keys "su3cl3"
 ./scripts/fetch-libchewing-data.ps1
 cargo run --release -p ime-tools -- build-dict --rev 6edeee888a5f555e5f3a8dd68ecfbd299d6b8591
 cargo run --release -p ime-bench -- lookup ㄋㄧˇ ㄏㄠˇ
+cargo run --release -p ime-bench -- type "su3cl3"
 ```
+
+`type` 走完整的組字狀態機（大千按鍵 → 音節 → 整句首選 → Enter 送出），並在 stderr 印出斷詞與每鍵延遲。
 
 `build-dict` 會同時寫出 `data/base.dict.NOTICE.txt`（授權與出處），詞庫檔散佈時必須附上。
 

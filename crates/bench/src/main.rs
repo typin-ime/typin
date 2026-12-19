@@ -2,15 +2,17 @@
 //!
 //! - `keys <大千按鍵>`：檢查按鍵如何被組成音節
 //! - `lookup [--dict <詞庫檔>] <音節>...`：查詢一段音節序列對應的詞與分數
+//! - `type [--dict <詞庫檔>] <大千按鍵>`：走完整的組字狀態機，最後按 Enter，印出送出的文字
 //!
 //! 黃金集評測會在之後加上。
 
-use ime_core::{BaseDict, Dictionary, KeyResult, Syllable, SyllableEditor, Variant};
+use ime_core::{
+    BaseDict, Composer, Dictionary, Effect, Key, KeyResult, Syllable, SyllableEditor, Variant,
+};
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-const USAGE: &str =
-    "usage:\n  ime-bench keys <大千按鍵序列>\n  ime-bench lookup [--dict <詞庫檔>] <音節>...";
+const USAGE: &str = "usage:\n  ime-bench keys <大千按鍵序列>\n  ime-bench lookup [--dict <詞庫檔>] <音節>...\n  ime-bench type [--dict <詞庫檔>] <大千按鍵序列>";
 const DEFAULT_DICT: &str = "data/base.dict";
 
 fn main() -> ExitCode {
@@ -21,6 +23,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some("lookup") => lookup(&args[1..]),
+        Some("type") => type_keys(&args[1..]),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -42,11 +45,78 @@ fn keys_to_syllables(keys: &str) -> Vec<String> {
         .collect()
 }
 
-fn lookup(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let (dict_path, rest) = match args {
+type Error = Box<dyn std::error::Error>;
+
+/// 拆出開頭的 `--dict <路徑>`。
+fn dict_arg(args: &[String]) -> (&str, &[String]) {
+    match args {
         [flag, path, rest @ ..] if flag == "--dict" => (path.as_str(), rest),
         _ => (DEFAULT_DICT, args),
+    }
+}
+
+fn map_dict(path: &str) -> Result<memmap2::Mmap, Error> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    // SAFETY: 詞庫檔在執行期間不會被修改；若被外部改寫，最壞情況是查詢結果錯誤或 panic。
+    Ok(unsafe { memmap2::Mmap::map(&file)? })
+}
+
+/// 把大千按鍵字串變成按鍵事件（空白是第一聲），最後加上 Enter，回傳送出的文字。
+fn type_sentence<D: Dictionary>(composer: &mut Composer<D>, keys: &str) -> (String, Vec<Duration>) {
+    let mut committed = String::new();
+    let mut latencies = Vec::new();
+    let events = keys
+        .chars()
+        .map(|c| if c == ' ' { Key::Space } else { Key::Char(c) })
+        .chain([Key::Enter]);
+    for key in events {
+        let start = Instant::now();
+        let effects = composer.key(key);
+        latencies.push(start.elapsed());
+        for effect in effects {
+            if let Effect::Commit(text) = effect {
+                committed.push_str(&text);
+            }
+        }
+    }
+    (committed, latencies)
+}
+
+fn type_keys(args: &[String]) -> Result<(), Error> {
+    let (dict_path, rest) = dict_arg(args);
+    let [keys] = rest else {
+        return Err(USAGE.into());
     };
+    let map = map_dict(dict_path)?;
+    let mut composer = Composer::new(BaseDict::from_bytes(&map)?);
+
+    // 先看 Enter 之前的組字區，印出斷詞邊界。
+    let mut last = None;
+    for c in keys.chars() {
+        let key = if c == ' ' { Key::Space } else { Key::Char(c) };
+        if let Some(Effect::Preedit(p)) = composer.key(key).pop() {
+            last = Some(p);
+        }
+    }
+    composer.key(Key::Esc);
+    if let Some(p) = last {
+        let segments: Vec<_> = p.segments.iter().map(|s| s.text.as_str()).collect();
+        eprintln!("斷詞：{}", segments.join("｜"));
+    }
+
+    let (committed, latencies) = type_sentence(&mut composer, keys);
+    println!("{committed}");
+    let max = latencies.iter().max().copied().unwrap_or_default();
+    let avg = latencies.iter().sum::<Duration>() / latencies.len().max(1) as u32;
+    eprintln!(
+        "{} 個按鍵；每鍵平均 {avg:.1?}、最慢 {max:.1?}",
+        latencies.len()
+    );
+    Ok(())
+}
+
+fn lookup(args: &[String]) -> Result<(), Error> {
+    let (dict_path, rest) = dict_arg(args);
     if rest.is_empty() {
         return Err(USAGE.into());
     }
@@ -56,9 +126,7 @@ fn lookup(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         .collect::<Result<Vec<_>, _>>()?;
 
     let start = Instant::now();
-    let file = std::fs::File::open(dict_path).map_err(|e| format!("{dict_path}: {e}"))?;
-    // SAFETY: 詞庫檔在執行期間不會被修改；若被外部改寫，最壞情況是查詢結果錯誤或 panic。
-    let map = unsafe { memmap2::Mmap::map(&file)? };
+    let map = map_dict(dict_path)?;
     let dict = BaseDict::from_bytes(&map)?;
     let loaded = start.elapsed();
 
@@ -121,6 +189,9 @@ mod tests {
         assert!(!dict.phrases(&syl("ㄧˊ ㄍㄜ˙")).is_empty());
         assert!(dict.phrases(&syl("ㄅㄚ ㄅㄚ ㄅㄚ")).is_empty());
         assert!(dict.bigram_count() > 1_000_000);
+
+        let mut composer = Composer::new(dict);
+        assert_eq!(type_sentence(&mut composer, "su3cl3").0, "你好");
     }
 
     #[test]

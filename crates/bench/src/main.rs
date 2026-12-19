@@ -7,8 +7,7 @@
 //!   評測黃金集與自動標註集
 //! - `diff <前次.json> <這次.json>`：比較兩次評測結果
 
-mod run;
-
+use ime_bench::{DEFAULT_GOLD, read_result, run, write_result};
 use ime_core::{
     BaseDict, Composer, Dictionary, Effect, Key, KeyResult, Syllable, SyllableEditor, Variant,
 };
@@ -22,8 +21,6 @@ const USAGE: &str = "usage:
   ime-bench run [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--show <錯例數>]
   ime-bench diff <前次.json> <這次.json>";
 const DEFAULT_DICT: &str = "data/base.dict";
-/// 預設的評測句位置：人工校對的黃金集放在 repo 裡，自動標註集由 ime-tools 產生在 data/。
-const DEFAULT_GOLD: [&str; 2] = ["gold", "data/gold"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -61,15 +58,6 @@ fn keys_to_syllables(keys: &str) -> Vec<String> {
 }
 
 type Error = Box<dyn std::error::Error>;
-
-fn read_result(path: &str) -> Result<run::RunResult, Error> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let result: run::RunResult = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
-    if result.schema != run::SCHEMA {
-        return Err(format!("{path}: unsupported schema {}", result.schema).into());
-    }
-    Ok(result)
-}
 
 fn diff_files(old: &str, new: &str) -> Result<(), Error> {
     print!("{}", run::diff(&read_result(old)?, &read_result(new)?));
@@ -122,42 +110,13 @@ fn run_bench(args: &[String]) -> Result<(), Error> {
         sentences.len(),
         result.profile
     );
-    for name in ["verified", "auto"] {
-        let label = run::subset_label(name);
-        let Some(m) = result.subsets.get(name) else {
-            println!("{label}：0 句");
-            continue;
-        };
-        println!(
-            "{label}：{} 句、{} 字\n  首選正確率 {:.2}%（{}/{}）\n  字錯誤率   {:.2}%\n  每句選字   {:.3}（估計）\n  每鍵延遲   p50 {:.1} µs、p99 {:.1} µs、最慢 {:.1} µs（{} 鍵）",
-            m.sentences,
-            m.chars,
-            m.sentence_accuracy * 100.0,
-            m.correct,
-            m.sentences,
-            m.cer * 100.0,
-            m.selections_per_sentence,
-            m.latency_p50_us,
-            m.latency_p99_us,
-            m.latency_max_us,
-            m.keys,
-        );
-    }
-    if show > 0 && !result.failures.is_empty() {
-        println!("錯例（前 {show} 句；正確 ← 送出）：");
-        for f in result.failures.iter().take(show) {
-            println!("  {}：{} ← {}", f.id, f.expected, f.got);
-        }
-    }
+    print!("{}", run::report(&result, show));
     if let Some(path) = &baseline {
         println!("\n與 {path} 比較：");
         print!("{}", run::diff(&read_result(path)?, &result));
     }
     if let Some(path) = &out {
-        if let Some(dir) = std::path::Path::new(path).parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(path, serde_json::to_string_pretty(&result)?)?;
+        write_result(path, &result)?;
         println!("結果已存到 {path}");
     }
     Ok(())

@@ -1,4 +1,5 @@
 /target
+/baseline/*/target
 /data/
 /corpus/
 *.bin

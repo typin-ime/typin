@@ -48,6 +48,9 @@ pub struct RunResult {
     pub created_unix: u64,
     /// `release` 或 `debug`；延遲只有 release 有意義。
     pub profile: String,
+    /// 受測的引擎，例如 `typin`。舊結果沒有這一欄，讀成空字串。
+    #[serde(default)]
+    pub engine: String,
     pub dict: String,
     pub gold_files: Vec<String>,
     /// 鍵為 `verified`（黃金集）或 `auto`（自動標註集）。
@@ -118,11 +121,21 @@ pub fn type_sentence<D: Dictionary + Copy>(dict: D, sentence: &Sentence) -> Outc
     Outcome { got, latencies_us }
 }
 
+/// 用本專案的引擎評測。
 pub fn run<D: Dictionary + Copy>(dict: D, sentences: &[Sentence]) -> RunResult {
+    let mut result = evaluate(sentences, |s| type_sentence(dict, s));
+    result.engine = "typin".to_owned();
+    result
+}
+
+/// 用任意引擎評測：`engine` 打完一句並按 Enter，回傳送出的文字與每鍵延遲。
+///
+/// 指標的定義只寫在這裡，所有引擎共用，分數才能並排比較。
+pub fn evaluate(sentences: &[Sentence], mut engine: impl FnMut(&Sentence) -> Outcome) -> RunResult {
     let mut acc: BTreeMap<Status, (Metrics, Vec<f64>)> = BTreeMap::new();
     let mut failures = Vec::new();
     for s in sentences {
-        let outcome = type_sentence(dict, s);
+        let outcome = engine(s);
         let (m, lat) = acc.entry(s.status).or_default();
         let errors = edit_distance(&s.text, &outcome.got);
         m.sentences += 1;
@@ -165,6 +178,7 @@ pub fn run<D: Dictionary + Copy>(dict: D, sentences: &[Sentence]) -> RunResult {
             "release"
         }
         .to_owned(),
+        engine: String::new(),
         dict: String::new(),
         gold_files: Vec::new(),
         subsets,
@@ -294,6 +308,41 @@ pub fn diff(old: &RunResult, new: &RunResult) -> String {
     out
 }
 
+/// 一次評測的文字摘要：各子集的指標，加上前 `show` 句錯例。
+pub fn report(r: &RunResult, show: usize) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for name in ["verified", "auto"] {
+        let label = subset_label(name);
+        let Some(m) = r.subsets.get(name) else {
+            let _ = writeln!(out, "{label}：0 句");
+            continue;
+        };
+        let _ = writeln!(
+            out,
+            "{label}：{} 句、{} 字\n  首選正確率 {:.2}%（{}/{}）\n  字錯誤率   {:.2}%\n  每句選字   {:.3}（估計）\n  每鍵延遲   p50 {:.1} µs、p99 {:.1} µs、最慢 {:.1} µs（{} 鍵）",
+            m.sentences,
+            m.chars,
+            m.sentence_accuracy * 100.0,
+            m.correct,
+            m.sentences,
+            m.cer * 100.0,
+            m.selections_per_sentence,
+            m.latency_p50_us,
+            m.latency_p99_us,
+            m.latency_max_us,
+            m.keys,
+        );
+    }
+    if show > 0 && !r.failures.is_empty() {
+        let _ = writeln!(out, "錯例（前 {show} 句；正確 ← 送出）：");
+        for f in r.failures.iter().take(show) {
+            let _ = writeln!(out, "  {}：{} ← {}", f.id, f.expected, f.got);
+        }
+    }
+    out
+}
+
 pub fn subset_label(name: &str) -> &'static str {
     match name {
         "verified" => "黃金集（人工校對）",
@@ -364,6 +413,31 @@ mod tests {
                 got: "是".into()
             }]
         );
+    }
+
+    #[test]
+    fn evaluate_scores_any_engine() {
+        // 任何引擎只要交出送出的文字與延遲，就用同一套定義算分。
+        let sentences = [
+            sentence("a", Status::Auto, "你好", "ㄋㄧˇ ㄏㄠˇ"),
+            sentence("b", Status::Auto, "是", "ㄕˋ"),
+        ];
+        let r = evaluate(&sentences, |s| Outcome {
+            got: if s.id == "a" {
+                "你號".into()
+            } else {
+                s.text.clone()
+            },
+            latencies_us: vec![1.0, 3.0],
+        });
+        let m = &r.subsets["auto"];
+        assert_eq!(
+            (m.correct, m.char_errors, m.selections, m.keys),
+            (1, 1, 1, 4)
+        );
+        assert_eq!(m.latency_max_us, 3.0);
+        assert_eq!(r.failures.len(), 1);
+        assert!(r.engine.is_empty(), "caller names the engine");
     }
 
     #[test]

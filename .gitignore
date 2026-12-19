@@ -1,6 +1,8 @@
 /target
 /baseline/*/target
-/data/
+/data/*
+!/data/symbols.txt
+!/data/symbols.NOTICE.txt
 /corpus/
 *.bin
 *.arpa

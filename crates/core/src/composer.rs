@@ -19,9 +19,12 @@
 //! 剛打完字直接按方向鍵下就能改最後一個詞。長詞在前，同長度依分數排序。
 //! 候選窗開著時，與選字無關的鍵會先關掉候選窗，再照一般方式處理。
 
+use std::sync::Arc;
+
 use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Segment, phrase_score};
 use crate::dict::Dictionary;
 use crate::keyboard::{KeyResult, SyllableEditor};
+use crate::symbols::SymbolTable;
 
 /// 組字區最多容納的音節數；超過時自動送出最前面的一段。
 pub const MAX_SYLLABLES: usize = 40;
@@ -144,12 +147,26 @@ pub struct PreeditSegment {
     pub pinned: bool,
 }
 
-/// 一個候選：取代組字區中 `[start, start + syllables)` 的詞。
+/// 一個候選：選字時取代組字區中 `[start, start + syllables)` 的詞；符號表時 `syllables == 0`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub text: String,
+    /// 次要說明文字（符號表分類層的代表符號，其餘為空）。
+    pub hint: String,
     pub start: usize,
     pub syllables: usize,
+}
+
+/// 候選窗的版面種類。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CandidateLayout {
+    /// 一般選字候選窗（依使用者偏好橫式或直式）。
+    #[default]
+    Words,
+    /// 符號表分類層（直式清單，項目帶代表符號 `hint`）。
+    SymbolCategories,
+    /// 符號表符號層（每列 10 格，頂端顯示分類名稱）。
+    SymbolGrid { title: String },
 }
 
 /// 候選窗的完整狀態。目前頁由選取位置決定。
@@ -160,6 +177,7 @@ pub struct CandidateList {
     /// 選取的候選在 `items` 中的索引。
     pub selected: usize,
     pub page_size: usize,
+    pub layout: CandidateLayout,
 }
 
 impl CandidateList {
@@ -222,31 +240,45 @@ pub enum Effect {
     PassThrough,
 }
 
+/// 候選窗目前打開的內容：一般選字、符號分類層、符號層。
+#[derive(Debug)]
+enum Picker {
+    Words(CandidateList),
+    SymbolCategories { selected: usize },
+    SymbolItems { category: usize, selected: usize },
+}
+
 /// 一個輸入情境的組字狀態。
 #[derive(Debug)]
 pub struct Composer<D> {
     dict: D,
+    symbols: Arc<SymbolTable>,
     editor: SyllableEditor,
     lattice: Lattice,
     /// 目前的整句首選，每次網格改變後重新取出。
     segments: Vec<Segment>,
     /// 游標位置，以音節計（0 = 最前面，`lattice.len()` = 最後面）。
     cursor: usize,
-    /// 開著的候選窗。
-    candidates: Option<CandidateList>,
+    /// 開著的候選窗（一般選字或符號表）。
+    picker: Option<Picker>,
     /// Tab 輪替到第幾個整句（0 = 首選）；網格一改變就歸零。
     alternative: usize,
 }
 
 impl<D: Dictionary> Composer<D> {
     pub fn new(dict: D) -> Self {
+        Self::with_symbols(dict, Arc::new(SymbolTable::default()))
+    }
+
+    pub fn with_symbols(dict: D, symbols: Arc<SymbolTable>) -> Self {
         Self {
             dict,
+            symbols,
             editor: SyllableEditor::new(),
             lattice: Lattice::new(),
             segments: Vec::new(),
             cursor: 0,
-            candidates: None,
+            picker: None,
             alternative: 0,
         }
     }
@@ -274,7 +306,7 @@ impl<D: Dictionary> Composer<D> {
         if event.ctrl || event.alt {
             return false;
         }
-        if !self.is_empty() {
+        if !self.is_empty() || self.picker.is_some() {
             return true;
         }
         if event.latin() {
@@ -291,6 +323,7 @@ impl<D: Dictionary> Composer<D> {
             };
         }
         match event.key {
+            Key::Char('`') => !self.symbols.is_empty(),
             Key::Char(c) => self.editor.clone().key(c) != KeyResult::Ignored,
             Key::Space => self.editor.clone().key(' ') != KeyResult::Ignored,
             _ => false,
@@ -300,9 +333,9 @@ impl<D: Dictionary> Composer<D> {
     /// 處理一個按鍵事件。
     pub fn key(&mut self, event: impl Into<KeyEvent>) -> Vec<Effect> {
         let event = event.into();
-        let was_open = self.candidates.is_some();
+        let was_open = self.picker.is_some();
         let mut effects = self.handle(event);
-        if was_open && self.candidates.is_none() && effects != [Effect::PassThrough] {
+        if was_open && self.picker.is_none() && effects != [Effect::PassThrough] {
             effects.push(Effect::HideCandidates);
         }
         effects
@@ -315,7 +348,7 @@ impl<D: Dictionary> Composer<D> {
         if cleared_pending {
             self.editor = SyllableEditor::new();
         }
-        let hid_candidates = self.candidates.take().is_some();
+        let hid_candidates = self.picker.take().is_some();
         if !cleared_pending && !hid_candidates {
             return Vec::new();
         }
@@ -331,15 +364,20 @@ impl<D: Dictionary> Composer<D> {
         if event.ctrl || event.alt {
             return vec![Effect::PassThrough];
         }
-        let empty = self.is_empty();
+        let empty = self.is_empty() && self.picker.is_none();
         if event.latin() {
             if let Some(c) = event.typed() {
                 let c = if event.fullwidth { to_fullwidth(c) } else { c };
-                if empty {
+                if self.is_empty() {
+                    self.picker = None;
                     if event.fullwidth {
                         return self.commit_with(c);
                     }
-                    return vec![Effect::PassThrough];
+                    return if empty {
+                        vec![Effect::PassThrough]
+                    } else {
+                        self.snapshot()
+                    };
                 }
                 return self.insert_literal(c);
             }
@@ -356,14 +394,22 @@ impl<D: Dictionary> Composer<D> {
                 return self.ignore(empty);
             }
         }
-        if self.candidates.is_some() {
+        if self.picker.is_some() {
             if let Some(effects) = self.selection_key(event.key) {
                 return effects;
             }
-            // 與選字無關的鍵：關掉候選窗，再照一般方式處理。
-            self.candidates = None;
+            // 與選字或符號表無關的鍵：關掉候選窗，再照一般方式處理。
+            self.picker = None;
         }
         match event.key {
+            Key::Char('`') => {
+                if self.editor.pending().is_empty() && !self.symbols.is_empty() {
+                    self.picker = Some(Picker::SymbolCategories { selected: 0 });
+                    self.snapshot()
+                } else {
+                    self.ignore(empty)
+                }
+            }
             Key::Char(c) => self.zhuyin_key(c, empty),
             Key::Space => self.zhuyin_key(' ', empty),
             _ if empty => vec![Effect::PassThrough],
@@ -414,48 +460,116 @@ impl<D: Dictionary> Composer<D> {
         }
     }
 
-    /// 候選窗開著時的按鍵；與選字無關時回傳 `None`。
+    /// 候選窗或符號表開著時的按鍵；與選擇無關時回傳 `None`。
     fn selection_key(&mut self, key: Key) -> Option<Vec<Effect>> {
-        let list = self.candidates.as_mut()?;
-        let page_start = list.page() * list.page_size;
-        let last = list.items.len() - 1;
-        match key {
-            Key::Char(c @ '0'..='9') => {
-                let slot = if c == '0' {
-                    9
-                } else {
-                    c as usize - '1' as usize
-                };
-                let index = page_start + slot;
-                if slot < list.page_size && index <= last {
-                    self.choose(index);
-                }
-            }
-            Key::Enter => {
-                let index = list.selected;
-                self.choose(index);
-            }
-            Key::Space | Key::PageDown => {
-                if list.has_next_page() {
-                    list.selected = page_start + list.page_size;
-                }
-            }
-            Key::PageUp => {
-                if list.has_previous_page() {
-                    list.selected = page_start - list.page_size;
-                }
-            }
-            Key::Right | Key::Down => list.selected = (list.selected + 1).min(last),
-            Key::Left | Key::Up => list.selected = list.selected.saturating_sub(1),
-            Key::Esc => self.candidates = None,
-            _ => return None,
+        enum Nav {
+            Pick(usize),
+            Escape,
+            Moved,
         }
-        Some(self.snapshot())
+        fn navigate(selected: &mut usize, len: usize, page_size: usize, key: Key) -> Option<Nav> {
+            let page_start = (*selected / page_size) * page_size;
+            let last = len.saturating_sub(1);
+            match key {
+                Key::Char(c @ '0'..='9') => {
+                    let slot = digit_slot(c);
+                    let index = page_start + slot;
+                    if slot < page_size && index < len {
+                        Some(Nav::Pick(index))
+                    } else {
+                        Some(Nav::Moved)
+                    }
+                }
+                Key::Enter => (*selected < len).then_some(Nav::Pick(*selected)),
+                Key::Space | Key::PageDown => {
+                    if page_start + page_size < len {
+                        *selected = page_start + page_size;
+                    }
+                    Some(Nav::Moved)
+                }
+                Key::PageUp => {
+                    if page_start >= page_size {
+                        *selected = page_start - page_size;
+                    }
+                    Some(Nav::Moved)
+                }
+                Key::Right | Key::Down => {
+                    *selected = (*selected + 1).min(last);
+                    Some(Nav::Moved)
+                }
+                Key::Left | Key::Up => {
+                    *selected = selected.saturating_sub(1);
+                    Some(Nav::Moved)
+                }
+                Key::Esc => Some(Nav::Escape),
+                _ => None,
+            }
+        }
+
+        enum Action {
+            ChooseWord(usize),
+            OpenCategory(usize),
+            InsertSymbol(String),
+            BackToCategories(usize),
+            Close,
+            Stay,
+        }
+        let action = match self.picker.as_mut()? {
+            Picker::Words(list) => {
+                let len = list.items.len();
+                let page_size = list.page_size;
+                match navigate(&mut list.selected, len, page_size, key)? {
+                    Nav::Pick(i) => Action::ChooseWord(i),
+                    Nav::Escape => Action::Close,
+                    Nav::Moved => Action::Stay,
+                }
+            }
+            Picker::SymbolCategories { selected } => {
+                let len = self.symbols.categories().len();
+                match navigate(selected, len, PAGE_SIZE, key)? {
+                    Nav::Pick(i) => Action::OpenCategory(i),
+                    Nav::Escape => Action::Close,
+                    Nav::Moved => Action::Stay,
+                }
+            }
+            Picker::SymbolItems { category, selected } => {
+                let cat = *category;
+                let items = &self.symbols.categories()[cat].symbols;
+                match navigate(selected, items.len(), PAGE_SIZE, key)? {
+                    Nav::Pick(i) => Action::InsertSymbol(items[i].clone()),
+                    Nav::Escape => Action::BackToCategories(cat),
+                    Nav::Moved => Action::Stay,
+                }
+            }
+        };
+        match action {
+            Action::ChooseWord(index) => {
+                self.choose(index);
+                Some(self.snapshot())
+            }
+            Action::OpenCategory(category) => {
+                self.picker = Some(Picker::SymbolItems {
+                    category,
+                    selected: 0,
+                });
+                Some(self.snapshot())
+            }
+            Action::InsertSymbol(sym) => Some(self.insert_symbol(&sym)),
+            Action::BackToCategories(category) => {
+                self.picker = Some(Picker::SymbolCategories { selected: category });
+                Some(self.snapshot())
+            }
+            Action::Close => {
+                self.picker = None;
+                Some(self.snapshot())
+            }
+            Action::Stay => Some(self.snapshot()),
+        }
     }
 
     /// 選定一個候選：固定成段落、關閉候選窗、游標移到這段之後。
     fn choose(&mut self, index: usize) {
-        let Some(list) = self.candidates.take() else {
+        let Some(Picker::Words(list)) = self.picker.take() else {
             return;
         };
         let c = &list.items[index];
@@ -468,11 +582,12 @@ impl<D: Dictionary> Composer<D> {
     fn open_candidates(&mut self) {
         let items = self.candidate_items();
         if !items.is_empty() {
-            self.candidates = Some(CandidateList {
+            self.picker = Some(Picker::Words(CandidateList {
                 items,
                 selected: 0,
                 page_size: PAGE_SIZE,
-            });
+                layout: CandidateLayout::Words,
+            }));
         }
     }
 
@@ -490,6 +605,7 @@ impl<D: Dictionary> Composer<D> {
                 if let Some(c) = self.lattice.literal(start).filter(|_| n == 1) {
                     items.push(Candidate {
                         text: c.to_string(),
+                        hint: String::new(),
                         start,
                         syllables: 1,
                     });
@@ -504,6 +620,7 @@ impl<D: Dictionary> Composer<D> {
                 if !items[before..].iter().any(|c: &Candidate| c.text == p.text) {
                     items.push(Candidate {
                         text: p.text.to_owned(),
+                        hint: String::new(),
                         start,
                         syllables: n,
                     });
@@ -513,6 +630,7 @@ impl<D: Dictionary> Composer<D> {
                 // 查不到的音節：唯一的候選就是注音本身。
                 items.push(Candidate {
                     text: span[0].to_string(),
+                    hint: String::new(),
                     start,
                     syllables: 1,
                 });
@@ -553,9 +671,25 @@ impl<D: Dictionary> Composer<D> {
 
     /// 游標處插入一個不參與注音選字的字元（英數或全形英數）。
     fn insert_literal(&mut self, c: char) -> Vec<Effect> {
-        self.candidates = None;
+        self.picker = None;
         self.lattice.insert_literal(&self.dict, self.cursor, c);
         self.inserted()
+    }
+
+    /// 從符號表選定符號：插進組字區並關掉符號表。
+    fn insert_symbol(&mut self, symbol: &str) -> Vec<Effect> {
+        self.picker = None;
+        let mut effects = Vec::new();
+        for c in symbol.chars() {
+            self.lattice.insert_literal(&self.dict, self.cursor, c);
+            self.cursor += 1;
+            self.refresh();
+            if self.lattice.len() > MAX_SYLLABLES {
+                effects.push(self.commit_first_segment());
+            }
+        }
+        effects.extend(self.snapshot());
+        effects
     }
 
     /// 游標處剛插入一格：游標後移、重算整句，超過上限就送出最前段。
@@ -612,13 +746,55 @@ impl<D: Dictionary> Composer<D> {
         self.lattice.clear();
         self.segments.clear();
         self.cursor = 0;
-        self.candidates = None;
+        self.picker = None;
         self.alternative = 0;
     }
 
     fn refresh(&mut self) {
         self.segments = self.lattice.best();
         self.alternative = 0;
+    }
+
+    fn picker_list(&self) -> Option<CandidateList> {
+        match self.picker.as_ref()? {
+            Picker::Words(list) => Some(list.clone()),
+            Picker::SymbolCategories { selected } => Some(CandidateList {
+                items: self
+                    .symbols
+                    .categories()
+                    .iter()
+                    .map(|c| Candidate {
+                        text: c.name.clone(),
+                        hint: c.preview.clone(),
+                        start: 0,
+                        syllables: 0,
+                    })
+                    .collect(),
+                selected: *selected,
+                page_size: PAGE_SIZE,
+                layout: CandidateLayout::SymbolCategories,
+            }),
+            Picker::SymbolItems { category, selected } => {
+                let cat = &self.symbols.categories()[*category];
+                Some(CandidateList {
+                    items: cat
+                        .symbols
+                        .iter()
+                        .map(|s| Candidate {
+                            text: s.clone(),
+                            hint: String::new(),
+                            start: 0,
+                            syllables: 0,
+                        })
+                        .collect(),
+                    selected: *selected,
+                    page_size: PAGE_SIZE,
+                    layout: CandidateLayout::SymbolGrid {
+                        title: cat.name.clone(),
+                    },
+                })
+            }
+        }
     }
 
     /// 組字區快照，候選窗開著時再附上候選。
@@ -650,10 +826,18 @@ impl<D: Dictionary> Composer<D> {
                 pending.to_string()
             },
         })];
-        if let Some(list) = &self.candidates {
-            effects.push(Effect::Candidates(list.clone()));
+        if let Some(list) = self.picker_list() {
+            effects.push(Effect::Candidates(list));
         }
         effects
+    }
+}
+
+fn digit_slot(c: char) -> usize {
+    if c == '0' {
+        9
+    } else {
+        c as usize - '1' as usize
     }
 }
 
@@ -1496,5 +1680,113 @@ mod tests {
         };
         assert_eq!(preedit(&c.key(fw_caps_b)).text(), "你ｚＢ");
         assert_eq!(c.key(Key::Enter)[0], Effect::Commit("你ｚＢ".into()));
+    }
+
+    fn bundled_symbols() -> Arc<SymbolTable> {
+        Arc::new(SymbolTable::parse(include_str!("../../../data/symbols.txt")).unwrap())
+    }
+
+    #[test]
+    fn backtick_opens_symbol_categories_and_inserts_into_preedit() {
+        let bytes = dict_bytes();
+        let mut c =
+            Composer::with_symbols(BaseDict::from_bytes(&bytes).unwrap(), bundled_symbols());
+
+        // 空組字區按 ` 開啟分類層。
+        assert!(c.accepts(Key::Char('`')));
+        let effects = c.key(Key::Char('`'));
+        let list = candidates(&effects).unwrap().clone();
+        assert_eq!(list.layout, CandidateLayout::SymbolCategories);
+        assert_eq!(list.items[2].text, "箭頭");
+        assert_eq!(list.items[2].hint, "→←↑");
+
+        // 按 3 進入「箭頭」符號層（每列 10 格）。
+        let effects = c.key(Key::Char('3'));
+        let list = candidates(&effects).unwrap().clone();
+        assert_eq!(
+            list.layout,
+            CandidateLayout::SymbolGrid {
+                title: "箭頭".into()
+            }
+        );
+        assert_eq!(list.items[0].text, "→");
+        assert_eq!(list.items[9].text, "⇔");
+        assert!(list.has_next_page());
+
+        // 按 0 選第 10 個符號插入組字區並關閉符號表。
+        let effects = c.key(Key::Char('0'));
+        assert!(effects.contains(&Effect::HideCandidates));
+        assert_eq!(preedit(&effects).text(), "⇔");
+
+        // 接著打中文再插一個符號，按 Enter 一起送出。
+        press(&mut c, "su3");
+        c.key(Key::Char('`'));
+        c.key(Key::Char('3'));
+        c.key(Key::PageDown);
+        let effects = c.key(Key::Char('1'));
+        assert_eq!(preedit(&effects).text(), "⇔你⇐");
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("⇔你⇐".into()));
+    }
+
+    #[test]
+    fn esc_returns_from_symbol_grid_to_categories_then_closes() {
+        let bytes = dict_bytes();
+        let mut c =
+            Composer::with_symbols(BaseDict::from_bytes(&bytes).unwrap(), bundled_symbols());
+        c.key(Key::Char('`'));
+        c.key(Key::Char('3')); // 進入「箭頭」
+
+        // 第一次 Esc 回到分類層，維持選取「箭頭」，不關候選窗。
+        let effects = c.key(Key::Esc);
+        assert!(!effects.contains(&Effect::HideCandidates));
+        let list = candidates(&effects).unwrap();
+        assert_eq!(list.layout, CandidateLayout::SymbolCategories);
+        assert_eq!(list.selected, 2);
+
+        // 第二次 Esc 才關閉符號表。
+        let effects = c.key(Key::Esc);
+        assert!(effects.contains(&Effect::HideCandidates));
+        assert!(candidates(&effects).is_none());
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn accepts_agrees_with_key_when_symbol_table_is_loaded() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let symbols = bundled_symbols();
+        let keys = [
+            Key::Char('`'),
+            Key::Char('1'),
+            Key::Char('a'),
+            Key::Char(','),
+            Key::Space,
+            Key::Enter,
+            Key::Esc,
+            Key::PageDown,
+        ];
+        // 三種符號表狀態：未開、分類層、符號層。
+        for setup in ["", "`", "`3"] {
+            for &key in &keys {
+                for mods in 0..64u8 {
+                    let event = KeyEvent {
+                        key,
+                        shift: mods & 1 != 0,
+                        ctrl: mods & 2 != 0,
+                        alt: mods & 4 != 0,
+                        caps_lock: mods & 8 != 0,
+                        english: mods & 16 != 0,
+                        fullwidth: mods & 32 != 0,
+                    };
+                    let mut c = Composer::with_symbols(dict, Arc::clone(&symbols));
+                    for ch in setup.chars() {
+                        c.key(Key::Char(ch));
+                    }
+                    let accepted = c.accepts(event);
+                    let passed = c.key(event) == [Effect::PassThrough];
+                    assert_eq!(accepted, !passed, "setup {setup:?}, {event:?}");
+                }
+            }
+        }
     }
 }

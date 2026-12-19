@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -195,8 +195,22 @@ pub struct Span {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub text: String,
+    /// 次要說明文字（符號表分類層的代表符號，其餘為空）。
+    pub hint: String,
     pub start: u32,
     pub syllables: u32,
+}
+
+/// 候選窗的版面種類。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CandidateLayout {
+    /// 一般選字候選窗。
+    #[default]
+    Words,
+    /// 符號表分類層（直式清單，每列顯示名稱加代表符號 `hint`）。
+    SymbolCategories,
+    /// 符號表符號層（每列 10 格，頂端顯示分類名稱）。
+    SymbolGrid { title: String },
 }
 
 /// 候選窗的完整狀態，足以畫候選窗、提供 TSF 候選清單 UI element 與螢幕報讀器。
@@ -207,6 +221,7 @@ pub struct CandidateList {
     /// 選取的候選在 `items` 中的索引；目前頁由它決定。
     pub selected: u32,
     pub page_size: u32,
+    pub layout: CandidateLayout,
 }
 
 impl CandidateList {
@@ -533,11 +548,20 @@ fn put_effect(w: &mut Vec<u8>, e: &Effect) {
             put_u32(w, list.items.len() as u32);
             for c in &list.items {
                 put_str(w, &c.text);
+                put_str(w, &c.hint);
                 put_u32(w, c.start);
                 put_u32(w, c.syllables);
             }
             put_u32(w, list.selected);
             put_u32(w, list.page_size);
+            match &list.layout {
+                CandidateLayout::Words => w.push(0),
+                CandidateLayout::SymbolCategories => w.push(1),
+                CandidateLayout::SymbolGrid { title } => {
+                    w.push(2);
+                    put_str(w, title);
+                }
+            }
         }
         Effect::HideCandidates => w.push(tag::E_HIDE_CANDIDATES),
     }
@@ -639,12 +663,21 @@ impl Reader<'_> {
                 for _ in 0..n {
                     items.push(Candidate {
                         text: self.string()?,
+                        hint: self.string()?,
                         start: self.u32()?,
                         syllables: self.u32()?,
                     });
                 }
                 let selected = self.u32()?;
                 let page_size = self.u32()?;
+                let layout = match self.u8()? {
+                    0 => CandidateLayout::Words,
+                    1 => CandidateLayout::SymbolCategories,
+                    2 => CandidateLayout::SymbolGrid {
+                        title: self.string()?,
+                    },
+                    t => return Err(invalid_owned(format!("unknown candidate layout {t}"))),
+                };
                 if page_size == 0 || (selected as usize) >= items.len() {
                     return Err(invalid("invalid candidate list"));
                 }
@@ -652,6 +685,7 @@ impl Reader<'_> {
                     items,
                     selected,
                     page_size,
+                    layout,
                 })
             }
             tag::E_HIDE_CANDIDATES => Effect::HideCandidates,
@@ -825,6 +859,11 @@ mod tests {
         let items = (0..23)
             .map(|i| Candidate {
                 text: format!("詞{i}"),
+                hint: if i == 0 {
+                    "→←↑".into()
+                } else {
+                    String::new()
+                },
                 start: if i < 3 { 0 } else { 1 },
                 syllables: if i < 3 { 2 } else { 1 },
             })
@@ -833,6 +872,9 @@ mod tests {
             items,
             selected: 12,
             page_size: 10,
+            layout: CandidateLayout::SymbolGrid {
+                title: "箭頭".into(),
+            },
         }
     }
 

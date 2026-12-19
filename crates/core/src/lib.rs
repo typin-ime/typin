@@ -8,10 +8,13 @@ pub mod dict;
 pub mod gold;
 pub mod keyboard;
 pub mod syllable;
+pub mod symbols;
 
 pub use composer::{
-    Candidate, CandidateList, Composer, Effect, Key, KeyEvent, Preedit, PreeditSegment,
+    Candidate, CandidateLayout, CandidateList, Composer, Effect, Key, KeyEvent, Preedit,
+    PreeditSegment,
 };
 pub use dict::{BaseDict, DictBuilder, DictError, Dictionary, Phrase, Variant, WordId};
 pub use keyboard::{KeyResult, SyllableEditor, daqian_keys};
 pub use syllable::{Final, Initial, Medial, ParseSyllableError, Syllable, Tone};
+pub use symbols::{SymbolCategory, SymbolError, SymbolTable};

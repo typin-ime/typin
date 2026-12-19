@@ -1,4 +1,4 @@
-# tsf-install.ps1 與 tsf-uninstall.ps1 共用的設定與函式（以 dot-source 載入）。
+﻿# tsf-install.ps1 與 tsf-uninstall.ps1 共用的設定與函式（以 dot-source 載入）。
 
 $Root = Resolve-Path (Join-Path $PSScriptRoot '..')
 $InstallDir = Join-Path $env:ProgramFiles 'Typin Dev'
@@ -8,7 +8,8 @@ $ProfileGuid = '{CBA806E1-1C14-48AB-B35D-5D1584AD0598}'
 $Artifacts = @(
     (Join-Path $Root 'target\release\ime_tsf.dll'),
     (Join-Path $Root 'target\release\ime-engine.exe'),
-    (Join-Path $Root 'data\base.dict')
+    (Join-Path $Root 'data\base.dict'),
+    (Join-Path $Root 'data\symbols.txt')
 )
 
 function Invoke-Native {

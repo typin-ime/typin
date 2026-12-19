@@ -948,10 +948,10 @@ impl Inner {
                 Effect::PassThrough | Effect::Candidates(_) | Effect::HideCandidates => {}
             }
         }
-        match (candidates, marks) {
-            (Some(list), Some(marks)) => self.show_candidates(ec, list, &marks),
+        match candidates {
+            Some(list) => self.show_candidates(ec, list, marks.as_ref()),
             // 候選窗關閉、送出、組字區清空：一定關掉。
-            _ => {
+            None => {
                 self.service.hide_candidates();
                 Ok(())
             }
@@ -1024,34 +1024,52 @@ impl Inner {
         Ok(())
     }
 
-    /// 把候選窗放在組字區下方，第一個候選的字對齊游標所在段（D6）。
-    fn show_candidates(&self, ec: u32, list: &CandidateList, marks: &Marks) -> Result<()> {
-        let Some(composition) = with(&self.service.composition, |c| c.clone())? else {
-            self.service.hide_candidates();
-            return Ok(());
-        };
+    /// 把候選窗或符號表放在組字區下方，第一個候選的字對齊游標所在段（D6）；
+    /// 空組字區打開符號表時對齊游標插入點。
+    fn show_candidates(&self, ec: u32, list: &CandidateList, marks: Option<&Marks>) -> Result<()> {
+        let composition = with(&self.service.composition, |c| c.clone())?;
         // SAFETY: 在編輯工作階段 `ec` 之內。
         let place = unsafe {
-            let range = composition.GetRange()?;
-            let view = self.context.GetActiveView()?;
-            let mut whole = RECT::default();
-            let mut clipped = BOOL(0);
-            let located = view
-                .GetTextExt(ec, &range, &mut whole, &mut clipped)
-                .is_ok()
-                && whole.bottom > whole.top;
-            if located {
-                let mut anchor = whole;
-                if let Some(sub) = marks
-                    .anchor
-                    .as_ref()
-                    .and_then(|r| sub_range(ec, &range, r).ok())
-                {
-                    let _ = view.GetTextExt(ec, &sub, &mut anchor, &mut clipped);
+            if let Some(composition) = composition {
+                let range = composition.GetRange()?;
+                let view = self.context.GetActiveView()?;
+                let mut whole = RECT::default();
+                let mut clipped = BOOL(0);
+                let located = view
+                    .GetTextExt(ec, &range, &mut whole, &mut clipped)
+                    .is_ok()
+                    && whole.bottom > whole.top;
+                if located {
+                    let mut anchor = whole;
+                    if let Some(sub) = marks
+                        .and_then(|m| m.anchor.as_ref())
+                        .and_then(|r| sub_range(ec, &range, r).ok())
+                    {
+                        let _ = view.GetTextExt(ec, &sub, &mut anchor, &mut clipped);
+                    } else if marks.is_some_and(|m| m.anchor.is_none()) {
+                        // 符號表沒有要取代的詞，對齊目前游標插入點；拿不到時退回組字區尾端。
+                        let mut selection = [TF_SELECTION::default()];
+                        let mut fetched = 0;
+                        let caret = self
+                            .context
+                            .GetSelection(ec, TF_DEFAULT_SELECTION, &mut selection, &mut fetched)
+                            .ok()
+                            .filter(|_| fetched > 0)
+                            .and_then(|_| {
+                                let [first] = selection;
+                                let sel_range = ManuallyDrop::into_inner(first.range)?;
+                                let mut r = RECT::default();
+                                view.GetTextExt(ec, &sel_range, &mut r, &mut clipped).ok()?;
+                                (r.bottom > r.top).then_some(r.left)
+                            });
+                        anchor.left = caret.unwrap_or(whole.right);
+                    }
+                    Some((anchor.left, bounds(whole)))
+                } else {
+                    caret_bounds().map(|b| (b.left, b))
                 }
-                Some((anchor.left, bounds(whole)))
             } else {
-                caret_bounds().map(|b| (b.left, b))
+                self.anchor(ec).or_else(caret_bounds).map(|b| (b.left, b))
             }
         };
         let Some((focus_left, composition)) = place else {

@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 
-use ime_protocol::CandidateList;
+use ime_protocol::{CandidateLayout, CandidateList};
 use windows::Win32::Foundation::{HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_UNKNOWN, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
@@ -54,6 +54,8 @@ const CLASS: PCWSTR = w!("TypinCandidateWindow");
 /// 字級（DIP）。候選字 15 是 D7（mockup 原為 18，實機太厚重）；數字與箭頭同 mockup。
 pub const WORD_SIZE: f32 = 15.0;
 const NUMBER_SIZE: f32 = 12.0;
+const GRID_NUMBER_SIZE: f32 = 10.0;
+const HEADER_SIZE: f32 = 13.0;
 const ARROW_SIZE: f32 = 10.0;
 /// 候選字的行高（mockup `line-height: 1.35`）。
 const LINE_HEIGHT: f32 = 1.35;
@@ -84,16 +86,28 @@ impl Style {
     }
 }
 
-/// 畫一頁候選需要的一切。
+struct ItemLayouts {
+    number: IDWriteTextLayout,
+    word: IDWriteTextLayout,
+    hint: Option<IDWriteTextLayout>,
+}
+
+struct Arrow {
+    layout: IDWriteTextLayout,
+    enabled: bool,
+}
+
+/// 畫一頁候選或符號表需要的一切。
 struct Scene {
     geometry: Geometry,
     palette: Palette,
     scale: f32,
     selected: usize,
-    /// 每個候選的數字與字。
-    items: Vec<(IDWriteTextLayout, IDWriteTextLayout)>,
-    previous: Option<IDWriteTextLayout>,
-    next: Option<IDWriteTextLayout>,
+    stacked: bool,
+    header: Option<IDWriteTextLayout>,
+    items: Vec<ItemLayouts>,
+    previous: Option<Arrow>,
+    next: Option<Arrow>,
 }
 
 #[derive(Clone)]
@@ -102,6 +116,8 @@ struct Fonts {
     key: (f32, f32),
     word: IDWriteTextFormat,
     number: IDWriteTextFormat,
+    grid_number: IDWriteTextFormat,
+    header: IDWriteTextFormat,
     icons: IDWriteTextFormat,
 }
 
@@ -387,6 +403,14 @@ impl Painter {
                 &[w!("Segoe UI Variable Text"), w!("Segoe UI")],
                 NUMBER_SIZE * scale,
             )?,
+            grid_number: self.format(
+                &[w!("Segoe UI Variable Text"), w!("Segoe UI")],
+                GRID_NUMBER_SIZE * scale,
+            )?,
+            header: self.format(
+                &[w!("Microsoft JhengHei UI"), w!("Microsoft JhengHei")],
+                HEADER_SIZE * scale,
+            )?,
             icons: self.format(
                 &[w!("Segoe Fluent Icons"), w!("Segoe MDL2 Assets")],
                 ARROW_SIZE * scale,
@@ -396,7 +420,7 @@ impl Painter {
         Ok(fonts)
     }
 
-    /// 量好這一頁並排版；橫式放不下螢幕時改直式（D5）。
+    /// 量好這一頁並排版；一般選字橫式放不下螢幕時改直式（D5），符號表依兩層版面排版。
     fn compose(
         &mut self,
         list: &CandidateList,
@@ -407,51 +431,150 @@ impl Painter {
         let Fonts {
             word,
             number,
+            grid_number,
+            header: header_font,
             icons,
             ..
         } = self.fonts(scale, style.word_size)?;
-        let mut items = Vec::new();
-        let mut sizes = Vec::new();
-        for (i, c) in list.page_items().iter().enumerate() {
-            let n = self.layout(&((i + 1) % 10).to_string(), &number)?;
-            let w = self.layout(&c.text, &word)?;
-            sizes.push(ItemSize {
-                number: width(&n),
-                word: width(&w),
-            });
-            items.push((n, w));
-        }
         let line = style.word_size * LINE_HEIGHT * scale;
         let frame = |orientation| Frame {
             orientation,
             scale,
             border: style.palette.border,
         };
-        let mut orientation = style.orientation;
-        let mut geometry = present::geometry(frame(orientation), &sizes, line);
-        if orientation == Orientation::Horizontal {
-            orientation = present::orientation(orientation, geometry.width, work.right - work.left);
-            if orientation == Orientation::Vertical {
-                geometry = present::geometry(frame(orientation), &sizes, line);
+        let mut items = Vec::new();
+        let mut sizes = Vec::new();
+        let (geometry, orientation, header, stacked) = match &list.layout {
+            CandidateLayout::SymbolGrid { title } => {
+                let header_layout = self.layout(title, &header_font)?;
+                let mut max_num_h = 0.0f32;
+                let mut max_word_h = line;
+                for (i, c) in list.page_items().iter().enumerate() {
+                    let n = self.layout(&((i + 1) % 10).to_string(), &grid_number)?;
+                    let w = self.layout(&c.text, &word)?;
+                    max_num_h = max_num_h.max(height(&n));
+                    max_word_h = max_word_h.max(height(&w));
+                    sizes.push(ItemSize {
+                        number: width(&n),
+                        word: width(&w),
+                        hint: 0.0,
+                    });
+                    items.push(ItemLayouts {
+                        number: n,
+                        word: w,
+                        hint: None,
+                    });
+                }
+                let geometry = present::symbol_grid_geometry(
+                    frame(Orientation::Vertical),
+                    &sizes,
+                    present::SymbolGridSpec {
+                        header_width: width(&header_layout),
+                        header_height: height(&header_layout),
+                        number_height: max_num_h,
+                        word_height: max_word_h,
+                        has_previous: list.has_previous_page(),
+                        has_next: list.has_next_page(),
+                    },
+                );
+                (geometry, Orientation::Horizontal, Some(header_layout), true)
             }
-        }
+            CandidateLayout::SymbolCategories => {
+                for (i, c) in list.page_items().iter().enumerate() {
+                    let n = self.layout(&((i + 1) % 10).to_string(), &number)?;
+                    let w = self.layout(&c.text, &word)?;
+                    let h = if c.hint.is_empty() {
+                        None
+                    } else {
+                        // 用細空白模擬 mockup `.rep { letter-spacing: .15em }`。
+                        let spaced: String = c
+                            .hint
+                            .chars()
+                            .enumerate()
+                            .flat_map(|(idx, ch)| {
+                                (idx > 0).then_some('\u{2009}').into_iter().chain(Some(ch))
+                            })
+                            .collect();
+                        Some(self.layout(&spaced, &word)?)
+                    };
+                    sizes.push(ItemSize {
+                        number: width(&n),
+                        word: width(&w),
+                        hint: h.as_ref().map_or(0.0, width),
+                    });
+                    items.push(ItemLayouts {
+                        number: n,
+                        word: w,
+                        hint: h,
+                    });
+                }
+                let multi_page = list.has_previous_page() || list.has_next_page();
+                let geometry = present::symbol_categories_geometry(
+                    frame(Orientation::Vertical),
+                    &sizes,
+                    line,
+                    multi_page,
+                );
+                (geometry, Orientation::Vertical, None, false)
+            }
+            CandidateLayout::Words => {
+                for (i, c) in list.page_items().iter().enumerate() {
+                    let n = self.layout(&((i + 1) % 10).to_string(), &number)?;
+                    let w = self.layout(&c.text, &word)?;
+                    sizes.push(ItemSize {
+                        number: width(&n),
+                        word: width(&w),
+                        hint: 0.0,
+                    });
+                    items.push(ItemLayouts {
+                        number: n,
+                        word: w,
+                        hint: None,
+                    });
+                }
+                let mut orientation = style.orientation;
+                let mut geometry = present::geometry(frame(orientation), &sizes, line);
+                if orientation == Orientation::Horizontal {
+                    orientation =
+                        present::orientation(orientation, geometry.width, work.right - work.left);
+                    if orientation == Orientation::Vertical {
+                        geometry = present::geometry(frame(orientation), &sizes, line);
+                    }
+                }
+                (geometry, orientation, None, false)
+            }
+        };
         let (back, forward) = match orientation {
             Orientation::Horizontal => ("\u{E76B}", "\u{E76C}"),
             Orientation::Vertical => ("\u{E70E}", "\u{E70D}"),
         };
-        let previous = list
-            .has_previous_page()
-            .then(|| self.layout(back, &icons))
+        let has_previous = list.has_previous_page();
+        let has_next = list.has_next_page();
+        // 符號層超過一頁時在標題列右側同時顯示 `‹` / `›`，不可翻的方向淡化呈現。
+        let show_both = stacked && (has_previous || has_next);
+        let previous = (show_both || has_previous)
+            .then(|| {
+                Ok::<_, windows_core::Error>(Arrow {
+                    layout: self.layout(back, &icons)?,
+                    enabled: has_previous,
+                })
+            })
             .transpose()?;
-        let next = list
-            .has_next_page()
-            .then(|| self.layout(forward, &icons))
+        let next = (show_both || has_next)
+            .then(|| {
+                Ok::<_, windows_core::Error>(Arrow {
+                    layout: self.layout(forward, &icons)?,
+                    enabled: has_next,
+                })
+            })
             .transpose()?;
         Ok(Scene {
             geometry,
             palette: style.palette,
             scale,
             selected: list.selected as usize % list.page_size.max(1) as usize,
+            stacked,
+            header,
             items,
             previous,
             next,
@@ -546,6 +669,38 @@ fn rect(r: present::Rect) -> D2D_RECT_F {
     }
 }
 
+/// 把候選窗或符號表離屏畫成點陣圖（預覽與 mockup 並排比較用，和視窗共用同一份 `draw`）。
+pub fn render_offscreen(
+    list: &CandidateList,
+    style: Style,
+    scale: f32,
+    work: Bounds,
+) -> Result<crate::canvas::Canvas> {
+    // SAFETY: 單執行緒工廠。
+    let (d2d, dwrite) = unsafe {
+        (
+            D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+            DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED)?,
+        )
+    };
+    let mut painter = Painter {
+        d2d,
+        dwrite,
+        fonts: None,
+        target: None,
+        scene: None,
+    };
+    let scene = painter.compose(list, &style, scale, work)?;
+    let factories = crate::canvas::Factories::new()?;
+    let canvas = crate::canvas::Canvas::new(
+        &factories,
+        scene.geometry.width.ceil() as i32,
+        scene.geometry.height.ceil() as i32,
+    )?;
+    draw(&canvas.target(), &scene)?;
+    Ok(canvas)
+}
+
 /// 畫一頁候選。任何 Direct2D 目標都可以（視窗或離屏點陣圖）。
 fn draw(target: &ID2D1RenderTarget, scene: &Scene) -> Result<()> {
     let p = &scene.palette;
@@ -558,6 +713,10 @@ fn draw(target: &ID2D1RenderTarget, scene: &Scene) -> Result<()> {
         };
         let text = brush(p.text)?;
         let secondary = brush(p.text_secondary)?;
+        let secondary_dim = brush(Color {
+            a: p.text_secondary.a * 0.30,
+            ..p.text_secondary
+        })?;
         let selected_text = brush(p.selected_text)?;
         target.BeginDraw();
         target.Clear(Some(&color(p.surface)));
@@ -578,7 +737,15 @@ fn draw(target: &ID2D1RenderTarget, scene: &Scene) -> Result<()> {
             border,
             None,
         );
-        for (i, (item, (number, word))) in g.items.iter().zip(&scene.items).enumerate() {
+        if let (Some(header), Some(hr)) = (&scene.header, g.header) {
+            target.DrawTextLayout(
+                Vector2 { x: hr.x, y: hr.y },
+                header,
+                &secondary,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+        }
+        for (i, (item, layouts)) in g.items.iter().zip(&scene.items).enumerate() {
             let r = item.rect;
             let selected = i == scene.selected;
             if selected {
@@ -605,42 +772,81 @@ fn draw(target: &ID2D1RenderTarget, scene: &Scene) -> Result<()> {
                     &brush(p.accent)?,
                 );
             }
-            // 字在候選裡垂直置中；數字和字對齊基線。
-            let word_top = r.y + (r.h - height(word)) / 2.0;
-            let line = word_top + baseline(word);
             let (word_brush, number_brush) = if selected {
                 (&selected_text, &selected_text)
             } else {
                 (&text, &secondary)
             };
-            target.DrawTextLayout(
-                Vector2 {
-                    x: r.x + item.number_x,
-                    y: line - baseline(number),
-                },
-                number,
-                number_brush,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-            );
-            target.DrawTextLayout(
-                Vector2 {
-                    x: r.x + item.word_x,
-                    y: word_top,
-                },
-                word,
-                word_brush,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-            );
+            if scene.stacked {
+                let num_top = r.y + present::GRID_CELL_VERTICAL * s;
+                let word_top = num_top + height(&layouts.number);
+                target.DrawTextLayout(
+                    Vector2 {
+                        x: r.x + item.number_x,
+                        y: num_top,
+                    },
+                    &layouts.number,
+                    number_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                target.DrawTextLayout(
+                    Vector2 {
+                        x: r.x + item.word_x,
+                        y: word_top,
+                    },
+                    &layouts.word,
+                    word_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            } else {
+                // 字在候選裡垂直置中；數字和字對齊基線。
+                let word_top = r.y + (r.h - height(&layouts.word)) / 2.0;
+                let line = word_top + baseline(&layouts.word);
+                target.DrawTextLayout(
+                    Vector2 {
+                        x: r.x + item.number_x,
+                        y: line - baseline(&layouts.number),
+                    },
+                    &layouts.number,
+                    number_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                target.DrawTextLayout(
+                    Vector2 {
+                        x: r.x + item.word_x,
+                        y: word_top,
+                    },
+                    &layouts.word,
+                    word_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                if let Some(hint) = &layouts.hint {
+                    target.DrawTextLayout(
+                        Vector2 {
+                            x: r.x + item.hint_x,
+                            y: word_top,
+                        },
+                        hint,
+                        number_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    );
+                }
+            }
         }
         for (cell, arrow) in [(g.previous, &scene.previous), (g.next, &scene.next)] {
             if let Some(arrow) = arrow {
+                let arrow_brush = if arrow.enabled {
+                    &secondary
+                } else {
+                    &secondary_dim
+                };
                 target.DrawTextLayout(
                     Vector2 {
-                        x: cell.x + (cell.w - width(arrow)) / 2.0,
-                        y: cell.y + (cell.h - height(arrow)) / 2.0,
+                        x: cell.x + (cell.w - width(&arrow.layout)) / 2.0,
+                        y: cell.y + (cell.h - height(&arrow.layout)) / 2.0,
                     },
-                    arrow,
-                    &secondary,
+                    &arrow.layout,
+                    arrow_brush,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                 );
             }

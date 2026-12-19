@@ -30,17 +30,20 @@ fn main() -> ExitCode {
 
 struct Args {
     dict: PathBuf,
+    symbols: PathBuf,
     pipe: String,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut dict = None;
+    let mut symbols = None;
     let mut pipe = None;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
         match flag.as_str() {
             "--dict" => dict = Some(PathBuf::from(value()?)),
+            "--symbols" => symbols = Some(PathBuf::from(value()?)),
             "--pipe" => pipe = Some(value()?),
             _ => return Err(format!("unknown argument {flag}")),
         }
@@ -52,15 +55,22 @@ fn parse_args() -> Result<Args, String> {
             exe.with_file_name("base.dict")
         }
     };
+    let symbols = symbols.unwrap_or_else(|| dict.with_file_name("symbols.txt"));
     #[cfg(windows)]
     let pipe = pipe.unwrap_or_else(ime_protocol::client::pipe_name);
     #[cfg(not(windows))]
     let pipe = pipe.unwrap_or_default();
-    Ok(Args { dict, pipe })
+    Ok(Args {
+        dict,
+        symbols,
+        pipe,
+    })
 }
 
 #[cfg(windows)]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+
     use ime_core::BaseDict;
 
     let args = parse_args()?;
@@ -75,11 +85,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // 詞庫在整個程序存活期間共用，所以直接讓它活到程序結束。
     let map: &'static memmap2::Mmap = Box::leak(Box::new(map));
     let dict = BaseDict::from_bytes(map)?;
+    let symbols = Arc::new(load_symbols(&args.symbols));
 
     loop {
         match server.accept() {
             Ok(conn) => {
-                std::thread::spawn(move || serve(conn, dict));
+                let symbols = Arc::clone(&symbols);
+                std::thread::spawn(move || serve(conn, dict, symbols));
             }
             Err(e) => {
                 eprintln!("ime-engine: accept failed: {e}");
@@ -90,12 +102,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(windows)]
-fn serve(mut conn: std::fs::File, dict: ime_core::BaseDict<'static>) {
+fn load_symbols(path: &std::path::Path) -> ime_core::SymbolTable {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match ime_core::SymbolTable::parse(&text) {
+            Ok(table) => table,
+            Err(e) => {
+                eprintln!("ime-engine: {}: {e}", path.display());
+                ime_core::SymbolTable::default()
+            }
+        },
+        Err(_) => ime_core::SymbolTable::default(),
+    }
+}
+
+#[cfg(windows)]
+fn serve(
+    mut conn: std::fs::File,
+    dict: ime_core::BaseDict<'static>,
+    symbols: std::sync::Arc<ime_core::SymbolTable>,
+) {
     use ime_protocol::{Response, recv_request, send_response};
     use session::{Flow, Session};
     use std::io::ErrorKind;
 
-    let mut session = Session::new(dict);
+    let mut session = Session::with_symbols(dict, symbols);
     loop {
         let (resp, flow) = match recv_request(&mut conn) {
             Ok(req) => session.handle(req),

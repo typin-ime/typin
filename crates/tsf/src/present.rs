@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use ime_protocol::{Candidate, CandidateList, Preedit, Span};
+use ime_protocol::{Candidate, CandidateLayout, CandidateList, Preedit, Span};
 
 /// 組字區每一塊的底線（D2）：只用形狀表達狀態，顏色跟隨宿主文字。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,9 @@ fn span_of(c: &Candidate) -> Range<u32> {
 /// （按 ↓ 會改的那段）。游標在尾端時是在打字，沒有粗實線。
 fn bold_syllables(preedit: &Preedit, candidates: Option<&CandidateList>) -> Option<Range<u32>> {
     if let Some(list) = candidates {
+        if !matches!(list.layout, CandidateLayout::Words) {
+            return None;
+        }
         return list.items.get(list.selected as usize).map(span_of);
     }
     let mut pos = 0;
@@ -73,7 +76,10 @@ fn piece(span: &Span, text: &[u16], r: &Range<u32>) -> Option<Range<usize>> {
 pub fn marks(preedit: &Preedit, candidates: Option<&CandidateList>) -> Marks {
     let bold = bold_syllables(preedit, candidates);
     let anchor = match candidates {
-        Some(list) => list.items.first().map(span_of),
+        Some(list) if matches!(list.layout, CandidateLayout::Words) => {
+            list.items.first().map(span_of)
+        }
+        Some(_) => None,
         None => bold.clone(),
     };
     let text: Vec<u16> = preedit.display().encode_utf16().collect();
@@ -142,6 +148,8 @@ pub struct Frame {
 pub struct ItemSize {
     pub number: f32,
     pub word: f32,
+    /// 次要說明文字寬度（符號表分類層的代表符號，其餘為 0）。
+    pub hint: f32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -156,9 +164,10 @@ pub struct Rect {
 pub struct ItemBox {
     /// 候選的底色範圍（相對於窗的左上角）。
     pub rect: Rect,
-    /// 數字與字的左緣（相對於 `rect`）。
+    /// 數字、字與次要說明文字的左緣（相對於 `rect`）。
     pub number_x: f32,
     pub word_x: f32,
+    pub hint_x: f32,
 }
 
 /// 候選窗的排版，單位都是實際像素。
@@ -166,6 +175,8 @@ pub struct ItemBox {
 pub struct Geometry {
     pub width: f32,
     pub height: f32,
+    /// 符號層頂端的分類名稱位置（一般選字與分類層為 `None`）。
+    pub header: Option<Rect>,
     pub items: Vec<ItemBox>,
     /// 上一頁、下一頁箭頭的位置；沒有那一頁時也保留（D4），換頁時候選不跳動。
     pub previous: Rect,
@@ -174,6 +185,8 @@ pub struct Geometry {
     pub first_word_x: f32,
 }
 
+pub const GRID_CELL_VERTICAL: f32 = 4.0;
+
 /// mockup 的尺寸（DIP，100% 縮放、文字大小 100%）。
 mod dip {
     pub const PAD: f32 = 4.0;
@@ -181,26 +194,79 @@ mod dip {
     pub const ITEM_RIGHT: f32 = 10.0;
     pub const ITEM_VERTICAL: f32 = 5.0;
     pub const NUMBER_GAP: f32 = 6.0;
+    pub const HINT_GAP: f32 = 10.0;
     /// 數字格最少 0.7em（數字 12 DIP），1 到 0 的寬度不同時字仍然對齊。
     pub const NUMBER_MIN: f32 = 8.4;
     pub const ARROW_WIDTH: f32 = 18.0;
     pub const ARROW_HEIGHT: f32 = 16.0;
     pub const VERTICAL_MIN_WIDTH: f32 = 128.0;
+    pub const CATEGORY_MIN_WIDTH: f32 = 220.0;
+    pub const GRID_CELL_LEFT: f32 = 10.0;
+    pub const GRID_CELL_RIGHT: f32 = 8.0;
+    pub const GRID_CELL_VERTICAL: f32 = super::GRID_CELL_VERTICAL;
+    pub const GRID_GAP: f32 = 2.0;
+    pub const HEADER_LEFT: f32 = 6.0;
+    pub const HEADER_TOP: f32 = 4.0;
+    pub const HEADER_BOTTOM: f32 = 6.0;
 }
 
 /// 排版候選窗。`line_height` 是候選字一行的高度（實際像素）。
 pub fn geometry(frame: Frame, items: &[ItemSize], line_height: f32) -> Geometry {
+    geometry_with_min_width(frame, items, line_height, dip::VERTICAL_MIN_WIDTH, true)
+}
+
+/// 排版符號表分類層（直式、最小寬度 220 DIP，每列可帶代表符號）。
+/// 只有單頁時不預留上下換頁箭頭槽，超過一頁時保留以維持翻頁不跳動（D4）。
+pub fn symbol_categories_geometry(
+    frame: Frame,
+    items: &[ItemSize],
+    line_height: f32,
+    multi_page: bool,
+) -> Geometry {
+    geometry_with_min_width(
+        Frame {
+            orientation: Orientation::Vertical,
+            ..frame
+        },
+        items,
+        line_height,
+        dip::CATEGORY_MIN_WIDTH,
+        multi_page,
+    )
+}
+
+fn geometry_with_min_width(
+    frame: Frame,
+    items: &[ItemSize],
+    line_height: f32,
+    vertical_min_width: f32,
+    reserve_arrows: bool,
+) -> Geometry {
     let s = frame.scale;
     let inset = (frame.border + dip::PAD) * s;
     let item_height = line_height + 2.0 * dip::ITEM_VERTICAL * s;
     let number_cell = |i: &ItemSize| i.number.max(dip::NUMBER_MIN * s);
-    let item_width = |i: &ItemSize| {
-        (dip::ITEM_LEFT + dip::NUMBER_GAP + dip::ITEM_RIGHT) * s + number_cell(i) + i.word
+    let hint_extra = |i: &ItemSize| {
+        if i.hint > 0.0 {
+            dip::HINT_GAP * s + i.hint
+        } else {
+            0.0
+        }
     };
-    let item_box = |rect: Rect, i: &ItemSize| ItemBox {
-        rect,
-        number_x: dip::ITEM_LEFT * s,
-        word_x: dip::ITEM_LEFT * s + number_cell(i) + dip::NUMBER_GAP * s,
+    let item_width = |i: &ItemSize| {
+        (dip::ITEM_LEFT + dip::NUMBER_GAP + dip::ITEM_RIGHT) * s
+            + number_cell(i)
+            + i.word
+            + hint_extra(i)
+    };
+    let item_box = |rect: Rect, i: &ItemSize| {
+        let word_x = dip::ITEM_LEFT * s + number_cell(i) + dip::NUMBER_GAP * s;
+        ItemBox {
+            rect,
+            number_x: dip::ITEM_LEFT * s,
+            word_x,
+            hint_x: word_x + i.word + dip::HINT_GAP * s,
+        }
     };
     let mut boxes = Vec::with_capacity(items.len());
     let (width, height, previous, next) = match frame.orientation {
@@ -235,11 +301,15 @@ pub fn geometry(frame: Frame, items: &[ItemSize], line_height: f32) -> Geometry 
             (x + arrow + inset, item_height + 2.0 * inset, previous, next)
         }
         Orientation::Vertical => {
-            let arrow = dip::ARROW_HEIGHT * s;
+            let arrow = if reserve_arrows {
+                dip::ARROW_HEIGHT * s
+            } else {
+                0.0
+            };
             let w = items
                 .iter()
                 .map(item_width)
-                .fold(dip::VERTICAL_MIN_WIDTH * s, f32::max);
+                .fold(vertical_min_width * s, f32::max);
             let mut y = inset + arrow;
             for i in items {
                 boxes.push(item_box(
@@ -272,6 +342,94 @@ pub fn geometry(frame: Frame, items: &[ItemSize], line_height: f32) -> Geometry 
     Geometry {
         width,
         height,
+        header: None,
+        items: boxes,
+        previous,
+        next,
+        first_word_x,
+    }
+}
+
+/// 符號層排版所需的量測與分頁狀態。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SymbolGridSpec {
+    pub header_width: f32,
+    pub header_height: f32,
+    pub number_height: f32,
+    pub word_height: f32,
+    pub has_previous: bool,
+    pub has_next: bool,
+}
+
+/// 排版符號表符號層（sym-3b）：頂端分類名稱（多頁時右側放左右換頁箭頭 `‹` / `›`）、
+/// 下方單列 10 格（數字在上、符號在下），翻頁時符號格與視窗高度不跳動（D4）。
+pub fn symbol_grid_geometry(frame: Frame, items: &[ItemSize], spec: SymbolGridSpec) -> Geometry {
+    let s = frame.scale;
+    let inset = (frame.border + dip::PAD) * s;
+    let gap = dip::GRID_GAP * s;
+    let cell_h = spec.number_height + spec.word_height + 2.0 * dip::GRID_CELL_VERTICAL * s;
+    let pad_x = (dip::GRID_CELL_LEFT + dip::GRID_CELL_RIGHT) * s;
+    let cell_w = items
+        .iter()
+        .map(|i| i.number.max(i.word) + pad_x)
+        .fold(32.0 * s, f32::max);
+    let grid_w = if items.is_empty() {
+        0.0
+    } else {
+        cell_w * items.len() as f32 + gap * (items.len().saturating_sub(1)) as f32
+    };
+    let multi_page = spec.has_previous || spec.has_next;
+    let arrow_w = dip::ARROW_WIDTH * s;
+    let arrow_gap = 2.0 * s;
+    let nav_w = if multi_page {
+        2.0 * arrow_w + arrow_gap + dip::HEADER_LEFT * s
+    } else {
+        0.0
+    };
+    let content_w = grid_w.max(spec.header_width + 2.0 * dip::HEADER_LEFT * s + nav_w);
+    let header_rect = Rect {
+        x: inset + dip::HEADER_LEFT * s,
+        y: inset + dip::HEADER_TOP * s,
+        w: spec.header_width,
+        h: spec.header_height,
+    };
+    let nav_right = inset + content_w - 4.0 * s;
+    let next = Rect {
+        x: nav_right - arrow_w,
+        y: header_rect.y,
+        w: arrow_w,
+        h: spec.header_height,
+    };
+    let previous = Rect {
+        x: next.x - arrow_gap - arrow_w,
+        y: header_rect.y,
+        w: arrow_w,
+        h: spec.header_height,
+    };
+    let mut y = inset + dip::HEADER_TOP * s + spec.header_height + dip::HEADER_BOTTOM * s;
+    let mut x = inset;
+    let mut boxes = Vec::with_capacity(items.len());
+    for i in items {
+        let inner_w = cell_w - pad_x;
+        boxes.push(ItemBox {
+            rect: Rect {
+                x,
+                y,
+                w: cell_w,
+                h: cell_h,
+            },
+            number_x: dip::GRID_CELL_LEFT * s + (inner_w - i.number) / 2.0,
+            word_x: dip::GRID_CELL_LEFT * s + (inner_w - i.word) / 2.0,
+            hint_x: 0.0,
+        });
+        x += cell_w + gap;
+    }
+    y += cell_h;
+    let first_word_x = boxes.first().map_or(0.0, |b| b.rect.x + b.word_x);
+    Geometry {
+        width: content_w + 2.0 * inset,
+        height: y + inset,
+        header: Some(header_rect),
         items: boxes,
         previous,
         next,
@@ -349,11 +507,13 @@ mod tests {
         CandidateList {
             items: vec![Candidate {
                 text: "版本".into(),
+                hint: String::new(),
                 start,
                 syllables,
             }],
             selected: 0,
             page_size: 10,
+            layout: CandidateLayout::Words,
         }
     }
 
@@ -413,12 +573,14 @@ mod tests {
                 .iter()
                 .map(|&(start, syllables)| Candidate {
                     text: "詞".repeat(syllables as usize),
+                    hint: String::new(),
                     start,
                     syllables,
                 })
                 .collect(),
             selected,
             page_size: 10,
+            layout: CandidateLayout::Words,
         }
     }
 
@@ -483,10 +645,12 @@ mod tests {
         ItemSize {
             number: 7.0,
             word: 36.0,
+            hint: 0.0,
         },
         ItemSize {
             number: 7.0,
             word: 36.0,
+            hint: 0.0,
         },
     ];
 
@@ -537,6 +701,7 @@ mod tests {
         let doubled = TWO.map(|i| ItemSize {
             number: i.number * 2.0,
             word: i.word * 2.0,
+            hint: i.hint * 2.0,
         });
         let g = geometry(frame, &doubled, 48.0);
         assert!(approx(g.width, 381.6) && approx(g.height, 88.0), "{g:?}");
@@ -628,5 +793,63 @@ mod tests {
         let segs = [("明天", 2, true), ("下午", 2, false)];
         let m = marks(&preedit(&segs, 0, ""), None);
         assert_eq!(m.underlines, [(0..2, Bold), (2..4, Dotted)]);
+    }
+
+    #[test]
+    fn symbol_categories_omits_arrows_on_single_page_and_reserves_when_multipage() {
+        let frame = Frame {
+            orientation: Orientation::Vertical,
+            scale: 1.0,
+            border: 1.0,
+        };
+        let single = symbol_categories_geometry(frame, &TWO, 24.0, false);
+        assert!(approx(single.previous.h, 0.0) && approx(single.next.h, 0.0));
+        assert!(approx(single.items[0].rect.y, 5.0));
+        assert!(approx(single.height, 78.0), "{single:?}");
+
+        let multi = symbol_categories_geometry(frame, &TWO, 24.0, true);
+        assert!(approx(multi.previous.h, 16.0) && approx(multi.next.h, 16.0));
+        assert!(approx(multi.items[0].rect.y, 21.0));
+        assert!(approx(multi.height, 110.0), "{multi:?}");
+    }
+
+    #[test]
+    fn symbol_grid_places_paging_arrows_in_header_with_stable_height() {
+        let frame = Frame {
+            orientation: Orientation::Horizontal,
+            scale: 1.0,
+            border: 1.0,
+        };
+        let page1 = symbol_grid_geometry(
+            frame,
+            &TWO,
+            SymbolGridSpec {
+                header_width: 26.0,
+                header_height: 16.0,
+                number_height: 12.0,
+                word_height: 20.0,
+                has_previous: false,
+                has_next: true,
+            },
+        );
+        let page2 = symbol_grid_geometry(
+            frame,
+            &TWO,
+            SymbolGridSpec {
+                header_width: 26.0,
+                header_height: 16.0,
+                number_height: 12.0,
+                word_height: 20.0,
+                has_previous: true,
+                has_next: true,
+            },
+        );
+        let hr = page1.header.expect("header");
+        // 換頁箭頭與分類標題在同一列、靠右側排列。
+        assert!(approx(page1.previous.y, hr.y) && approx(page1.next.y, hr.y));
+        assert!(page1.previous.x < page1.next.x && page1.next.x + page1.next.w <= page1.width);
+        // 翻頁時視窗高度與符號格位置維持不變（D4）。
+        assert!(approx(page1.height, page2.height));
+        assert!(approx(page1.items[0].rect.y, page2.items[0].rect.y));
     }
 }

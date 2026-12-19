@@ -21,7 +21,7 @@ mod preview {
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
-    use ime_protocol::{Candidate, CandidateList};
+    use ime_protocol::{Candidate, CandidateLayout, CandidateList};
     use ime_tsf::candidate::{CandidateWindow, Style};
     use ime_tsf::present::{Bounds, Orientation};
     use ime_tsf::theme::{Color, Palette};
@@ -312,6 +312,7 @@ mod preview {
             .iter()
             .map(|t| Candidate {
                 text: (*t).into(),
+                hint: String::new(),
                 start: 2,
                 syllables: t.chars().count() as u32,
             })
@@ -320,6 +321,7 @@ mod preview {
             items,
             selected: f.page * 10,
             page_size: 10,
+            layout: CandidateLayout::Words,
         };
         let palette = if f.high_contrast {
             // 對比佈景主題「水生」(Aquatic) 的系統色；裝成輸入法時由 GetSysColor 取得。

@@ -31,11 +31,30 @@ pub struct Segment {
     pub syllables: usize,
 }
 
+/// N-best 的一個候選句。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hypothesis {
+    pub segments: Vec<Segment>,
+    /// 整句的對數機率（與首選用同一套分數）。
+    pub score: f64,
+}
+
+impl Hypothesis {
+    pub fn text(&self) -> String {
+        self.segments.iter().map(|s| s.text.as_str()).collect()
+    }
+}
+
+/// N-best 搜尋最多展開幾次，避免極端句子拖太久。
+const MAX_NBEST_POPS: usize = 50_000;
+
 #[derive(Debug)]
 struct Node {
     start: usize,
     text: String,
     word: Option<WordId>,
+    /// 這個詞的 unigram 分數。
+    log_prob: f32,
     /// 從句首到這個詞（含）的最佳分數。
     best: f64,
     /// 前一個詞在 `nodes[start]` 中的索引；句首為 `None`。
@@ -115,6 +134,7 @@ impl Lattice {
                     start,
                     text,
                     word,
+                    log_prob,
                     best,
                     back,
                 });
@@ -167,6 +187,153 @@ impl Lattice {
         }
         segments.reverse();
         segments
+    }
+
+    /// 分數最高的前 `n` 個整句，依分數由高到低，文字不重複。
+    ///
+    /// 由句尾往回做 A* 搜尋：部分假設是「某個節點到句尾」的一段，已知分數 g 是這個節點之後
+    /// 所有轉移的分數，啟發值是 Viterbi 算好的「句首到這個節點的最佳分數」。啟發值是精確的，
+    /// 所以完整的句子會依分數高低依序被取出。斷詞不同但文字相同的句子只留分數最高的。
+    /// 只在需要時（評測、選字）呼叫，不影響一般打字的延遲。
+    pub fn n_best(&self, dict: &impl Dictionary, n: usize) -> Vec<Hypothesis> {
+        use std::collections::{BinaryHeap, HashSet};
+
+        let end = self.syllables.len();
+        let mut results = Vec::new();
+        if n == 0 || end == 0 {
+            return results;
+        }
+        // links[k] = (結尾位置, 節點索引, 下一個詞的 link)；由後往前串成一條路徑。
+        let mut links: Vec<(usize, usize, Option<usize>)> = Vec::new();
+        let mut heap = BinaryHeap::new();
+        for (i, node) in self.nodes[end].iter().enumerate() {
+            links.push((end, i, None));
+            heap.push(Partial {
+                f: node.best,
+                g: 0.0,
+                link: links.len() - 1,
+            });
+        }
+        let mut seen = HashSet::new();
+        let mut pops = 0;
+        while let Some(Partial { g, link, .. }) = heap.pop() {
+            pops += 1;
+            if pops > MAX_NBEST_POPS {
+                break;
+            }
+            let (e, i, _) = links[link];
+            let node = &self.nodes[e][i];
+            if node.start == 0 {
+                let segments = self.path(&links, link);
+                let text: String = segments.iter().map(|s| s.text.as_str()).collect();
+                if seen.insert(text) {
+                    results.push(Hypothesis {
+                        segments,
+                        score: node.best + g,
+                    });
+                    if results.len() == n {
+                        break;
+                    }
+                }
+                continue;
+            }
+            for (pi, prev) in self.nodes[node.start].iter().enumerate() {
+                let g2 = g + transition(dict, prev.word, node.word, node.log_prob);
+                links.push((node.start, pi, Some(link)));
+                heap.push(Partial {
+                    f: prev.best + g2,
+                    g: g2,
+                    link: links.len() - 1,
+                });
+            }
+        }
+        results
+    }
+
+    /// 從某個 link 往句尾走，組出整句的各段。
+    fn path(&self, links: &[(usize, usize, Option<usize>)], first: usize) -> Vec<Segment> {
+        let mut segments = Vec::new();
+        let mut cur = Some(first);
+        while let Some(k) = cur {
+            let (e, i, next) = links[k];
+            let node = &self.nodes[e][i];
+            segments.push(Segment {
+                text: node.text.clone(),
+                word: node.word,
+                syllables: e - node.start,
+            });
+            cur = next;
+        }
+        segments
+    }
+
+    /// 網格中文字恰好等於 `target` 的最佳路徑分數；網格裡沒有這句時為 `None`。
+    ///
+    /// 用來判斷首選錯誤時，正確的句子是「分數輸了」還是「根本不在網格裡」。
+    /// 只接受每個音節對應一個字的句子（評測句都是如此）。
+    pub fn path_score(&self, dict: &impl Dictionary, target: &str) -> Option<f64> {
+        let chars: Vec<char> = target.chars().collect();
+        if chars.len() != self.syllables.len() || chars.is_empty() {
+            return None;
+        }
+        let matches = |start: usize, end: usize, node: &Node| {
+            node.text.chars().eq(chars[start..end].iter().copied())
+        };
+        // best[j][i]：以 nodes[j][i] 結尾、且到這裡為止文字都相符的最佳分數。
+        let mut best: Vec<Vec<Option<f64>>> = vec![Vec::new()];
+        for end in 1..=chars.len() {
+            let column = self.nodes[end]
+                .iter()
+                .map(|node| {
+                    if !matches(node.start, end, node) {
+                        return None;
+                    }
+                    if node.start == 0 {
+                        return Some(f64::from(node.log_prob));
+                    }
+                    self.nodes[node.start]
+                        .iter()
+                        .zip(&best[node.start])
+                        .filter_map(|(prev, score)| {
+                            score.map(|s| s + transition(dict, prev.word, node.word, node.log_prob))
+                        })
+                        .max_by(f64::total_cmp)
+                })
+                .collect();
+            best.push(column);
+        }
+        best[chars.len()]
+            .iter()
+            .flatten()
+            .copied()
+            .max_by(f64::total_cmp)
+    }
+}
+
+/// N-best 搜尋中的部分假設，依 f = 啟發值 + g 排序。
+struct Partial {
+    f: f64,
+    g: f64,
+    link: usize,
+}
+
+impl PartialEq for Partial {
+    fn eq(&self, other: &Self) -> bool {
+        self.f.total_cmp(&other.f).is_eq()
+    }
+}
+
+impl Eq for Partial {}
+
+impl PartialOrd for Partial {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Partial {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.f.total_cmp(&other.f)
     }
 }
 
@@ -287,6 +454,62 @@ mod tests {
         lattice.drain_front(&dict, 2);
         assert_eq!(texts(&lattice.best()), ["好"]);
         assert_eq!(lattice.len(), 1);
+    }
+
+    fn lattice(dict: &impl Dictionary, zhuyin: &str) -> Lattice {
+        let mut l = Lattice::new();
+        for s in syl(zhuyin) {
+            l.push(dict, s);
+        }
+        l
+    }
+
+    #[test]
+    fn n_best_lists_distinct_sentences_by_score() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let l = lattice(&dict, "ㄕˋ ㄔㄤˇ");
+        let all = l.n_best(&dict, 100);
+        let texts: Vec<String> = all.iter().map(Hypothesis::text).collect();
+        assert_eq!(texts.len(), 4, "{texts:?}");
+        assert_eq!(texts[0], "市場");
+        assert_eq!(all[0].segments, l.best());
+        assert!(all.windows(2).all(|w| w[0].score >= w[1].score));
+        // 每個候選句的分數，就是網格中這段文字的最佳路徑分數。
+        for h in &all {
+            let s = l.path_score(&dict, &h.text()).unwrap();
+            assert!(
+                (s - h.score).abs() < 1e-9,
+                "{}: {s} vs {}",
+                h.text(),
+                h.score
+            );
+        }
+        assert_eq!(l.n_best(&dict, 2).len(), 2);
+    }
+
+    #[test]
+    fn n_best_merges_segmentations_of_the_same_text() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        // 「你好」可以是一個詞，也可以是「你」＋「好」，只算一句。
+        let texts: Vec<String> = lattice(&dict, "ㄋㄧˇ ㄏㄠˇ")
+            .n_best(&dict, 10)
+            .iter()
+            .map(Hypothesis::text)
+            .collect();
+        assert_eq!(texts, ["你好", "擬好"]);
+    }
+
+    #[test]
+    fn path_score_is_none_for_sentences_outside_the_lattice() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let l = lattice(&dict, "ㄕˋ ㄔㄤˇ");
+        assert!(l.path_score(&dict, "是場").is_some());
+        assert_eq!(l.path_score(&dict, "試場"), None);
+        assert_eq!(l.path_score(&dict, "市"), None);
+        assert!(Lattice::new().n_best(&dict, 5).is_empty());
     }
 
     #[test]

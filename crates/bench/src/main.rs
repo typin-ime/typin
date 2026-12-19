@@ -6,6 +6,8 @@
 //! - `run [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>]`：
 //!   評測黃金集與自動標註集
 //! - `diff <前次.json> <這次.json>`：比較兩次評測結果
+//! - `oracle [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <最大名次>] [--out <結果.json>]`：
+//!   選字天花板實驗，正確句子在 N-best 中的名次
 
 use ime_bench::{DEFAULT_GOLD, read_result, run, write_result};
 use ime_core::{
@@ -19,7 +21,8 @@ const USAGE: &str = "usage:
   ime-bench lookup [--dict <詞庫檔>] <音節>...
   ime-bench type [--dict <詞庫檔>] <大千按鍵序列>
   ime-bench run [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--show <錯例數>]
-  ime-bench diff <前次.json> <這次.json>";
+  ime-bench diff <前次.json> <這次.json>
+  ime-bench oracle [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <最大名次>] [--out <結果.json>] [--show <錯例數>]";
 const DEFAULT_DICT: &str = "data/base.dict";
 
 fn main() -> ExitCode {
@@ -32,6 +35,7 @@ fn main() -> ExitCode {
         Some("lookup") => lookup(&args[1..]),
         Some("type") => type_keys(&args[1..]),
         Some("run") => run_bench(&args[1..]),
+        Some("oracle") => oracle_bench(&args[1..]),
         Some("diff") => match &args[1..] {
             [old, new] => diff_files(old, new),
             _ => Err(USAGE.into()),
@@ -115,6 +119,55 @@ fn run_bench(args: &[String]) -> Result<(), Error> {
         println!("\n與 {path} 比較：");
         print!("{}", run::diff(&read_result(path)?, &result));
     }
+    if let Some(path) = &out {
+        write_result(path, &result)?;
+        println!("結果已存到 {path}");
+    }
+    Ok(())
+}
+
+/// 選字天花板實驗：N-best 中正確句子的名次，以及不在前 N 名的原因。
+fn oracle_bench(args: &[String]) -> Result<(), Error> {
+    let mut dict_path = DEFAULT_DICT.to_owned();
+    let mut gold: Vec<String> = Vec::new();
+    let mut out = None;
+    let mut max_n = 50usize;
+    let mut show = 5usize;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?
+            .clone();
+        match flag.as_str() {
+            "--dict" => dict_path = value,
+            "--gold" => gold.push(value),
+            "--out" => out = Some(value),
+            "--n" => max_n = value.parse().map_err(|_| format!("--n: {value}"))?,
+            "--show" => show = value.parse().map_err(|_| format!("--show: {value}"))?,
+            _ => return Err(format!("unknown flag {flag}\n{USAGE}").into()),
+        }
+    }
+    if gold.is_empty() {
+        gold = DEFAULT_GOLD.iter().map(|s| s.to_string()).collect();
+    }
+    let (sentences, files) = run::load(&gold)?;
+    if sentences.is_empty() {
+        return Err(format!("找不到評測句（{}）", gold.join("、")).into());
+    }
+    let map = map_dict(&dict_path)?;
+    let dict = BaseDict::from_bytes(&map)?;
+
+    let start = Instant::now();
+    let mut result = ime_bench::oracle::run(&dict, &sentences, max_n);
+    let elapsed = start.elapsed();
+    result.dict = dict_path.clone();
+    result.gold_files = files;
+    println!(
+        "詞庫 {dict_path}；{} 句、前 {max_n} 名，耗時 {elapsed:.1?}",
+        sentences.len()
+    );
+    print!("{}", ime_bench::oracle::report(&result, show));
     if let Some(path) = &out {
         write_result(path, &result)?;
         println!("結果已存到 {path}");

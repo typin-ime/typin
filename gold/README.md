@@ -71,3 +71,11 @@ cargo run --release -p ime-bench -- diff data/bench/before.json data/bench/after
 ```
 
 差異報告列出各子集指標的變化，以及兩次都評測過的句子中「改對」與「改錯」的句子。
+
+## 選字天花板
+
+```powershell
+cargo run --release -p ime-bench -- oracle --n 50 --out data/bench/oracle.json
+```
+
+列出正確句子落在解碼器前 N 名之內的比例（oracle 正確率），以及不在前 N 名的原因（分數輸了、被候選上限裁掉、詞庫查不到）。用來判斷該改打分還是該修網格；第一次的結果與結論見 [docs/experiments/2026-12-19-nbest-ceiling.md](../docs/experiments/2026-12-19-nbest-ceiling.md)。

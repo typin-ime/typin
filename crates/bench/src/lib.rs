@@ -2,6 +2,7 @@
 //!
 //! 不同引擎組態都用這裡的程式碼算分，數字因此能並排比較。
 
+pub mod oracle;
 pub mod run;
 
 /// 預設的評測句位置：人工校對的黃金集放在 repo 裡，自動標註集由 ime-tools 產生在 data/。
@@ -18,7 +19,10 @@ pub fn read_result(path: &str) -> Result<run::RunResult, String> {
 }
 
 /// 把結果寫成 JSON，必要時建立資料夾。
-pub fn write_result(path: &str, result: &run::RunResult) -> Result<(), Box<dyn std::error::Error>> {
+pub fn write_result(
+    path: &str,
+    result: &impl serde::Serialize,
+) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(dir) = std::path::Path::new(path).parent() {
         std::fs::create_dir_all(dir)?;
     }

@@ -16,21 +16,22 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, SendInput, SetFocus, VIRTUAL_KEY, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
-    VK_LEFT, VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_PRIOR,
-    VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+    GetKeyState, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, SetFocus, VIRTUAL_KEY, VK_CAPITAL, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_COMMA, VK_OEM_MINUS,
+    VK_OEM_PERIOD, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfileMgr,
     TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORPROCESS, TF_PROFILETYPE_INPUTPROCESSOR,
+    TF_PROFILETYPE_KEYBOARDLAYOUT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    EnumThreadWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowThreadProcessId,
-    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOW, SendMessageW,
-    SetForegroundWindow, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
-    WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    EnumThreadWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
+    SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows_core::{BOOL, w};
 
@@ -67,6 +68,32 @@ extern "system" fn host_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
 pub struct Host {
     pub window: HWND,
     pub edit: HWND,
+    /// 測試開始時 Caps Lock 是開著的、被我們暫時關掉；關視窗前要恢復。
+    caps_was_on: std::cell::Cell<bool>,
+}
+
+/// 開測試宿主、啟用輸入法、搶前景；Caps Lock 開著時暫時關掉（開著時輸入法本來就輸出英文），
+/// `close` 會恢復。搶不到前景時關掉視窗回傳 `None`。
+pub fn start(title: &str, look: Look) -> Option<Host> {
+    let host = Host::open(title, look);
+    host.activate_ime();
+    if !host.bring_to_front() {
+        host.close();
+        return None;
+    }
+    // 輸入法剛啟用時要先連上引擎，太早按的鍵會直接打進宿主。
+    settle(Duration::from_millis(800));
+    if caps_lock() {
+        press(VK_CAPITAL);
+        settle(Duration::from_millis(100));
+        host.caps_was_on.set(true);
+    }
+    Some(host)
+}
+
+/// 字串裡有沒有中文字。
+pub fn has_chinese(s: &str) -> bool {
+    s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
 }
 
 /// 宿主的外觀。
@@ -177,7 +204,11 @@ impl Host {
             }
             let _ = ShowWindow(window, SW_SHOW);
             let _ = SetFocus(Some(edit));
-            Host { window, edit }
+            Host {
+                window,
+                edit,
+                caps_was_on: std::cell::Cell::new(false),
+            }
         }
     }
 
@@ -200,6 +231,39 @@ impl Host {
                 .expect("啟用 Typin");
         }
         settle(Duration::from_millis(300));
+    }
+
+    /// 只在這個程序裡切到美式英文鍵盤（工作列上的 ENG）。
+    pub fn activate_english(&self) -> windows_core::Result<()> {
+        // SAFETY: 標準的 TSF 系統物件；鍵盤配置以 HKL 指定。
+        unsafe {
+            let profiles: ITfInputProcessorProfileMgr =
+                CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
+            profiles.ActivateProfile(
+                TF_PROFILETYPE_KEYBOARDLAYOUT,
+                0x0409,
+                &windows_core::GUID::zeroed(),
+                &windows_core::GUID::zeroed(),
+                HKL(0x0409_0409 as *mut core::ffi::c_void),
+                TF_IPPMF_FORPROCESS | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
+            )
+        }
+    }
+
+    /// 文字框目前的內容（含組字區）。
+    pub fn text(&self) -> String {
+        let mut buf = [0u16; 512];
+        // SAFETY: 緩衝區有效。
+        let n = unsafe { GetWindowTextW(self.edit, &mut buf) } as usize;
+        String::from_utf16_lossy(&buf[..n])
+    }
+
+    /// 清空文字框。
+    pub fn clear(&self) {
+        // SAFETY: 自己的視窗。
+        unsafe {
+            let _ = SetWindowTextW(self.edit, w!(""));
+        }
     }
 
     /// 接上目前前景視窗的輸入佇列再搶前景。不送任何按鍵：搶不到時按鍵會打進使用者的程式。
@@ -247,6 +311,12 @@ impl Host {
     pub fn close(self) {
         if self.is_foreground() {
             press(VK_ESCAPE);
+            settle(Duration::from_millis(100));
+        }
+        // Caps Lock 是全系統共用的狀態、不會打出字，失去前景也要還原，
+        // 不然使用者的 Caps Lock 會一直被關著。
+        if self.caps_was_on.get() && !caps_lock() {
+            press(VK_CAPITAL);
             settle(Duration::from_millis(100));
         }
         // SAFETY: 自己的視窗。
@@ -360,6 +430,11 @@ pub fn candidate_window() -> Option<HWND> {
         );
     }
     found
+}
+
+pub fn caps_lock() -> bool {
+    // SAFETY: 只查詢；最低位元是切換狀態。
+    unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) & 1 != 0 }
 }
 
 pub fn candidates_visible() -> bool {

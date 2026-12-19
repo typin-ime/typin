@@ -6,6 +6,7 @@ use std::ops::Deref;
 
 use std::ops::Range;
 use std::sync::atomic::AtomicUsize;
+use std::time::Instant;
 
 use ime_protocol::{CandidateList, Effect, Preedit};
 use windows::Win32::Foundation::{E_INVALIDARG, FALSE, LPARAM, POINT, RECT, TRUE, WPARAM};
@@ -94,7 +95,7 @@ impl TextService {
             state: Sta(RefCell::new(State {
                 thread_mgr: None,
                 client_id: 0,
-                link: Link::Off,
+                link: Link::off(),
                 atoms: [0; 3],
                 cookies: Vec::new(),
             })),
@@ -139,7 +140,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         // 候選窗屬於這條執行緒，停用時一起收掉；失敗也要繼續取消下面的訂閱。
         let _ = with(&self.window, |w| *w = None);
         let (thread_mgr, client_id, cookies) = with(&self.state, |s| {
-            s.link = Link::Off;
+            s.link = Link::off();
             (
                 s.thread_mgr.take(),
                 s.client_id,
@@ -194,7 +195,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                 cookies.extend(source.AdviseSink(&ITfThreadMgrEventSink::IID, &events).ok());
             }
         }
-        let link = Link::connect(&crate::module_dir());
+        let link = Link::connect(crate::module_dir(), Instant::now());
         let atoms = register_atoms();
         with(&self.state, |s| {
             s.thread_mgr = Some(tm);
@@ -289,7 +290,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         let Some(event) = key_event(wparam.0 as u16, modifiers()) else {
             return Ok(FALSE);
         };
-        let accepted = with(&self.state, |s| s.link.test_key(event))?;
+        let accepted = with(&self.state, |s| s.link.test_key(event, Instant::now()))?;
+        settle_dropped_link(self);
         Ok(accepted.into())
     }
 
@@ -297,7 +299,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         let Some(event) = key_event(wparam.0 as u16, modifiers()) else {
             return Ok(FALSE);
         };
-        let Some(effects) = with(&self.state, |s| s.link.key(event))? else {
+        let effects = with(&self.state, |s| s.link.key(event, Instant::now()))?;
+        settle_dropped_link(self);
+        let Some(effects) = effects else {
             return Ok(FALSE);
         };
         let context = pic.ok()?.clone();
@@ -342,7 +346,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
     ) -> Result<()> {
         with(&self.composition, |c| *c = None)?;
         self.hide_candidates();
-        with(&self.state, |s| s.link.reset())
+        with(&self.state, |s| s.link.reset(Instant::now()))
     }
 }
 
@@ -365,6 +369,51 @@ fn end_composition_async(service: &TextService_Impl, composition: ITfComposition
         context
             .RequestEditSession(client_id, &session, TF_ES_READWRITE)?
             .ok()
+    }
+}
+
+/// 和引擎的連線剛斷過：宿主裡的組字區已經和（重連後空白的）引擎對不上。
+/// 打好的字留在文件裡、結束組字、關掉候選窗，免得下一個鍵把它悄悄覆蓋掉。
+fn settle_dropped_link(service: &TextService_Impl) {
+    if with(&service.state, |s| s.link.take_dropped()).unwrap_or(false) {
+        service.hide_candidates();
+        let _ = keep_composition_async(service);
+    }
+}
+
+/// 結束宿主裡的組字區，但文字留在文件裡（連線斷掉時用）。沒有組字區就什麼都不做。
+fn keep_composition_async(service: &TextService_Impl) -> Result<()> {
+    let Some(composition) = with(&service.composition, |c| c.clone())? else {
+        return Ok(());
+    };
+    // SAFETY: 介面指標有效。
+    let context = unsafe { composition.GetRange()?.GetContext()? };
+    let client_id = with(&service.state, |s| s.client_id)?;
+    let session: ITfEditSession = KeepSession {
+        inner: Sta(Inner {
+            service: service.to_object(),
+            context: context.clone(),
+            effects: Vec::new(),
+        }),
+    }
+    .into();
+    // SAFETY: 非同步要求，由 TSF 在可以編輯時執行。
+    unsafe {
+        context
+            .RequestEditSession(client_id, &session, TF_ES_READWRITE)?
+            .ok()
+    }
+}
+
+/// 結束組字區、保留文字。
+#[implement(ITfEditSession)]
+struct KeepSession {
+    inner: Sta<Inner>,
+}
+
+impl ITfEditSession_Impl for KeepSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        self.inner.keep(ec)
     }
 }
 
@@ -478,6 +527,20 @@ fn attribute_value(atom: u32) -> VARIANT {
 impl Inner {
     fn take_composition(&self) -> Result<Option<ITfComposition>> {
         with(&self.service.composition, |c| c.take())
+    }
+
+    /// 結束組字：文字留在文件裡、拿掉底線，插入點放在尾端。
+    fn keep(&self, ec: u32) -> Result<()> {
+        let Some(composition) = self.take_composition()? else {
+            return Ok(());
+        };
+        // SAFETY: 在 TSF 給的編輯工作階段 `ec` 之內。
+        unsafe {
+            let range = composition.GetRange()?;
+            let _ = self.mark(ec, &range, None);
+            self.place_caret(ec, &range, None)?;
+            composition.EndComposition(ec)
+        }
     }
 
     /// 清掉 `range` 上的底線，再依 `marks` 標上三種底線（D2）。

@@ -1,13 +1,14 @@
 //! 薄殼與引擎程序之間的連線：找不到引擎就啟動它、握手、轉送按鍵。
 //!
-//! 任何錯誤（連不上、版本不符、引擎中途結束）都讓連線進入停用狀態：之後的按鍵一律交還宿主，
-//! 宿主照常能打英文。自動重啟與逾時屬於後續 ticket。
+//! 任何錯誤（連不上、版本不符、引擎中途結束）都讓連線暫時停用：這時的按鍵一律交還宿主，
+//! 宿主照常能打英文。之後的按鍵會再試著連上：引擎中途結束時下一個鍵就試，
+//! 連線失敗後至少隔 `RETRY_COOLDOWN` 才再試，免得每個按鍵都卡在等引擎。逾時處理之後再加。
 
 use std::io;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ime_protocol::client::{Client, Handshake, pipe_name};
 use ime_protocol::{Effect, KeyEvent, Request, Response};
@@ -20,36 +21,93 @@ const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 /// 剛啟動的引擎要載入詞庫，給它一點時間建立 pipe。
 const SPAWN_WAIT: Duration = Duration::from_secs(3);
 
-pub enum Link {
-    Ready(Client),
-    /// 引擎版本不同，或連不上。中文停用，按鍵交還宿主。
+/// 連線失敗後，至少隔這麼久才再試一次。
+pub const RETRY_COOLDOWN: Duration = Duration::from_secs(5);
+
+/// 跟引擎一問一答；測試用假的引擎。
+pub trait Engine {
+    fn call(&mut self, req: &Request) -> io::Result<Response>;
+}
+
+impl Engine for Client {
+    fn call(&mut self, req: &Request) -> io::Result<Response> {
+        Client::call(self, req)
+    }
+}
+
+/// 連上引擎並建立輸入情境；連不上或版本不符時回傳 `None`。
+type Open<E> = Box<dyn FnMut() -> Option<E>>;
+
+enum State<E> {
+    /// 連著；記下連上的時刻，用來分辨偶發斷線和一啟動就當掉。
+    Connected { engine: E, since: Instant },
+    /// 斷了，按鍵交還宿主；到 `retry_at` 之後的下一個鍵再試著連。
+    Down { retry_at: Instant },
+    /// 不連、也不再試（文字服務已停用）。
     Off,
 }
 
+pub struct Link<E = Client> {
+    state: State<E>,
+    open: Open<E>,
+    /// 連線斷了、還沒被文字服務取走的通知。
+    dropped: bool,
+}
+
 impl Link {
-    /// 連上這個工作階段的引擎；還沒有引擎時從 `dir` 啟動一個。
-    pub fn connect(dir: &Path) -> Self {
-        match open(dir).and_then(greet) {
-            Ok(Some(client)) => Self::Ready(client),
-            Ok(None) | Err(_) => Self::Off,
-        }
+    /// 連上這個工作階段的引擎；還沒有引擎時從 `dir` 啟動一個。之後斷線會自己重連。
+    pub fn connect(dir: PathBuf, now: Instant) -> Self {
+        Self::new(
+            Box::new(move || open(&dir).and_then(greet).ok().flatten()),
+            now,
+        )
     }
 
-    pub fn test_key(&mut self, event: KeyEvent) -> bool {
+    /// 不連引擎、也不會再試：文字服務停用時用。
+    pub fn off() -> Self {
+        Self {
+            state: State::Off,
+            open: Box::new(|| None),
+            dropped: false,
+        }
+    }
+}
+
+impl<E: Engine> Link<E> {
+    /// 立刻試著連一次。
+    pub fn new(open: Open<E>, now: Instant) -> Self {
+        let mut link = Self {
+            state: State::Down { retry_at: now },
+            open,
+            dropped: false,
+        };
+        link.connected(now);
+        link
+    }
+
+    /// 上次取走之後，連線是否斷過。斷過時宿主裡的組字區已經和引擎對不上，要收掉。
+    pub fn take_dropped(&mut self) -> bool {
+        std::mem::take(&mut self.dropped)
+    }
+
+    pub fn test_key(&mut self, event: KeyEvent, now: Instant) -> bool {
         let req = Request::TestKey {
             context: CONTEXT,
             event,
         };
-        matches!(self.call(&req), Some(Response::TestKey { accepted: true }))
+        matches!(
+            self.call(&req, now),
+            Some(Response::TestKey { accepted: true })
+        )
     }
 
     /// 回傳 `None` 表示這個鍵交還宿主。
-    pub fn key(&mut self, event: KeyEvent) -> Option<Vec<Effect>> {
+    pub fn key(&mut self, event: KeyEvent, now: Instant) -> Option<Vec<Effect>> {
         let req = Request::Key {
             context: CONTEXT,
             event,
         };
-        match self.call(&req) {
+        match self.call(&req, now) {
             Some(Response::Effects(effects)) if !effects.contains(&Effect::PassThrough) => {
                 Some(effects)
             }
@@ -57,18 +115,48 @@ impl Link {
         }
     }
 
-    /// 丟掉引擎端的組字區（宿主結束了組字）。
-    pub fn reset(&mut self) {
-        self.call(&Request::Reset { context: CONTEXT });
+    /// 丟掉引擎端的組字區（宿主結束了組字）。沒連上時不必為此重連：新的連線本來就是空的。
+    pub fn reset(&mut self, now: Instant) {
+        if matches!(self.state, State::Connected { .. }) {
+            self.call(&Request::Reset { context: CONTEXT }, now);
+        }
     }
 
-    fn call(&mut self, req: &Request) -> Option<Response> {
-        let Self::Ready(client) = self else {
-            return None;
-        };
-        match client.call(req) {
+    /// 連著就回傳引擎；斷了而且到了可以再試的時候，先試著連一次。
+    fn connected(&mut self, now: Instant) -> Option<&mut E> {
+        if let State::Down { retry_at } = self.state {
+            if now < retry_at {
+                return None;
+            }
+            self.state = match (self.open)() {
+                Some(engine) => State::Connected { engine, since: now },
+                None => State::Down {
+                    retry_at: now + RETRY_COOLDOWN,
+                },
+            };
+        }
+        match &mut self.state {
+            State::Connected { engine, .. } => Some(engine),
+            _ => None,
+        }
+    }
+
+    fn call(&mut self, req: &Request, now: Instant) -> Option<Response> {
+        let resp = self.connected(now)?.call(req);
+        match resp {
             Ok(Response::Error(_)) | Err(_) => {
-                *self = Self::Off;
+                // 引擎中途結束或狀態錯亂：這個鍵交還宿主。用了一陣子才斷的，下一個鍵就重連；
+                // 剛連上就斷的多半是一啟動就當掉，等冷卻，免得每隔一個鍵就卡住宿主等引擎。
+                let State::Connected { since, .. } = self.state else {
+                    return None;
+                };
+                let retry_at = if now.duration_since(since) < RETRY_COOLDOWN {
+                    since + RETRY_COOLDOWN
+                } else {
+                    now
+                };
+                self.state = State::Down { retry_at };
+                self.dropped = true;
                 None
             }
             Ok(resp) => Some(resp),
@@ -111,4 +199,155 @@ fn spawn(exe: &Path) -> io::Result<()> {
     start(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
         .or_else(|_| start(CREATE_NO_WINDOW))
         .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use ime_protocol::{Key, Response};
+
+    use super::*;
+
+    /// 假引擎：每個按鍵都吃下並回一個空的效果；`dead` 之後每次呼叫都失敗。
+    struct Fake {
+        dead: Rc<Cell<bool>>,
+    }
+
+    impl Engine for Fake {
+        fn call(&mut self, _req: &Request) -> io::Result<Response> {
+            if self.dead.get() {
+                return Err(io::Error::other("引擎結束了"));
+            }
+            Ok(Response::Effects(vec![Effect::Commit(String::new())]))
+        }
+    }
+
+    /// 記錄連線次數；`up` 為假時連不上。
+    struct World {
+        up: Rc<Cell<bool>>,
+        dead: Rc<Cell<bool>>,
+        opens: Rc<Cell<u32>>,
+    }
+
+    impl World {
+        fn new(up: bool) -> Self {
+            Self {
+                up: Rc::new(Cell::new(up)),
+                dead: Rc::new(Cell::new(false)),
+                opens: Rc::new(Cell::new(0)),
+            }
+        }
+
+        fn link(&self, now: Instant) -> Link<Fake> {
+            let (up, dead, opens) = (self.up.clone(), self.dead.clone(), self.opens.clone());
+            Link::new(
+                Box::new(move || {
+                    opens.set(opens.get() + 1);
+                    up.get().then(|| {
+                        dead.set(false);
+                        Fake { dead: dead.clone() }
+                    })
+                }),
+                now,
+            )
+        }
+    }
+
+    fn a() -> KeyEvent {
+        KeyEvent::plain(Key::Char('a'))
+    }
+
+    #[test]
+    fn an_engine_that_was_not_up_is_retried_after_the_cooldown_but_not_before() {
+        let world = World::new(false);
+        let t0 = Instant::now();
+        let mut link = world.link(t0);
+        assert_eq!(world.opens.get(), 1);
+
+        world.up.set(true);
+        // 冷卻期間的按鍵交還宿主，也不再試著連線。
+        assert!(link.key(a(), t0 + Duration::from_secs(4)).is_none());
+        assert_eq!(world.opens.get(), 1);
+
+        assert!(link.key(a(), t0 + RETRY_COOLDOWN).is_some());
+        assert_eq!(world.opens.get(), 2);
+    }
+
+    #[test]
+    fn a_retry_that_fails_waits_another_cooldown() {
+        let world = World::new(false);
+        let t0 = Instant::now();
+        let mut link = world.link(t0);
+        assert!(!link.test_key(a(), t0 + RETRY_COOLDOWN));
+        assert_eq!(world.opens.get(), 2);
+        assert!(!link.test_key(a(), t0 + RETRY_COOLDOWN + Duration::from_secs(1)));
+        assert_eq!(world.opens.get(), 2);
+    }
+
+    #[test]
+    fn an_engine_that_dies_is_reconnected_on_the_next_key_without_waiting() {
+        let world = World::new(true);
+        let t0 = Instant::now();
+        let mut link = world.link(t0);
+        assert!(link.key(a(), t0).is_some());
+
+        // 用了一陣子之後引擎被結束：當下這個鍵交還宿主。
+        let later = t0 + RETRY_COOLDOWN;
+        world.dead.set(true);
+        assert!(link.key(a(), later).is_none());
+        // 下一個鍵立刻重連（新引擎），不用等冷卻。
+        assert!(link.key(a(), later).is_some());
+        assert_eq!(world.opens.get(), 2);
+    }
+
+    #[test]
+    fn an_engine_that_keeps_dying_right_after_connecting_waits_the_cooldown() {
+        let world = World::new(true);
+        let t0 = Instant::now();
+        let mut link = world.link(t0);
+        // 剛連上就當掉：不是偶發的斷線，不能每隔一個鍵就重啟一次引擎。
+        world.dead.set(true);
+        assert!(link.key(a(), t0 + Duration::from_secs(1)).is_none());
+        assert!(link.key(a(), t0 + Duration::from_secs(2)).is_none());
+        assert_eq!(world.opens.get(), 1);
+        assert!(
+            link.key(a(), t0 + Duration::from_secs(1) + RETRY_COOLDOWN)
+                .is_some()
+        );
+        assert_eq!(world.opens.get(), 2);
+    }
+
+    #[test]
+    fn a_dropped_connection_is_reported_once() {
+        let world = World::new(true);
+        let t0 = Instant::now() + RETRY_COOLDOWN;
+        let mut link = world.link(t0);
+        assert!(!link.take_dropped());
+        world.dead.set(true);
+        assert!(link.key(a(), t0 + RETRY_COOLDOWN).is_none());
+        // 文字服務要知道斷線了，才能把宿主裡已經對不上的組字區收掉。
+        assert!(link.take_dropped());
+        assert!(!link.take_dropped());
+    }
+
+    #[test]
+    fn resetting_a_disconnected_link_does_not_reconnect() {
+        let world = World::new(false);
+        let t0 = Instant::now();
+        let mut link = world.link(t0);
+        world.up.set(true);
+        link.reset(t0 + RETRY_COOLDOWN);
+        assert_eq!(world.opens.get(), 1);
+    }
+
+    #[test]
+    fn a_link_that_is_off_never_connects() {
+        let mut link = Link::off();
+        assert!(
+            link.key(a(), Instant::now() + RETRY_COOLDOWN * 10)
+                .is_none()
+        );
+    }
 }

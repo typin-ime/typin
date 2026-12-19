@@ -10,13 +10,15 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
     DeleteObject,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::TextServices::{
     GUID_LBI_INPUTMODE, ITfLangBarItem_Impl, ITfLangBarItemButton, ITfLangBarItemButton_Impl,
     ITfLangBarItemSink, ITfMenu, ITfSource, ITfSource_Impl, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT,
     TF_LBI_ICON, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_TEXT, TF_LBI_TOOLTIP, TfLBIClick,
 };
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO, SM_CXSMICON};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateIconIndirect, FindWindowW, HICON, ICONINFO, SM_CXSMICON,
+};
 use windows_core::{BOOL, BSTR, Error, GUID, IUnknown, Interface, Ref, Result, implement, w};
 use windows_numerics::Vector2;
 use windows_registry::CURRENT_USER;
@@ -70,13 +72,20 @@ pub fn taskbar_dark() -> bool {
 
 /// 這台電腦工作列小圖示的邊長（像素）。
 pub fn icon_size() -> i32 {
-    // SAFETY: 都沒有前置條件。
-    unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.max(16)
+    // SAFETY: 只查詢工作列的 DPI。宿主可能未感知 DPI，直接問宿主會得到 96。
+    unsafe {
+        let dpi = FindWindowW(w!("Shell_TrayWnd"), None)
+            .ok()
+            .map(|hwnd| GetDpiForWindow(hwnd))
+            .filter(|&dpi| dpi != 0)
+            .unwrap_or_else(|| GetDpiForSystem());
+        GetSystemMetricsForDpi(SM_CXSMICON, dpi).max(16)
+    }
 }
 
 /// 畫出指示器圖示：`size × size` 像素，BGRA、預乘 alpha、由上而下。
 ///
-/// 平常字佔小圖示的 14/16、置中（mockup 的字級）。降級時 mockup 把警示三角畫在 32 寬按鈕裡、
+/// 平常字形置中，比微軟注音的工作列模式圖示略小。降級時 mockup 把警示三角畫在 32 寬按鈕裡、
 /// 字的右下外側，但工作列只給一個正方形小圖示：字縮成 11/16 靠左上，三角 9/16 貼右下，
 /// 重疊的一角挖空一圈，兩個形狀都認得出來。
 pub fn render(factories: &Factories, look: Look, size: i32, dark: bool) -> Result<Canvas> {
@@ -87,7 +96,7 @@ pub fn render(factories: &Factories, look: Look, size: i32, dark: bool) -> Resul
         (Color::rgb(0x1b1b1b), Color::rgb(0x9d5d00))
     };
     let mut glyph = Canvas::new(factories, size, size)?;
-    let word_size = if look.degraded { 11.0 } else { 14.0 };
+    let word_size = if look.degraded { 11.0 } else { 16.0 };
     let word = factories.format(
         &[w!("Microsoft JhengHei UI"), w!("Microsoft JhengHei")],
         s * word_size / 16.0,

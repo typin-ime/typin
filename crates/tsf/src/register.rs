@@ -70,7 +70,7 @@ pub fn register(dll: &Path) -> Result<()> {
             &PROFILE,
             &wide(DISPLAY_NAME),
             &wide(&dll),
-            0,
+            0, // DLL 的第一組圖示是輸入法識別用的「ㄅ」。
             HKL::default(),
             0,
             true,

@@ -26,7 +26,7 @@ use crate::dict::Dictionary;
 use crate::keyboard::{KeyResult, SyllableEditor};
 use crate::syllable::Syllable;
 use crate::symbols::SymbolTable;
-use crate::user_dict::{LayeredDict, NoopUserDict, UserDict};
+use crate::user_dict::{LayeredDict, NoopUserDict, UserDict, UserDictData};
 
 /// 組字區最多容納的音節數；超過時自動送出最前面的一段。
 pub const MAX_SYLLABLES: usize = 40;
@@ -255,6 +255,9 @@ enum Picker {
 pub struct Composer<D> {
     dict: D,
     symbols: Arc<SymbolTable>,
+    /// 詞包層，由下而上疊在基礎模型之上（ADR 0012）。
+    packs: Vec<Arc<UserDictData>>,
+    /// 使用者層，疊在所有詞包之上（ADR 0006）。
     user_dict: Arc<dyn UserDict>,
     editor: SyllableEditor,
     lattice: Lattice,
@@ -285,6 +288,7 @@ impl<D: Dictionary> Composer<D> {
         Self {
             dict,
             symbols,
+            packs: Vec::new(),
             user_dict,
             editor: SyllableEditor::new(),
             lattice: Lattice::new(),
@@ -298,6 +302,19 @@ impl<D: Dictionary> Composer<D> {
     pub fn with_user_dict(mut self, user_dict: Arc<dyn UserDict>) -> Self {
         self.user_dict = user_dict;
         self
+    }
+
+    /// 在目前最上面的詞包之上再掛一層詞包；使用者層永遠在所有詞包之上。
+    pub fn with_phrase_pack(mut self, pack: Arc<UserDictData>) -> Self {
+        self.packs.push(pack);
+        self
+    }
+
+    /// 這一刻的詞庫層（由下而上：詞包、使用者層快照），供 [`LayeredDict::stacked`] 疊在基礎模型上。
+    fn layers(&self) -> Vec<Arc<UserDictData>> {
+        let mut layers = self.packs.clone();
+        layers.push(self.user_dict.snapshot());
+        layers
     }
 
     pub fn dictionary(&self) -> &D {
@@ -445,14 +462,14 @@ impl<D: Dictionary> Composer<D> {
                 // 先刪未完成的注音符號，沒有時刪游標前的音節。
                 if !self.editor.backspace() && self.cursor > 0 {
                     self.cursor -= 1;
-                    let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+                    let dict = LayeredDict::stacked(&self.dict, self.layers());
                     self.lattice.remove(&dict, self.cursor);
                     self.refresh();
                 }
                 self.snapshot()
             }
             Key::Delete => {
-                let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+                let dict = LayeredDict::stacked(&self.dict, self.layers());
                 if self.lattice.remove(&dict, self.cursor).is_some() {
                     self.refresh();
                 }
@@ -629,7 +646,7 @@ impl<D: Dictionary> Composer<D> {
         self.picker = None;
         self.user_dict.add_phrase(syllables, text);
         let start = self.cursor - syllables.len();
-        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
         self.lattice.rebuild(&dict);
         self.lattice.pin(&dict, start, syllables.len(), text);
         self.refresh();
@@ -651,7 +668,7 @@ impl<D: Dictionary> Composer<D> {
         if !self.user_dict.remove_phrase(&span, &c.text) {
             self.user_dict.hide_phrase(&span, &c.text);
         }
-        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
         self.lattice.rebuild(&dict);
         self.refresh();
         let items = self.candidate_items();
@@ -673,7 +690,7 @@ impl<D: Dictionary> Composer<D> {
             return;
         };
         let c = &list.items[index];
-        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
         if self.lattice.pin(&dict, c.start, c.syllables, &c.text) {
             self.refresh();
             self.cursor = (c.start + c.syllables).min(self.lattice.len());
@@ -698,7 +715,7 @@ impl<D: Dictionary> Composer<D> {
         let len = syllables.len();
         let at_end = self.cursor >= len;
         let room = if at_end { len } else { len - self.cursor };
-        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
         let mut items = Vec::new();
         for n in (1..=room.min(MAX_WORD_SYLLABLES)).rev() {
             let start = if at_end { len - n } else { self.cursor };
@@ -746,7 +763,7 @@ impl<D: Dictionary> Composer<D> {
         let best = self.lattice.best();
         let best_text: String = best.iter().map(|s| s.text.as_str()).collect();
         let mut alternatives = vec![best];
-        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
         for h in self.lattice.n_best(&dict, MAX_ALTERNATIVES) {
             if alternatives.len() == MAX_ALTERNATIVES {
                 break;
@@ -765,7 +782,7 @@ impl<D: Dictionary> Composer<D> {
         match self.editor.key(c) {
             KeyResult::Absorbed => self.snapshot(),
             KeyResult::Completed(syllable) => {
-                let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+                let dict = LayeredDict::stacked(&self.dict, self.layers());
                 self.lattice.insert(&dict, self.cursor, syllable);
                 self.inserted()
             }
@@ -776,7 +793,7 @@ impl<D: Dictionary> Composer<D> {
     /// 游標處插入一個不參與注音選字的字元（英數或全形英數）。
     fn insert_literal(&mut self, c: char) -> Vec<Effect> {
         self.picker = None;
-        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
         self.lattice.insert_literal(&dict, self.cursor, c);
         self.inserted()
     }
@@ -784,10 +801,10 @@ impl<D: Dictionary> Composer<D> {
     /// 從符號表選定符號：插進組字區並關掉符號表。
     fn insert_symbol(&mut self, symbol: &str) -> Vec<Effect> {
         self.picker = None;
-        let user = self.user_dict.snapshot();
+        let layers = self.layers();
         let mut effects = Vec::new();
         for c in symbol.chars() {
-            let dict = LayeredDict::new(&self.dict, Arc::clone(&user));
+            let dict = LayeredDict::stacked(&self.dict, layers.clone());
             self.lattice.insert_literal(&dict, self.cursor, c);
             self.cursor += 1;
             self.refresh();
@@ -842,7 +859,7 @@ impl<D: Dictionary> Composer<D> {
 
     fn commit_first_segment(&mut self) -> Effect {
         let first = self.segments.remove(0);
-        let dict = LayeredDict::new(&self.dict, self.user_dict.snapshot());
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
         self.lattice.drain_front(&dict, first.syllables);
         self.cursor = self.cursor.saturating_sub(first.syllables);
         self.refresh();
@@ -2120,6 +2137,95 @@ mod tests {
         // 重新輸入後，被隱藏的「版本」不再成為首選。
         let eff = press(&mut c, "1031p3");
         assert_eq!(preedit(&eff).text(), "坂本");
+    }
+
+    /// 測試用詞包：格式沿用使用者詞庫（ADR 0012），唯讀。
+    fn test_pack(words: &[(&str, &str)]) -> Arc<crate::user_dict::UserDictData> {
+        let mut data = crate::user_dict::UserDictData::new();
+        for (zhuyin, text) in words {
+            data.insert_added(syl(zhuyin), (*text).to_owned());
+        }
+        Arc::new(data)
+    }
+
+    #[test]
+    fn phrase_pack_sits_between_base_model_and_user_layer() {
+        let bytes = user_dict_fixture_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let user = Arc::new(crate::user_dict::MemoryUserDict::new());
+        let mut c = Composer::new(dict)
+            .with_phrase_pack(test_pack(&[("ㄅㄢˇ ㄅㄣˇ", "坂本")]))
+            .with_user_dict(Arc::clone(&user) as Arc<dyn UserDict>);
+
+        // 詞包疊在基礎模型之上：同音的「坂本」勝過基礎首選「版本」。
+        let eff = press(&mut c, "1031p3");
+        assert_eq!(preedit(&eff).text(), "坂本");
+        let eff = c.key(Key::Down);
+        assert_eq!(texts(candidates(&eff).unwrap())[..2], ["坂本", "版本"]);
+        c.reset();
+
+        // 使用者層在最上面：使用者加的「阪本」再勝過詞包的「坂本」。
+        user.add_phrase(&syl("ㄅㄢˇ ㄅㄣˇ"), "阪本");
+        let eff = press(&mut c, "1031p3");
+        assert_eq!(preedit(&eff).text(), "阪本");
+        let eff = c.key(Key::Down);
+        assert_eq!(
+            texts(candidates(&eff).unwrap())[..3],
+            ["阪本", "坂本", "版本"]
+        );
+        c.reset();
+
+        // 使用者層也能隱藏詞包的詞：刪掉自己的「阪本」、再隱藏「坂本」，回到基礎首選。
+        press(&mut c, "1031p3");
+        c.key(Key::Down);
+        let eff = c.key(shift_delete());
+        assert_eq!(preedit(&eff).text(), "坂本");
+        let eff = c.key(shift_delete());
+        assert_eq!(preedit(&eff).text(), "版本");
+        assert!(!texts(candidates(&eff).unwrap()).contains(&"坂本"));
+    }
+
+    #[test]
+    fn phrase_pack_bonus_is_capped() {
+        let bytes = user_dict_fixture_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let plain = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        // 同音詞「坂本」、跨詞界重疊音節詞「天版」與基礎詞庫沒有的「欣酷音」。
+        let pack = test_pack(&[
+            ("ㄅㄢˇ ㄅㄣˇ", "坂本"),
+            ("ㄊㄧㄢ ㄅㄢˇ", "天版"),
+            ("ㄒㄧㄣ ㄎㄨˋ ㄧㄣ", "欣酷音"),
+        ]);
+        let with_pack = Composer::new(dict).with_phrase_pack(pack);
+
+        let decode = |mut c: Composer<BaseDict<'_>>| -> Vec<String> {
+            ["rup wu0 1031p3", "su3cl3", "g4t;3", "1031p3", "vup dj4up "]
+                .iter()
+                .map(|keys| {
+                    let mut last = Vec::new();
+                    for ch in keys.chars() {
+                        last = if ch == ' ' {
+                            c.key(Key::Space)
+                        } else {
+                            c.key(Key::Char(ch))
+                        };
+                    }
+                    let text = preedit(&last).text();
+                    c.reset();
+                    text
+                })
+                .collect()
+        };
+        assert_eq!(
+            decode(plain),
+            ["今天版本", "你好", "市場", "版本", "心庫因"]
+        );
+        // 單獨打時詞包的詞出得來，但加分有上限：強 bigram 脈絡「今天版本」不被改成
+        // 「今天坂本」或「今／天版／本」，無關的句子也不變（ADR 0006、0012）。
+        assert_eq!(
+            decode(with_pack),
+            ["今天版本", "你好", "市場", "坂本", "欣酷音"]
+        );
     }
 
     #[test]

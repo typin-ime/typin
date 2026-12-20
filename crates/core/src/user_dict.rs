@@ -1,7 +1,8 @@
-//! 使用者詞庫介面與疊加詞庫（ADR 0006）。
+//! 使用者詞庫介面與疊加詞庫（ADR 0006、0012）。
 //!
-//! 基礎詞庫永不修改；使用者加的詞以有上限的加分疊加在基礎模型之上，
-//! 隱藏的基礎詞則不再作為候選或首選。檔案格式與持久化在 `ime-learn`。
+//! 基礎詞庫永不修改；詞包與使用者加的詞依序以有上限的加分疊加在基礎模型之上
+//! （基礎模型 → 詞包 → 使用者層），被隱藏的詞則不再作為候選或首選。
+//! 檔案格式與持久化在 `ime-learn`。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
@@ -210,72 +211,110 @@ impl UserDict for MemoryUserDict {
     }
 }
 
-/// 把使用者詞庫快照以有上限的加分疊加在唯讀基礎詞庫之上。
+/// 每層在疊加詞庫中的 `WordId` 區段寬度：第 k 層的詞編號為
+/// `USER_WORD_ID_BASE + k * LAYER_ID_SPAN + 層內編號`。只有使用者層時與原本的編號相同。
+const LAYER_ID_SPAN: u32 = 1 << 24;
+
+/// 疊加詞庫最多可掛的層數（詞包加上使用者層）。
+pub const MAX_LAYERS: usize = ((u32::MAX - USER_WORD_ID_BASE) / LAYER_ID_SPAN + 1) as usize;
+
+/// 依序把各層詞庫以有上限的加分疊加在唯讀基礎模型之上（ADR 0006、0012）：
+/// 基礎模型 → 詞包（任意多層）→ 使用者層。每一層都把下面各層疊好的結果當成「基礎」，
+/// 以同一套上限加分、隱藏規則疊上去，所以上層的詞排在同音的下層詞之前，
+/// 上層也能隱藏下層（含詞包）的詞。詞包格式沿用使用者詞庫，因此每層都是 [`UserDictData`]。
 pub struct LayeredDict<'a, D> {
     base: &'a D,
-    user: Arc<UserDictData>,
+    /// 由下而上：詞包在前，使用者層在最後。
+    layers: Vec<Arc<UserDictData>>,
 }
 
 impl<'a, D> LayeredDict<'a, D> {
+    /// 只有使用者層。
     pub fn new(base: &'a D, user: Arc<UserDictData>) -> Self {
-        Self { base, user }
+        Self::stacked(base, vec![user])
     }
+
+    /// 由下而上疊加多層（最後一層為使用者層）。
+    pub fn stacked(base: &'a D, layers: Vec<Arc<UserDictData>>) -> Self {
+        assert!(
+            layers.len() <= MAX_LAYERS,
+            "too many dictionary layers: {}",
+            layers.len()
+        );
+        Self { base, layers }
+    }
+
+    fn layer_word_id(&self, layer: usize, local: WordId) -> WordId {
+        let idx = local.0 - USER_WORD_ID_BASE;
+        debug_assert!(idx < LAYER_ID_SPAN, "layer word index overflow");
+        WordId(USER_WORD_ID_BASE + layer as u32 * LAYER_ID_SPAN + idx)
+    }
+}
+
+/// 把一層疊在下面各層的結果 `below` 之上。
+fn apply_layer<'s>(
+    layer: &'s UserDictData,
+    syllables: &[Syllable],
+    below: Vec<Phrase<'s>>,
+    word_id: impl Fn(&str) -> WordId,
+) -> Vec<Phrase<'s>> {
+    if layer.is_empty() {
+        return below;
+    }
+    let layer_texts = layer.phrases(syllables);
+    let mut out: Vec<Phrase<'s>> = below
+        .iter()
+        .copied()
+        .filter(|p| !layer.is_hidden(syllables, p.text))
+        .collect();
+
+    if syllables.len() == 1 && out.is_empty() && layer_texts.is_empty() && !below.is_empty() {
+        return below
+            .into_iter()
+            .map(|mut p| {
+                p.log_prob += HIDDEN_FALLBACK_PENALTY;
+                p
+            })
+            .collect();
+    }
+
+    if layer_texts.is_empty() {
+        return out;
+    }
+
+    let top_below = out
+        .iter()
+        .map(phrase_score)
+        .max_by(|a, b| a.total_cmp(b))
+        .map(|s| s as f32);
+
+    let layer_score = match top_below {
+        Some(top) if top >= USER_SCORE_CAP => top + 0.05,
+        Some(top) => (top + USER_BOOST).min(USER_SCORE_CAP),
+        None => NOVEL_USER_SCORE,
+    };
+
+    out.retain(|p| !layer_texts.iter().any(|u| u == p.text));
+    for text in layer_texts {
+        out.push(Phrase {
+            word: word_id(text),
+            text: text.as_str(),
+            log_prob: layer_score,
+            variant: Variant::Primary,
+        });
+    }
+    out.sort_by(|a, b| phrase_score(b).total_cmp(&phrase_score(a)));
+    out
 }
 
 impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
     fn phrases(&self, syllables: &[Syllable]) -> Vec<Phrase<'_>> {
-        let base_phrases = self.base.phrases(syllables);
-        if self.user.is_empty() {
-            return base_phrases;
-        }
-        let user_texts = self.user.phrases(syllables);
-        let mut out: Vec<Phrase<'_>> = base_phrases
-            .iter()
-            .copied()
-            .filter(|p| !self.user.is_hidden(syllables, p.text))
-            .collect();
-
-        if syllables.len() == 1
-            && out.is_empty()
-            && user_texts.is_empty()
-            && !base_phrases.is_empty()
-        {
-            out = base_phrases
-                .into_iter()
-                .map(|mut p| {
-                    p.log_prob += HIDDEN_FALLBACK_PENALTY;
-                    p
-                })
-                .collect();
-            return out;
-        }
-
-        if user_texts.is_empty() {
-            return out;
-        }
-
-        let top_base = out
-            .iter()
-            .map(phrase_score)
-            .max_by(|a, b| a.total_cmp(b))
-            .map(|s| s as f32);
-
-        let user_score = match top_base {
-            Some(top) if top >= USER_SCORE_CAP => top + 0.05,
-            Some(top) => (top + USER_BOOST).min(USER_SCORE_CAP),
-            None => NOVEL_USER_SCORE,
-        };
-
-        out.retain(|p| !user_texts.iter().any(|u| u == p.text));
-        for text in user_texts {
-            out.push(Phrase {
-                word: self.user.word_id(text),
-                text: text.as_str(),
-                log_prob: user_score,
-                variant: Variant::Primary,
+        let mut out = self.base.phrases(syllables);
+        for (k, layer) in self.layers.iter().enumerate() {
+            out = apply_layer(layer, syllables, out, |text| {
+                self.layer_word_id(k, layer.word_id(text))
             });
         }
-        out.sort_by(|a, b| phrase_score(b).total_cmp(&phrase_score(a)));
         out
     }
 
@@ -288,7 +327,10 @@ impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
 
     fn word(&self, id: WordId) -> &str {
         if id.0 >= USER_WORD_ID_BASE {
-            self.user.word(id)
+            let offset = id.0 - USER_WORD_ID_BASE;
+            let layer = (offset / LAYER_ID_SPAN) as usize;
+            let local = WordId(USER_WORD_ID_BASE + offset % LAYER_ID_SPAN);
+            self.layers[layer].word(local)
         } else {
             self.base.word(id)
         }

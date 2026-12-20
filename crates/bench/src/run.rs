@@ -113,6 +113,9 @@ pub fn type_sentence<D: Dictionary + Copy>(
     sentence: &Sentence,
 ) -> Outcome {
     let mut composer = Composer::new(dict);
+    for pack in &layers.packs {
+        composer = composer.with_phrase_pack(Arc::clone(pack));
+    }
     if let Some(user) = &layers.user {
         composer = composer.with_user_dict(Arc::new(FrozenUserDict(Arc::clone(user))));
     }
@@ -574,7 +577,44 @@ mod tests {
         data.insert_added(syl("ㄕˋ"), "市".into());
         Layers {
             user: Some(Arc::new(data)),
+            ..Default::default()
         }
+    }
+
+    fn layer(words: &[(&str, &str)]) -> Arc<UserDictData> {
+        let mut data = UserDictData::new();
+        for (zhuyin, text) in words {
+            data.insert_added(syl(zhuyin), (*text).into());
+        }
+        Arc::new(data)
+    }
+
+    #[test]
+    fn packs_from_config_sit_between_base_and_user_layer() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let s = sentence("b", Status::Verified, "市", "ㄕˋ");
+
+        // 詞包疊在基礎模型之上：詞包的「市」勝過基礎首選「是」。
+        let with_pack = Layers {
+            packs: vec![layer(&[("ㄕˋ", "市")])],
+            ..Default::default()
+        };
+        assert_eq!(type_sentence(dict, &with_pack, &s).got, "市");
+
+        // 後列的詞包在上面：第二個詞包的「示」勝過第一個詞包的「市」。
+        let two_packs = Layers {
+            packs: vec![layer(&[("ㄕˋ", "市")]), layer(&[("ㄕˋ", "示")])],
+            ..Default::default()
+        };
+        assert_eq!(type_sentence(dict, &two_packs, &s).got, "示");
+
+        // 使用者層永遠在所有詞包之上。
+        let with_user = Layers {
+            user: Some(layer(&[("ㄕˋ", "士")])),
+            ..two_packs
+        };
+        assert_eq!(type_sentence(dict, &with_user, &s).got, "士");
     }
 
     #[test]

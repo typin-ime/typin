@@ -10,7 +10,7 @@
 //! {
 //!   "name": "一個月學習之後",
 //!   "dict": "data/base.dict",
-//!   "packs": [],
+//!   "packs": ["data/packs/anime.txt", "data/packs/places.txt"],
 //!   "user_dict": "data/bench/user-after-a-month.txt"
 //! }
 //! ```
@@ -32,8 +32,8 @@ pub struct EngineConfig {
     /// 基礎詞庫檔；省略時用命令列的 `--dict`（預設 `data/base.dict`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dict: Option<String>,
-    /// 詞包，依序疊在基礎模型之上、使用者層之下（GLOSSARY「詞包」）。
-    /// 詞庫分層完成前只能是空的。
+    /// 詞包檔，依序疊在基礎模型之上、使用者層之下（GLOSSARY「詞包」）：先列的在下面，
+    /// 後列的同音詞排在前面。格式目前沿用使用者詞庫（`ime-learn`），評測期間唯讀。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packs: Vec<String>,
     /// 使用者層的狀態：`ime-learn` 格式的使用者詞庫檔。評測期間唯讀，每一句都從同一個狀態開始。
@@ -63,30 +63,39 @@ impl EngineConfig {
 
     /// 載入基礎詞庫以外要掛上組字狀態機的東西。
     pub fn load_layers(&self) -> Result<Layers, String> {
-        if !self.packs.is_empty() {
+        // 使用者層也佔一層；超過上限時組字狀態機會 panic，所以在這裡先擋下。
+        let max_packs = ime_core::user_dict::MAX_LAYERS - 1;
+        if self.packs.len() > max_packs {
             return Err(format!(
-                "組態 {}：詞包要等詞庫分層完成才能掛上（packs = {:?}）",
-                self.name, self.packs
+                "組態 {}：最多 {max_packs} 個詞包，指定了 {} 個",
+                self.name,
+                self.packs.len()
             ));
         }
-        let user = match &self.user_dict {
-            None => None,
-            Some(path) => {
-                let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-                let data =
-                    ime_learn::parse_user_dict_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
-                Some(Arc::new(data))
-            }
-        };
-        Ok(Layers { user })
+        let packs = self
+            .packs
+            .iter()
+            .map(|path| load_layer_file(path))
+            .collect::<Result<_, _>>()?;
+        let user = self.user_dict.as_deref().map(load_layer_file).transpose()?;
+        Ok(Layers { packs, user })
     }
+}
+
+/// 讀一個詞包或使用者層檔（兩者目前都用 `ime-learn` 的使用者詞庫格式，ADR 0012）。
+fn load_layer_file(path: &str) -> Result<Arc<UserDictData>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let data = ime_learn::parse_user_dict_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    Ok(Arc::new(data))
 }
 
 /// 組態載入後、基礎詞庫以外要掛上組字狀態機的東西。預設值什麼都不掛。
 ///
-/// 詞庫分層完成後，詞包在這裡多一個欄位，由 [`crate::run::type_sentence`] 交給組字狀態機。
+/// 由 [`crate::run::type_sentence`] 依序交給組字狀態機：基礎模型 → 詞包 → 使用者層。
 #[derive(Debug, Clone, Default)]
 pub struct Layers {
+    /// 詞包，由下而上（組態裡先列的在下面）。
+    pub packs: Vec<Arc<UserDictData>>,
     /// 使用者層的快照；`None` 等於空的使用者層（`Composer::new` 的預設）。
     pub user: Option<Arc<UserDictData>>,
 }
@@ -123,6 +132,7 @@ mod tests {
         assert_eq!(EngineConfig::parse("{}").unwrap(), EngineConfig::default());
         let layers = EngineConfig::default().load_layers().unwrap();
         assert!(layers.user.is_none());
+        assert!(layers.packs.is_empty());
     }
 
     #[test]
@@ -141,11 +151,61 @@ mod tests {
         );
     }
 
+    fn temp_file(tag: &str, text: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("ime-bench-{tag}-{}.txt", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
     #[test]
-    fn packs_wait_for_layer_stack() {
-        let c = EngineConfig::parse(r#"{"name": "全部詞包", "packs": ["anime"]}"#).unwrap();
+    fn packs_load_in_listed_order() {
+        let anime = temp_file("pack-anime", "坂本 ㄅㄢˇ ㄅㄣˇ\n");
+        let places = temp_file("pack-places", "阪本 ㄅㄢˇ ㄅㄣˇ\n");
+        let c = EngineConfig {
+            packs: vec![anime.display().to_string(), places.display().to_string()],
+            ..Default::default()
+        };
+        let layers = c.load_layers();
+        std::fs::remove_file(&anime).unwrap();
+        std::fs::remove_file(&places).unwrap();
+        let layers = layers.unwrap();
+        let banben: Vec<Syllable> = vec!["ㄅㄢˇ".parse().unwrap(), "ㄅㄣˇ".parse().unwrap()];
+        let words: Vec<&str> = layers
+            .packs
+            .iter()
+            .map(|p| p.phrases(&banben)[0].as_str())
+            .collect();
+        assert_eq!(words, ["坂本", "阪本"], "bottom pack first");
+        assert!(layers.user.is_none());
+    }
+
+    #[test]
+    fn too_many_packs_is_an_error_not_a_panic() {
+        let c = EngineConfig {
+            packs: vec!["x.txt".into(); ime_core::user_dict::MAX_LAYERS],
+            ..Default::default()
+        };
         let err = c.load_layers().unwrap_err();
-        assert!(err.contains("#52"), "{err}");
+        assert!(err.contains("最多"), "{err}");
+    }
+
+    #[test]
+    fn missing_or_corrupt_pack_is_an_error() {
+        let c = EngineConfig {
+            packs: vec!["does/not/exist.txt".into()],
+            ..Default::default()
+        };
+        let err = c.load_layers().unwrap_err();
+        assert!(err.contains("does/not/exist.txt"), "{err}");
+
+        let bad = temp_file("pack-bad", "坂本 ban3 ben3\n");
+        let c = EngineConfig {
+            packs: vec![bad.display().to_string()],
+            ..Default::default()
+        };
+        let err = c.load_layers();
+        std::fs::remove_file(&bad).unwrap();
+        assert!(err.is_err(), "a corrupt pack must not load silently");
     }
 
     #[test]

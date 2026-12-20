@@ -92,7 +92,7 @@ cargo run --release -p ime-bench -- run --config data/bench/user-layer.json
 {
   "name": "一個月學習之後",
   "dict": "data/base.dict",
-  "packs": [],
+  "packs": ["data/packs/anime.txt", "data/packs/places.txt"],
   "user_dict": "data/bench/user-after-a-month.txt"
 }
 ```
@@ -101,9 +101,11 @@ cargo run --release -p ime-bench -- run --config data/bench/user-layer.json
 |---|---|
 | `name` | 顯示用名稱；省略時用組態檔路徑 |
 | `dict` | 基礎詞庫檔；省略時用 `--dict`（預設 `data/base.dict`） |
-| `packs` | 要掛上的詞包，依序疊在基礎模型之上、使用者層之下。詞庫分層完成前只能是空的，否則報錯 |
+| `packs` | 要掛上的詞包檔，依序疊在基礎模型之上、使用者層之下：先列的在下面，後列的同音詞排在前面。格式目前沿用使用者詞庫檔（見下）。檔案不存在或格式錯誤時報錯 |
 | `user_dict` | 使用者層的狀態，格式同引擎的使用者詞庫檔（`ime-learn`）。評測期間唯讀，每一句都從同一個狀態開始 |
 
+- 詞包與使用者層檔都是 UTF-8 純文字，一行一詞：`詞彙 音節1 音節2 ...`（例：`坂本 ㄅㄢˇ ㄅㄣˇ`），`#` 開頭為註解，`-詞彙 音節...` 表示隱藏下層的詞。評測期間都是唯讀的。
+- 詞包的加分有上限（ADR 0012）：詞包的「坂本」單獨打時會勝過「版本」，但在「版本更新了」這種有強 bigram 脈絡的句子裡不會。
 - 所有欄位都可省略；`{}` 等於不指定組態。未知的欄位會報錯，避免打錯字卻默默跑了預設組態。
 - 路徑相對於執行 `ime-bench` 的目錄。
 - 容錯開關等選項在功能完成時加入新欄位；每句的周邊文字屬於評測句本身（上下文評測集），不放在組態裡。

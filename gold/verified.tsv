@@ -1,0 +1,63 @@
+# 黃金集：人工校對注音
+# 總句數：59
+# 來源分布：commonvoice-zh-TW/chatlogs.txt=12, commonvoice-zh-TW/lms.txt=12, commonvoice-zh-TW/sentence-collector.txt=12, commonvoice-zh-TW/setences.txt=12, commonvoice-zh-TW/taipei_city_gov.txt=11
+# 欄位：id	status	text	zhuyin	source	note
+g-c999c134946c	verified	目前課表還找不到上課資料	ㄇㄨˋ ㄑㄧㄢˊ ㄎㄜˋ ㄅㄧㄠˇ ㄏㄞˊ ㄓㄠˇ ㄅㄨˋ ㄉㄠˋ ㄕㄤˋ ㄎㄜˋ ㄗ ㄌㄧㄠˋ	commonvoice-zh-TW/chatlogs.txt
+g-4c9a04b9c8d0	verified	顏水龍出生於台南下營	ㄧㄢˊ ㄕㄨㄟˇ ㄌㄨㄥˊ ㄔㄨ ㄕㄥ ㄩˊ ㄊㄞˊ ㄋㄢˊ ㄒㄧㄚˋ ㄧㄥˊ	commonvoice-zh-TW/lms.txt
+g-56cf069cafd6	verified	伊拉橋	ㄧ ㄌㄚ ㄑㄧㄠˊ	commonvoice-zh-TW/sentence-collector.txt
+g-34124a365576	verified	加強保護少年	ㄐㄧㄚ ㄑㄧㄤˊ ㄅㄠˇ ㄏㄨˋ ㄕㄠˋ ㄋㄧㄢˊ	commonvoice-zh-TW/setences.txt
+g-17dfe3c7af8b	verified	這是國家一級古蹟	ㄓㄜˋ ㄕˋ ㄍㄨㄛˊ ㄐㄧㄚ ㄧ ㄐㄧˊ ㄍㄨˇ ㄐㄧ	commonvoice-zh-TW/taipei_city_gov.txt
+g-a45b9b31c149	verified	推動產業化	ㄊㄨㄟ ㄉㄨㄥˋ ㄔㄢˇ ㄧㄝˋ ㄏㄨㄚˋ	commonvoice-zh-TW/chatlogs.txt
+g-8a4bc145d1cf	verified	反正這件事情還不急	ㄈㄢˇ ㄓㄥˋ ㄓㄜˋ ㄐㄧㄢˋ ㄕˋ ㄑㄧㄥˊ ㄏㄞˊ ㄅㄨˋ ㄐㄧˊ	commonvoice-zh-TW/lms.txt
+g-b244e9939284	verified	員林光明街	ㄩㄢˊ ㄌㄧㄣˊ ㄍㄨㄤ ㄇㄧㄥˊ ㄐㄧㄝ	commonvoice-zh-TW/sentence-collector.txt
+g-28bc8ce8f0bc	verified	快點啊他有點惱	ㄎㄨㄞˋ ㄉㄧㄢˇ ㄚ ㄊㄚ ㄧㄡˇ ㄉㄧㄢˇ ㄋㄠˇ	commonvoice-zh-TW/setences.txt
+g-4750e5612674	verified	像論壇就需要持續進行	ㄒㄧㄤˋ ㄌㄨㄣˋ ㄊㄢˊ ㄐㄧㄡˋ ㄒㄩ ㄧㄠ ㄔˊ ㄒㄩˋ ㄐㄧㄣˋ ㄒㄧㄥˊ	commonvoice-zh-TW/taipei_city_gov.txt
+g-2d8a6c4c3f51	verified	雖然有點綠	ㄙㄨㄟ ㄖㄢˊ ㄧㄡˇ ㄉㄧㄢˇ ㄌㄩˋ	commonvoice-zh-TW/chatlogs.txt
+g-ab4a2b5da52b	verified	無論是過去的經典作品	ㄨˊ ㄌㄨㄣˋ ㄕˋ ㄍㄨㄛˋ ㄑㄩˋ ㄉㄜ˙ ㄐㄧㄥ ㄉㄧㄢˇ ㄗㄨㄛˋ ㄆㄧㄣˇ	commonvoice-zh-TW/lms.txt
+g-6be9efbfab28	verified	我們應該不能幫人家開放	ㄨㄛˇ ㄇㄣ˙ ㄧㄥ ㄍㄞ ㄅㄨˋ ㄋㄥˊ ㄅㄤ ㄖㄣˊ ㄐㄧㄚ ㄎㄞ ㄈㄤˋ	commonvoice-zh-TW/sentence-collector.txt
+g-92f92bd32753	verified	味增炒牛舌	ㄨㄟˋ ㄗㄥ ㄔㄠˇ ㄋㄧㄡˊ ㄕㄜˊ	commonvoice-zh-TW/setences.txt
+g-1577afd5703b	verified	整宅改建	ㄓㄥˇ ㄓㄞˊ ㄍㄞˇ ㄐㄧㄢˋ	commonvoice-zh-TW/taipei_city_gov.txt
+g-662cd3c6e90c	verified	精準醫療的發展趨勢	ㄐㄧㄥ ㄓㄨㄣˇ ㄧ ㄌㄧㄠˊ ㄉㄜ˙ ㄈㄚ ㄓㄢˇ ㄑㄩ ㄕˋ	commonvoice-zh-TW/chatlogs.txt
+g-60198172666e	verified	在藝術評價上頗高	ㄗㄞˋ ㄧˋ ㄕㄨˋ ㄆㄧㄥˊ ㄐㄧㄚˋ ㄕㄤˋ ㄆㄛˇ ㄍㄠ	commonvoice-zh-TW/lms.txt
+g-cbf1c08825f9	verified	想要找地方坐著	ㄒㄧㄤˇ ㄧㄠˋ ㄓㄠˇ ㄉㄧˋ ㄈㄤ ㄗㄨㄛˋ ㄓㄜ˙	commonvoice-zh-TW/sentence-collector.txt
+g-db6f197fc246	verified	還是老人	ㄏㄞˊ ㄕˋ ㄌㄠˇ ㄖㄣˊ	commonvoice-zh-TW/setences.txt
+g-ee226878b8de	verified	若是有人堅持要做活動	ㄖㄨㄛˋ ㄕˋ ㄧㄡˇ ㄖㄣˊ ㄐㄧㄢ ㄔˊ ㄧㄠˋ ㄗㄨㄛˋ ㄏㄨㄛˊ ㄉㄨㄥˋ	commonvoice-zh-TW/taipei_city_gov.txt
+g-d3c327441757	verified	去當代藝術館看展覽	ㄑㄩˋ ㄉㄤ ㄉㄞˋ ㄧˋ ㄕㄨˋ ㄍㄨㄢˇ ㄎㄢˋ ㄓㄢˇ ㄌㄢˇ	commonvoice-zh-TW/chatlogs.txt
+g-7bcd91270a9c	verified	宣告了水運時代的結束	ㄒㄩㄢ ㄍㄠˋ ㄌㄜ˙ ㄕㄨㄟˇ ㄩㄣˋ ㄕˊ ㄉㄞˋ ㄉㄜ˙ ㄐㄧㄝˊ ㄕㄨˋ	commonvoice-zh-TW/lms.txt
+g-bb07a2d7eee9	verified	台西古坑快速公路	ㄊㄞˊ ㄒㄧ ㄍㄨˇ ㄎㄥ ㄎㄨㄞˋ ㄙㄨˋ ㄍㄨㄥ ㄌㄨˋ	commonvoice-zh-TW/sentence-collector.txt
+g-b59bd34c6a5f	verified	桃園新竹與宜蘭	ㄊㄠˊ ㄩㄢˊ ㄒㄧㄣ ㄓㄨˊ ㄩˇ ㄧˊ ㄌㄢˊ	commonvoice-zh-TW/setences.txt
+g-8b3c5280824c	verified	應該要來慎重考慮重建的問題	ㄧㄥ ㄍㄞ ㄧㄠˋ ㄌㄞˊ ㄕㄣˋ ㄓㄨㄥˋ ㄎㄠˇ ㄌㄩˋ ㄔㄨㄥˊ ㄐㄧㄢˋ ㄉㄜ˙ ㄨㄣˋ ㄊㄧˊ	commonvoice-zh-TW/taipei_city_gov.txt
+g-f84a257597bf	verified	我們家的老爸當然要跟著啊	ㄨㄛˇ ㄇㄣ˙ ㄐㄧㄚ ㄉㄜ˙ ㄌㄠˇ ㄅㄚˋ ㄉㄤ ㄖㄢˊ ㄧㄠˋ ㄍㄣ ㄓㄜ˙ ㄚ	commonvoice-zh-TW/chatlogs.txt
+g-980546af4cc0	verified	謝謝大家關心	ㄒㄧㄝˋ ㄒㄧㄝˋ ㄉㄚˋ ㄐㄧㄚ ㄍㄨㄢ ㄒㄧㄣ	commonvoice-zh-TW/lms.txt
+g-61ad5dd5d432	verified	中華民國滅亡了啦	ㄓㄨㄥ ㄏㄨㄚˊ ㄇㄧㄣˊ ㄍㄨㄛˊ ㄇㄧㄝˋ ㄨㄤˊ ㄌㄜ˙ ㄌㄚ	commonvoice-zh-TW/sentence-collector.txt
+g-3d99c14a538f	verified	有了房子就是有一個家	ㄧㄡˇ ㄌㄜ˙ ㄈㄤˊ ㄗ˙ ㄐㄧㄡˋ ㄕˋ ㄧㄡˇ ㄧ ㄍㄜ˙ ㄐㄧㄚ	commonvoice-zh-TW/setences.txt
+g-0a268018455e	verified	未整理老舊管線導致污水不斷	ㄨㄟˋ ㄓㄥˇ ㄌㄧˇ ㄌㄠˇ ㄐㄧㄡˋ ㄍㄨㄢˇ ㄒㄧㄢˋ ㄉㄠˇ ㄓˋ ㄨ ㄕㄨㄟˇ ㄅㄨˋ ㄉㄨㄢˋ	commonvoice-zh-TW/taipei_city_gov.txt
+g-14171bd09997	verified	取代就越來越快	ㄑㄩˇ ㄉㄞˋ ㄐㄧㄡˋ ㄩㄝˋ ㄌㄞˊ ㄩㄝˋ ㄎㄨㄞˋ	commonvoice-zh-TW/chatlogs.txt
+g-5ea3570cdfe4	verified	更接近家鄉	ㄍㄥˋ ㄐㄧㄝ ㄐㄧㄣˋ ㄐㄧㄚ ㄒㄧㄤ	commonvoice-zh-TW/lms.txt
+g-bb0afa3774e4	verified	五甲社區活動中心	ㄨˇ ㄐㄧㄚˇ ㄕㄜˋ ㄑㄩ ㄏㄨㄛˊ ㄉㄨㄥˋ ㄓㄨㄥ ㄒㄧㄣ	commonvoice-zh-TW/sentence-collector.txt
+g-31d74596796a	verified	他曾經背下大筆債務	ㄊㄚ ㄘㄥˊ ㄐㄧㄥ ㄅㄟ ㄒㄧㄚˋ ㄉㄚˋ ㄅㄧˇ ㄓㄞˋ ㄨˋ	commonvoice-zh-TW/setences.txt
+g-34856444903f	verified	融資貸款等資金	ㄖㄨㄥˊ ㄗ ㄉㄞˋ ㄎㄨㄢˇ ㄉㄥˇ ㄗ ㄐㄧㄣ	commonvoice-zh-TW/taipei_city_gov.txt
+g-7ac9843f291e	verified	無所謂不急	ㄨˊ ㄙㄨㄛˇ ㄨㄟˋ ㄅㄨˋ ㄐㄧˊ	commonvoice-zh-TW/chatlogs.txt
+g-4afdd9edee12	verified	當選修生	ㄉㄤ ㄒㄩㄢˇ ㄒㄧㄡ ㄕㄥ	commonvoice-zh-TW/lms.txt
+g-3d4ae432bbae	verified	還出現亡者顯靈之術	ㄏㄞˊ ㄔㄨ ㄒㄧㄢˋ ㄨㄤˊ ㄓㄜˇ ㄒㄧㄢˇ ㄌㄧㄥˊ ㄓ ㄕㄨˋ	commonvoice-zh-TW/sentence-collector.txt
+g-fdc6f4cffe29	verified	最近過的好嗎	ㄗㄨㄟˋ ㄐㄧㄣˋ ㄍㄨㄛˋ ㄉㄜ˙ ㄏㄠˇ ㄇㄚ˙	commonvoice-zh-TW/setences.txt
+g-5dbc43ffb10b	verified	落實與當地居民溝通	ㄌㄨㄛˋ ㄕˊ ㄩˇ ㄉㄤ ㄉㄧˋ ㄐㄩ ㄇㄧㄣˊ ㄍㄡ ㄊㄨㄥ	commonvoice-zh-TW/taipei_city_gov.txt
+g-1e46cfe56cdc	verified	尋找台灣未來機會	ㄒㄩㄣˊ ㄓㄠˇ ㄊㄞˊ ㄨㄢ ㄨㄟˋ ㄌㄞˊ ㄐㄧ ㄏㄨㄟˋ	commonvoice-zh-TW/chatlogs.txt
+g-3c9bfa7ac86d	verified	幫忙填一下回饋問卷	ㄅㄤ ㄇㄤˊ ㄊㄧㄢˊ ㄧ ㄒㄧㄚˋ ㄏㄨㄟˊ ㄎㄨㄟˋ ㄨㄣˋ ㄐㄩㄢˋ	commonvoice-zh-TW/lms.txt
+g-2975826db1d4	verified	所以我們相信	ㄙㄨㄛˇ ㄧˇ ㄨㄛˇ ㄇㄣ˙ ㄒㄧㄤ ㄒㄧㄣˋ	commonvoice-zh-TW/sentence-collector.txt
+g-0508a45aa15e	verified	我就真的不會去嗎	ㄨㄛˇ ㄐㄧㄡˋ ㄓㄣ ㄉㄜ˙ ㄅㄨˋ ㄏㄨㄟˋ ㄑㄩˋ ㄇㄚ˙	commonvoice-zh-TW/setences.txt
+g-4157eff1cfe9	verified	再用補助	ㄗㄞˋ ㄩㄥˋ ㄅㄨˇ ㄓㄨˋ	commonvoice-zh-TW/taipei_city_gov.txt
+g-2f923591b74d	verified	這兩天都沒碰到行李	ㄓㄜˋ ㄌㄧㄤˇ ㄊㄧㄢ ㄉㄡ ㄇㄟˊ ㄆㄥˋ ㄉㄠˋ ㄒㄧㄥˊ ㄌㄧˇ	commonvoice-zh-TW/chatlogs.txt
+g-f651f413811e	verified	在有限的畫面安排眾多人物	ㄗㄞˋ ㄧㄡˇ ㄒㄧㄢˋ ㄉㄜ˙ ㄏㄨㄚˋ ㄇㄧㄢˋ ㄢ ㄆㄞˊ ㄓㄨㄥˋ ㄉㄨㄛ ㄖㄣˊ ㄨˋ	commonvoice-zh-TW/lms.txt
+g-e09a8b3363dc	verified	新開闢公園	ㄒㄧㄣ ㄎㄞ ㄆㄧˋ ㄍㄨㄥ ㄩㄢˊ	commonvoice-zh-TW/sentence-collector.txt
+g-9ab17990a0a4	verified	在準備妥適後	ㄗㄞˋ ㄓㄨㄣˇ ㄅㄟˋ ㄊㄨㄛˇ ㄕˋ ㄏㄡˋ	commonvoice-zh-TW/setences.txt
+g-f9cc829a51b5	verified	沒有財政規劃	ㄇㄟˊ ㄧㄡˇ ㄘㄞˊ ㄓㄥˋ ㄍㄨㄟ ㄏㄨㄚˋ	commonvoice-zh-TW/taipei_city_gov.txt
+g-1e8458a9c680	verified	不斷與外界互動	ㄅㄨˋ ㄉㄨㄢˋ ㄩˇ ㄨㄞˋ ㄐㄧㄝˋ ㄏㄨˋ ㄉㄨㄥˋ	commonvoice-zh-TW/chatlogs.txt
+g-f50c45dfd22c	verified	請勿攝影	ㄑㄧㄥˇ ㄨˋ ㄕㄜˋ ㄧㄥˇ	commonvoice-zh-TW/lms.txt
+g-636c2c70b688	verified	防疫工作	ㄈㄤˊ ㄧˋ ㄍㄨㄥ ㄗㄨㄛˋ	commonvoice-zh-TW/sentence-collector.txt
+g-efbde05ae95f	verified	她不假思索地答應了	ㄊㄚ ㄅㄨˋ ㄐㄧㄚˇ ㄙ ㄙㄨㄛˇ ㄉㄧˋ ㄉㄚ ㄧㄥˋ ㄌㄜ˙	commonvoice-zh-TW/setences.txt
+g-9b9a6865cbee	verified	長期以來致力推動	ㄔㄤˊ ㄑㄧˊ ㄧˇ ㄌㄞˊ ㄓˋ ㄌㄧˋ ㄊㄨㄟ ㄉㄨㄥˋ	commonvoice-zh-TW/taipei_city_gov.txt
+g-5bc610407fb6	verified	那何時上班	ㄋㄚˋ ㄏㄜˊ ㄕˊ ㄕㄤˋ ㄅㄢ	commonvoice-zh-TW/chatlogs.txt
+g-f74787884e3d	verified	苗栗高等學校	ㄇㄧㄠˊ ㄌㄧˋ ㄍㄠ ㄉㄥˇ ㄒㄩㄝˊ ㄒㄧㄠˋ	commonvoice-zh-TW/lms.txt
+g-23afb1ae8dd5	verified	在室溫與水接觸時	ㄗㄞˋ ㄕˋ ㄨㄣ ㄩˇ ㄕㄨㄟˇ ㄐㄧㄝ ㄔㄨˋ ㄕˊ	commonvoice-zh-TW/sentence-collector.txt
+g-602c982cddbe	verified	任其侵入立法院	ㄖㄣˋ ㄑㄧˊ ㄑㄧㄣ ㄖㄨˋ ㄌㄧˋ ㄈㄚˇ ㄩㄢˋ	commonvoice-zh-TW/setences.txt

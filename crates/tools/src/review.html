@@ -1,0 +1,1169 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>黃金集人工校對工具 — Typin</title>
+  <style>
+    :root {
+      --bg-light: #f6f7f9;
+      --bg-dark: #14161a;
+      --surface-light: #ffffff;
+      --surface-dark: #1e2128;
+      --surface-alt-light: #eef1f5;
+      --surface-alt-dark: #282c36;
+      --border-light: #d7dce3;
+      --border-dark: #343946;
+      --text-light: #181c22;
+      --text-dark: #edf0f5;
+      --muted-light: #5c6675;
+      --muted-dark: #9aa4b4;
+      --accent-light: #1a56db;
+      --accent-dark: #60a5fa;
+      --accent-bg-light: #e8f0fe;
+      --accent-bg-dark: #1e3152;
+      --poly-light: #b45309;
+      --poly-dark: #fbbf24;
+      --poly-bg-light: #fef3c7;
+      --poly-bg-dark: #3b2d12;
+      --ok-light: #15803d;
+      --ok-dark: #4ade80;
+      --danger-light: #b91c1c;
+      --danger-dark: #f87171;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-alt: var(--surface-alt-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+      --accent-bg: var(--accent-bg-light);
+      --poly: var(--poly-light);
+      --poly-bg: var(--poly-bg-light);
+      --ok: var(--ok-light);
+      --danger: var(--danger-light);
+
+      color-scheme: light dark;
+      accent-color: var(--accent);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-alt: var(--surface-alt-dark);
+        --border: var(--border-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --accent: var(--accent-dark);
+        --accent-bg: var(--accent-bg-dark);
+        --poly: var(--poly-dark);
+        --poly-bg: var(--poly-bg-dark);
+        --ok: var(--ok-dark);
+        --danger: var(--danger-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-alt: light-dark(var(--surface-alt-light), var(--surface-alt-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --accent-bg: light-dark(var(--accent-bg-light), var(--accent-bg-dark));
+        --poly: light-dark(var(--poly-light), var(--poly-dark));
+        --poly-bg: light-dark(var(--poly-bg-light), var(--poly-bg-dark));
+        --ok: light-dark(var(--ok-light), var(--ok-dark));
+        --danger: light-dark(var(--danger-light), var(--danger-dark));
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Segoe UI", "Microsoft JhengHei UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    .app {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 18px 20px 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 18px;
+    }
+
+    .title-group h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+    }
+
+    .title-group .sub {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .progress-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .progress-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 14px;
+    }
+
+    .stats {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .stat strong {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stat.verified strong { color: var(--ok); }
+    .stat.rejected strong { color: var(--muted); }
+
+    .bar {
+      height: 8px;
+      background: var(--surface-alt);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .bar-fill {
+      height: 100%;
+      background: var(--ok);
+      width: 0%;
+      transition: width 150ms ease;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    button, .btn {
+      font: inherit;
+      font-size: 13px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    button:hover, .btn:hover {
+      background: var(--surface-alt);
+    }
+
+    button:focus-visible, .btn:focus-visible, input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    button.active {
+      background: var(--accent-bg);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    button.primary:hover {
+      filter: brightness(1.08);
+    }
+
+    button.danger {
+      color: var(--danger);
+      border-color: var(--border);
+    }
+
+    input[type="text"], input[type="search"] {
+      font: inherit;
+      font-size: 14px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .card-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .meta-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--surface-alt);
+      color: var(--text);
+    }
+
+    .badge.poly {
+      background: var(--poly-bg);
+      color: var(--poly);
+    }
+
+    .badge.verified {
+      color: var(--ok);
+    }
+
+    .badge.rejected {
+      color: var(--danger);
+    }
+
+    .chars-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 6px 0;
+    }
+
+    .char-tile {
+      min-width: 68px;
+      padding: 10px 8px 8px;
+      border-radius: 10px;
+      border: 2px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      position: relative;
+      user-select: none;
+    }
+
+    .char-tile.poly {
+      border-color: var(--poly);
+      background: var(--poly-bg);
+    }
+
+    .char-tile.focused {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-bg);
+    }
+
+    .char-tile .han {
+      font-size: 28px;
+      font-weight: 700;
+      line-height: 1.15;
+    }
+
+    .char-tile .bpmf {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+      font-family: "Microsoft JhengHei UI", "Segoe UI", sans-serif;
+    }
+
+    .char-tile .poly-dot {
+      position: absolute;
+      top: 4px;
+      right: 6px;
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--poly);
+    }
+
+    .picker {
+      background: var(--surface-alt);
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .picker-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+    }
+
+    .options-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .opt-btn {
+      padding: 6px 12px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+
+    .opt-btn .kbd {
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .opt-btn.selected {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .opt-btn.selected .kbd {
+      color: rgba(255, 255, 255, 0.8);
+    }
+
+    .custom-zhuyin {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .custom-zhuyin input {
+      width: 120px;
+      padding: 5px 8px;
+      font-size: 14px;
+    }
+
+    .note-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .note-row input {
+      flex: 1 1 260px;
+    }
+
+    .quick-note {
+      font-size: 12px;
+      padding: 4px 8px;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
+
+    .actions-left, .actions-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .status-msg {
+      min-height: 20px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .status-msg.err {
+      color: var(--danger);
+      font-weight: 600;
+    }
+
+    .sources-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 18px;
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      align-items: center;
+    }
+
+    .shortcuts {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      padding: 0 4px;
+    }
+
+    kbd {
+      display: inline-block;
+      padding: 1px 5px;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 11px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 40px 20px;
+      color: var(--muted);
+    }
+
+    dialog {
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--surface);
+      color: var(--text);
+      padding: 20px 22px;
+      max-width: 560px;
+      width: calc(100vw - 32px);
+    }
+
+    dialog:modal {
+      overscroll-behavior: contain;
+    }
+
+    dialog::backdrop {
+      background: rgba(0, 0, 0, 0.45);
+      overflow: hidden;
+      overscroll-behavior: contain;
+    }
+
+    dialog h2 {
+      margin: 0 0 12px;
+      font-size: 17px;
+    }
+
+    .dialog-fields {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    .dialog-fields label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .dialog-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="title-group">
+        <h1>黃金集人工校對工具</h1>
+        <div class="sub" id="out-path">載入中…</div>
+      </div>
+      <div class="header-actions">
+        <button type="button" id="btn-add">新增自訂句 <kbd>A</kbd></button>
+        <a class="btn" href="/api/export.tsv" download="verified.tsv">下載 TSV</a>
+      </div>
+    </header>
+
+    <section class="progress-wrap" aria-label="校對進度">
+      <div class="progress-top">
+        <div class="stats">
+          <span class="stat verified">已確認：<strong id="cnt-verified">0</strong> / <span id="cnt-target">2000</span></span>
+          <span class="stat">待校對：<strong id="cnt-pending">0</strong></span>
+          <span class="stat rejected">已略過：<strong id="cnt-rejected">0</strong></span>
+        </div>
+        <div id="pos-label" style="font-variant-numeric: tabular-nums; color: var(--muted);"></div>
+      </div>
+      <div class="bar"><div class="bar-fill" id="bar-fill"></div></div>
+      <div class="toolbar">
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab active" data-filter="pending">待校對</button>
+          <button type="button" class="tab" data-filter="poly">待校對（含破音字）</button>
+          <button type="button" class="tab" data-filter="verified">已確認</button>
+          <button type="button" class="tab" data-filter="rejected">已略過</button>
+        </div>
+        <input type="search" id="search" placeholder="搜尋漢字、來源或 ID…" aria-label="搜尋句子">
+      </div>
+    </section>
+
+    <main class="card" id="review-card">
+      <div class="empty-state">載入資料中…</div>
+    </main>
+
+    <div class="status-msg" id="status-msg" aria-live="polite"></div>
+
+    <section class="sources-panel" id="sources-panel" aria-label="已確認來源分布">
+      <strong>已確認來源分布：</strong><span>尚無</span>
+    </section>
+
+    <footer class="shortcuts">
+      <span><kbd>Enter</kbd> / <kbd>Space</kbd> 確認並下一句</span>
+      <span><kbd>Tab</kbd> 跳下一個破音字</span>
+      <span><kbd>←</kbd> <kbd>→</kbd> 切換字</span>
+      <span><kbd>1</kbd>–<kbd>9</kbd> 選候選注音</span>
+      <span><kbd>D</kbd> 略過</span>
+      <span><kbd>U</kbd> 上一句</span>
+      <span><kbd>N</kbd> 備註</span>
+      <span><kbd>E</kbd> 改句子文字</span>
+      <span><kbd>A</kbd> 新增自訂句</span>
+    </footer>
+  </div>
+
+  <dialog id="add-dialog" aria-labelledby="add-dialog-title">
+    <h2 id="add-dialog-title">新增自訂黃金集句子</h2>
+    <div class="dialog-fields">
+      <label>
+        漢字句子（不含標點與空白）
+        <input type="text" id="add-text" autofocus placeholder="例如：版本日常類似什麼挑剔">
+      </label>
+      <label>
+        注音（空白分隔，輸入漢字後自動以 G2P 預填）
+        <input type="text" id="add-zhuyin" placeholder="ㄅㄢˇ ㄅㄣˇ ...">
+      </label>
+      <label>
+        來源（須為可散佈授權）
+        <input type="text" id="add-source" value="自編">
+      </label>
+      <label>
+        備註（選填）
+        <input type="text" id="add-note" placeholder="例如：已知錯例 / 教育部辭典查證">
+      </label>
+      <div class="status-msg err" id="add-err"></div>
+    </div>
+    <form method="dialog" class="dialog-actions">
+      <button type="submit" value="cancel">取消</button>
+      <button type="button" class="primary" id="add-submit">加入並標為已確認</button>
+    </form>
+  </dialog>
+
+  <dialog id="edit-dialog" aria-labelledby="edit-dialog-title">
+    <h2 id="edit-dialog-title">修改句子文字（重新 G2P）</h2>
+    <div class="dialog-fields">
+      <label>
+        修正後的漢字句子（僅限漢字）
+        <input type="text" id="edit-text" autofocus>
+      </label>
+      <div class="status-msg err" id="edit-err"></div>
+    </div>
+    <form method="dialog" class="dialog-actions">
+      <button type="submit" value="cancel">取消</button>
+      <button type="button" class="primary" id="edit-submit">套用並重算注音</button>
+    </form>
+  </dialog>
+
+  <script>
+    const state = {
+      items: [],
+      byId: new Map(),
+      counts: { pending: 0, verified: 0, rejected: 0, total: 0, sources: {} },
+      target: 2000,
+      filter: 'pending',
+      search: '',
+      currentId: null,
+      draft: null, // { id, text, syllables[], options[][], source, note }
+      focusChar: 0,
+      history: [],
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    async function api(path, body) {
+      const opts = body === undefined
+        ? { method: 'GET' }
+        : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+      const res = await fetch(path, opts);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function setMsg(text, isErr = false) {
+      const el = $('status-msg');
+      el.textContent = text;
+      el.classList.toggle('err', isErr);
+    }
+
+    function filteredItems() {
+      const q = state.search.trim().toLowerCase();
+      return state.items.filter((it) => {
+        if (state.filter === 'pending' && it.status !== 'pending') return false;
+        if (state.filter === 'poly' && (it.status !== 'pending' || it.polyphone_count === 0)) return false;
+        if (state.filter === 'verified' && it.status !== 'verified') return false;
+        if (state.filter === 'rejected' && it.status !== 'rejected') return false;
+        if (q && !(it.text.includes(q) || it.source.toLowerCase().includes(q) || it.id.toLowerCase().includes(q))) {
+          return false;
+        }
+        return true;
+      });
+    }
+
+    function selectItem(item) {
+      if (!item) {
+        state.currentId = null;
+        state.draft = null;
+        renderCard();
+        return;
+      }
+      state.currentId = item.id;
+      state.draft = {
+        id: item.id,
+        status: item.status,
+        text: item.text,
+        syllables: [...item.syllables],
+        options: item.options.map((o) => [...o]),
+        source: item.source,
+        note: item.note,
+      };
+      // 預設聚焦在第一個破音字（若無破音字則第 0 字）。
+      const firstPoly = state.draft.options.findIndex((o) => o.length > 1);
+      state.focusChar = firstPoly >= 0 ? firstPoly : 0;
+      renderCard();
+    }
+
+    function ensureCurrent() {
+      const list = filteredItems();
+      if (list.length === 0) {
+        selectItem(null);
+        return;
+      }
+      const existing = list.find((it) => it.id === state.currentId);
+      selectItem(existing || list[0]);
+    }
+
+    function renderCounts() {
+      const c = state.counts;
+      $('cnt-verified').textContent = c.verified;
+      $('cnt-target').textContent = state.target;
+      $('cnt-pending').textContent = c.pending;
+      $('cnt-rejected').textContent = c.rejected;
+      const pct = Math.min(100, (c.verified / Math.max(1, state.target)) * 100);
+      $('bar-fill').style.width = `${pct.toFixed(1)}%`;
+
+      const panel = $('sources-panel');
+      const entries = Object.entries(c.sources || {}).sort((a, b) => b[1] - a[1]);
+      if (entries.length === 0) {
+        panel.innerHTML = '<strong>已確認來源分布：</strong><span>尚無</span>';
+      } else {
+        const total = c.verified || 1;
+        panel.innerHTML = '<strong>已確認來源分布：</strong>' + entries.map(([k, v]) => {
+          const p = ((v / total) * 100).toFixed(1);
+          return `<span>${escapeHtml(k)}：<strong>${v}</strong> (${p}%)</span>`;
+        }).join('');
+      }
+    }
+
+    function escapeHtml(s) {
+      return s.replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    }
+
+    function renderCard() {
+      const card = $('review-card');
+      const list = filteredItems();
+      const pos = list.findIndex((it) => it.id === state.currentId);
+      $('pos-label').textContent = list.length ? `第 ${pos + 1} / ${list.length} 句` : '0 句';
+
+      const d = state.draft;
+      if (!d) {
+        card.innerHTML = '<div class="empty-state">這個篩選條件下沒有句子。切換上方頁籤或按 A 新增自訂句。</div>';
+        return;
+      }
+
+      const chars = Array.from(d.text);
+      const polyCount = d.options.filter((o) => o.length > 1).length;
+      const statusBadge = d.status === 'verified'
+        ? '<span class="badge verified">已確認</span>'
+        : d.status === 'rejected'
+          ? '<span class="badge rejected">已略過</span>'
+          : '<span class="badge">待校對</span>';
+
+      const tilesHtml = chars.map((ch, i) => {
+        const isPoly = (d.options[i] || []).length > 1;
+        const isFocused = i === state.focusChar;
+        const cls = ['char-tile', isPoly ? 'poly' : '', isFocused ? 'focused' : ''].filter(Boolean).join(' ');
+        const dot = isPoly ? `<span class="poly-dot">${d.options[i].length}</span>` : '';
+        return `<button type="button" class="${cls}" data-idx="${i}" aria-pressed="${isFocused}">
+          ${dot}
+          <span class="han">${escapeHtml(ch)}</span>
+          <span class="bpmf">${escapeHtml(d.syllables[i] || '')}</span>
+        </button>`;
+      }).join('');
+
+      const curChar = chars[state.focusChar] || '';
+      const curSyl = d.syllables[state.focusChar] || '';
+      const curOpts = d.options[state.focusChar] || [];
+      const optsHtml = curOpts.map((opt, idx) => {
+        const sel = opt === curSyl ? 'selected' : '';
+        const kbd = idx < 9 ? `<span class="kbd">${idx + 1}</span>` : '';
+        return `<button type="button" class="opt-btn ${sel}" data-opt="${escapeHtml(opt)}">${kbd}${escapeHtml(opt)}</button>`;
+      }).join('');
+
+      const moeUrl = `https://dict.revised.moe.edu.tw/search.jsp?md=1&word=${encodeURIComponent(curChar)}`;
+
+      card.innerHTML = `
+        <div class="card-meta">
+          <div class="meta-left">
+            ${statusBadge}
+            <span class="badge">${escapeHtml(d.id)}</span>
+            <span>來源：${escapeHtml(d.source)}</span>
+            ${polyCount > 0 ? `<span class="badge poly">破音字 ${polyCount}</span>` : ''}
+          </div>
+          <button type="button" id="btn-edit-text">修改文字 <kbd>E</kbd></button>
+        </div>
+
+        <div class="chars-grid" id="chars-grid">${tilesHtml}</div>
+
+        <div class="picker">
+          <div class="picker-head">
+            <span>第 ${state.focusChar + 1} 字「<strong>${escapeHtml(curChar)}</strong>」候選讀音（按 1–9 切換）</span>
+            <a class="btn" href="${moeUrl}" target="_blank" rel="noopener">查教育部辭典 ↗</a>
+          </div>
+          <div class="options-row" id="options-row">
+            ${optsHtml}
+            <div class="custom-zhuyin">
+              <input type="text" id="custom-syl" placeholder="手動注音…" value="${escapeHtml(curSyl)}" aria-label="手動輸入注音">
+              <button type="button" id="btn-apply-syl">套用</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="note-row">
+          <input type="text" id="note-input" placeholder="備註（選填，按 N 聚焦）" value="${escapeHtml(d.note)}">
+          <button type="button" class="quick-note" data-note="依教育部重編國語辭典">教育部辭典</button>
+          <button type="button" class="quick-note" data-note="台灣常用讀音">台灣常用讀音</button>
+          <button type="button" class="quick-note" data-note="已知錯例">已知錯例</button>
+        </div>
+
+        <div class="actions">
+          <div class="actions-left">
+            <button type="button" id="btn-prev">上一句 <kbd>U</kbd></button>
+            <button type="button" class="danger" id="btn-reject">略過 <kbd>D</kbd></button>
+            ${d.status !== 'pending' ? '<button type="button" id="btn-reset">重設為待校對</button>' : ''}
+          </div>
+          <div class="actions-right">
+            <button type="button" class="primary" id="btn-verify">確認並下一句 <kbd>Enter</kbd></button>
+          </div>
+        </div>
+      `;
+
+      card.querySelectorAll('.char-tile').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.focusChar = Number(btn.dataset.idx);
+          renderCard();
+        });
+      });
+
+      card.querySelectorAll('.opt-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          setSyllable(state.focusChar, btn.dataset.opt);
+        });
+      });
+
+      const applyCustom = () => {
+        const val = $('custom-syl').value.trim();
+        if (val) setSyllable(state.focusChar, val);
+      };
+      $('btn-apply-syl').addEventListener('click', applyCustom);
+      $('custom-syl').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          applyCustom();
+          e.target.blur();
+        } else if (e.key === 'Escape') {
+          e.target.blur();
+        }
+      });
+
+      $('note-input').addEventListener('input', (e) => {
+        state.draft.note = e.target.value;
+      });
+      $('note-input').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === 'Escape') {
+          e.preventDefault();
+          e.target.blur();
+        }
+      });
+
+      card.querySelectorAll('.quick-note').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const cur = state.draft.note.trim();
+          const add = btn.dataset.note;
+          state.draft.note = cur ? (cur.includes(add) ? cur : `${cur}；${add}`) : add;
+          $('note-input').value = state.draft.note;
+        });
+      });
+
+      $('btn-prev').addEventListener('click', goPrev);
+      $('btn-reject').addEventListener('click', rejectCurrent);
+      $('btn-verify').addEventListener('click', verifyCurrent);
+      $('btn-edit-text').addEventListener('click', openEditDialog);
+      if ($('btn-reset')) $('btn-reset').addEventListener('click', resetCurrent);
+    }
+
+    function setSyllable(idx, syl) {
+      if (!state.draft) return;
+      state.draft.syllables[idx] = syl;
+      if (!state.draft.options[idx].includes(syl)) {
+        state.draft.options[idx].push(syl);
+      }
+      renderCard();
+    }
+
+    function moveFocus(delta, polyOnly = false) {
+      if (!state.draft) return;
+      const n = state.draft.syllables.length;
+      if (n === 0) return;
+      if (polyOnly) {
+        for (let step = 1; step <= n; step++) {
+          const next = (state.focusChar + delta * step + n) % n;
+          if ((state.draft.options[next] || []).length > 1) {
+            state.focusChar = next;
+            renderCard();
+            return;
+          }
+        }
+      }
+      state.focusChar = (state.focusChar + delta + n) % n;
+      renderCard();
+    }
+
+    function updateItemInState(updated, counts) {
+      const idx = state.items.findIndex((it) => it.id === updated.id);
+      if (idx >= 0) state.items[idx] = updated;
+      else state.items.push(updated);
+      state.byId.set(updated.id, updated);
+      state.counts = counts;
+      renderCounts();
+    }
+
+    function pickNextAfter(curId) {
+      const list = filteredItems();
+      if (list.length === 0) return null;
+      const idx = list.findIndex((it) => it.id === curId);
+      if (idx >= 0) return list[(idx + 1) % list.length];
+      return list[0];
+    }
+
+    async function verifyCurrent() {
+      const d = state.draft;
+      if (!d) return;
+      const listBefore = filteredItems();
+      const idxBefore = listBefore.findIndex((it) => it.id === d.id);
+      try {
+        const res = await api('/api/verify', {
+          id: d.id,
+          text: d.text,
+          syllables: d.syllables,
+          source: d.source,
+          note: d.note,
+        });
+        state.history.push(d.id);
+        updateItemInState(res.item, res.counts);
+        setMsg(`已確認並存檔：${res.item.text}`);
+        const listAfter = filteredItems();
+        if (listAfter.length === 0) {
+          selectItem(null);
+        } else {
+          const nextIdx = Math.min(idxBefore >= 0 ? idxBefore : 0, listAfter.length - 1);
+          const next = listAfter[nextIdx].id === d.id
+            ? listAfter[(nextIdx + 1) % listAfter.length]
+            : listAfter[nextIdx];
+          selectItem(next);
+        }
+      } catch (e) {
+        setMsg(`存檔失敗：${e.message}`, true);
+      }
+    }
+
+    async function rejectCurrent() {
+      const d = state.draft;
+      if (!d) return;
+      const listBefore = filteredItems();
+      const idxBefore = listBefore.findIndex((it) => it.id === d.id);
+      try {
+        const res = await api('/api/reject', { id: d.id });
+        state.history.push(d.id);
+        updateItemInState(res.item, res.counts);
+        setMsg(`已略過：${res.item.text}`);
+        const listAfter = filteredItems();
+        if (listAfter.length === 0) {
+          selectItem(null);
+        } else {
+          const nextIdx = Math.min(idxBefore >= 0 ? idxBefore : 0, listAfter.length - 1);
+          selectItem(listAfter[nextIdx]);
+        }
+      } catch (e) {
+        setMsg(`略過失敗：${e.message}`, true);
+      }
+    }
+
+    async function resetCurrent() {
+      const d = state.draft;
+      if (!d) return;
+      try {
+        const res = await api('/api/reset', { id: d.id });
+        updateItemInState(res.item, res.counts);
+        setMsg(`已重設為待校對：${res.item.text}`);
+        ensureCurrent();
+      } catch (e) {
+        setMsg(`重設失敗：${e.message}`, true);
+      }
+    }
+
+    function goPrev() {
+      while (state.history.length > 0) {
+        const prevId = state.history.pop();
+        const it = state.byId.get(prevId);
+        if (it) {
+          selectItem(it);
+          setMsg(`已回到上一句：${it.text}`);
+          return;
+        }
+      }
+      const list = filteredItems();
+      const idx = list.findIndex((it) => it.id === state.currentId);
+      if (idx > 0) selectItem(list[idx - 1]);
+    }
+
+    // 新增自訂句對話框
+    const addDialog = $('add-dialog');
+    let g2pTimer = null;
+
+    function openAddDialog() {
+      $('add-text').value = '';
+      $('add-zhuyin').value = '';
+      $('add-note').value = '';
+      $('add-err').textContent = '';
+      addDialog.showModal();
+    }
+
+    addDialog.addEventListener('close', () => { addDialog.returnValue = ''; });
+
+    $('add-text').addEventListener('input', () => {
+      clearTimeout(g2pTimer);
+      const text = $('add-text').value.trim();
+      if (!text) {
+        $('add-zhuyin').value = '';
+        return;
+      }
+      g2pTimer = setTimeout(async () => {
+        try {
+          const res = await api('/api/g2p', { text });
+          $('add-zhuyin').value = res.syllables.join(' ');
+          $('add-err').textContent = '';
+        } catch (e) {
+          $('add-err').textContent = e.message;
+        }
+      }, 150);
+    });
+
+    $('add-submit').addEventListener('click', async () => {
+      const text = $('add-text').value.trim();
+      const syllables = $('add-zhuyin').value.trim().split(/\s+/).filter(Boolean);
+      const source = $('add-source').value.trim() || '自編';
+      const note = $('add-note').value.trim();
+      try {
+        const res = await api('/api/add', { text, syllables, source, note });
+        updateItemInState(res.item, res.counts);
+        addDialog.close('added');
+        setMsg(`已新增自訂句：${res.item.text}`);
+      } catch (e) {
+        $('add-err').textContent = e.message;
+      }
+    });
+
+    // 修改文字對話框
+    const editDialog = $('edit-dialog');
+    function openEditDialog() {
+      if (!state.draft) return;
+      $('edit-text').value = state.draft.text;
+      $('edit-err').textContent = '';
+      editDialog.showModal();
+    }
+    editDialog.addEventListener('close', () => { editDialog.returnValue = ''; });
+
+    $('edit-submit').addEventListener('click', async () => {
+      const text = $('edit-text').value.trim();
+      try {
+        const res = await api('/api/g2p', { text });
+        state.draft.text = text;
+        state.draft.syllables = res.syllables;
+        state.draft.options = res.options;
+        state.focusChar = 0;
+        editDialog.close('applied');
+        renderCard();
+        setMsg('已更新文字並重算注音（請確認後按 Enter 存檔）');
+      } catch (e) {
+        $('edit-err').textContent = e.message;
+      }
+    });
+
+    // 全域鍵盤快捷鍵
+    document.addEventListener('keydown', (e) => {
+      if (addDialog.open || editDialog.open) return;
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        verifyCurrent();
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        moveFocus(e.shiftKey ? -1 : 1, true);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        moveFocus(1, false);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        moveFocus(-1, false);
+      } else if (e.key >= '1' && e.key <= '9') {
+        const idx = Number(e.key) - 1;
+        const opts = state.draft?.options[state.focusChar] || [];
+        if (idx < opts.length) {
+          e.preventDefault();
+          setSyllable(state.focusChar, opts[idx]);
+        }
+      } else if (e.key === 'd' || e.key === 'D' || e.key === 'Delete') {
+        e.preventDefault();
+        rejectCurrent();
+      } else if (e.key === 'u' || e.key === 'U' || e.key === 'Backspace') {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === 'n' || e.key === 'N') {
+        e.preventDefault();
+        $('note-input')?.focus();
+      } else if (e.key === 'a' || e.key === 'A') {
+        e.preventDefault();
+        openAddDialog();
+      } else if (e.key === 'e' || e.key === 'E') {
+        e.preventDefault();
+        openEditDialog();
+      }
+    });
+
+    $('btn-add').addEventListener('click', openAddDialog);
+
+    document.querySelectorAll('.tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.filter = btn.dataset.filter;
+        ensureCurrent();
+      });
+    });
+
+    $('search').addEventListener('input', (e) => {
+      state.search = e.target.value;
+      ensureCurrent();
+    });
+
+    async function init() {
+      try {
+        const data = await api('/api/state');
+        state.items = data.items;
+        state.byId = new Map(data.items.map((it) => [it.id, it]));
+        state.counts = data.counts;
+        state.target = data.target;
+        $('out-path').textContent = `即時存檔至 ${data.out_path}`;
+        renderCounts();
+        ensureCurrent();
+      } catch (e) {
+        $('review-card').innerHTML = `<div class="empty-state">載入失敗：${escapeHtml(e.message)}</div>`;
+      }
+    }
+
+    init();
+  </script>
+</body>
+</html>

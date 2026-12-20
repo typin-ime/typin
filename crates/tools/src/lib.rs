@@ -8,3 +8,4 @@ pub mod autogold;
 pub mod g2p;
 pub mod libchewing;
 pub mod recfile;
+pub mod review;

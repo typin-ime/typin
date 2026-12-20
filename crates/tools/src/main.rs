@@ -1,15 +1,17 @@
 //! ime-tools：資料管線 CLI。
 
-use ime_tools::{autogold, g2p::G2p, libchewing};
+use ime_tools::{autogold, g2p::G2p, libchewing, review};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 const USAGE: &str = "usage:
   ime-tools build-dict [--source <dict/chewing_v4 資料夾>] [--out <詞庫檔>] [--rev <來源 commit>]
-  ime-tools build-gold [--lexicon <dict/chewing_v4 資料夾>] [--corpus <Common Voice zh-TW 資料夾>] [--out <評測句檔>] [--rev <語料 commit>]";
+  ime-tools build-gold [--lexicon <dict/chewing_v4 資料夾>] [--corpus <Common Voice zh-TW 資料夾>] [--out <評測句檔>] [--rev <語料 commit>]
+  ime-tools review-gold [--lexicon <dict/chewing_v4 資料夾>] [--input <自動標註集 TSV>] [--out <黃金集 TSV>] [--rejected <略過清單>] [--sample <目標句數>] [--port <埠號>]";
 
 type Error = Box<dyn std::error::Error>;
 
@@ -18,6 +20,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("build-dict") => build_dict(&args[1..]),
         Some("build-gold") => build_gold(&args[1..]),
+        Some("review-gold") => review_gold(&args[1..]),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -176,5 +179,76 @@ fn build_gold(args: &[String]) -> Result<(), Error> {
     );
     println!("輸出         {}", out_path.display());
     println!("耗時         {:.1?}", start.elapsed());
+    Ok(())
+}
+
+fn review_gold(args: &[String]) -> Result<(), Error> {
+    let f = flags(
+        args,
+        &[
+            ("lexicon", "data/libchewing-data/dict/chewing_v4"),
+            ("input", "data/gold/auto-commonvoice.tsv"),
+            ("out", "gold/verified.tsv"),
+            ("rejected", "data/gold/review-rejected.txt"),
+            ("sample", "2000"),
+            ("port", "3847"),
+        ],
+    )?;
+
+    let target: usize = f["sample"]
+        .parse()
+        .map_err(|_| format!("--sample 須為正整數：{}", f["sample"]))?;
+    let port: u16 = f["port"]
+        .parse()
+        .map_err(|_| format!("--port 須為 0–65535：{}", f["port"]))?;
+
+    let start = Instant::now();
+    let lexicon = Path::new(&f["lexicon"]);
+    let mut lex_report = libchewing::Report::default();
+    let entries = libchewing::read_entries(&lexicon.join("dictionary"), &mut lex_report)?;
+    let unigrams = libchewing::read_unigrams(&lexicon.join("tsi_unigram.arpa"))?;
+    let floor = unigrams.values().copied().fold(0.0, f32::min) - 1.0;
+    let g2p = G2p::new(&entries, &unigrams, floor);
+
+    let input_path = Path::new(&f["input"]);
+    let candidates = if input_path.exists() {
+        let content = std::fs::read_to_string(input_path)?;
+        ime_core::gold::parse(&content)?
+    } else {
+        eprintln!(
+            "警告：找不到 {}，僅載入既有黃金集（可用 build-gold 產生自動標註集）",
+            input_path.display()
+        );
+        Vec::new()
+    };
+
+    let store = review::ReviewStore::load(
+        g2p,
+        candidates,
+        PathBuf::from(&f["out"]),
+        PathBuf::from(&f["rejected"]),
+        target,
+    )?;
+
+    let verified = store
+        .items
+        .iter()
+        .filter(|i| i.status == review::ReviewStatus::Verified)
+        .count();
+    let pending = store
+        .items
+        .iter()
+        .filter(|i| i.status == review::ReviewStatus::Pending)
+        .count();
+
+    let listener = review::bind(port)?;
+    let addr = listener.local_addr()?;
+    println!("黃金集校對工具已啟動（載入耗時 {:.1?}）", start.elapsed());
+    println!("網址         http://{addr}");
+    println!("輸出檔案     {}", f["out"]);
+    println!("目前進度     已確認 {verified} / 目標 {target}（待校對 {pending}）");
+    println!("按 Ctrl+C 結束（每次確認皆已即時寫入磁碟）");
+
+    review::serve(listener, Arc::new(Mutex::new(store)));
     Ok(())
 }

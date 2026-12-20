@@ -24,6 +24,8 @@ struct Word {
 
 pub struct G2p {
     words: HashMap<String, Word>,
+    /// 每個字在詞典中出現過的所有讀音，依加權詞頻由高到低排序。
+    char_readings: HashMap<char, Vec<Syllable>>,
     max_chars: usize,
 }
 
@@ -104,7 +106,27 @@ impl G2p {
                 },
             );
         }
-        Self { words, max_chars }
+        let mut char_readings_map: HashMap<char, Vec<(Syllable, f64)>> = HashMap::new();
+        for (&(c, s), &weight) in &char_reading {
+            char_readings_map.entry(c).or_default().push((s, weight));
+        }
+        let mut char_readings: HashMap<char, Vec<Syllable>> =
+            HashMap::with_capacity(char_readings_map.len());
+        for (c, mut list) in char_readings_map {
+            list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            char_readings.insert(c, list.into_iter().map(|(s, _)| s).collect());
+        }
+
+        Self {
+            words,
+            char_readings,
+            max_chars,
+        }
+    }
+
+    /// 查詢單一漢字在詞典中的所有讀音（依常見度由高到低）。
+    pub fn char_readings(&self, c: char) -> &[Syllable] {
+        self.char_readings.get(&c).map_or(&[], Vec::as_slice)
     }
 
     /// 標註一段只含漢字的文字；有字不在詞典中時回傳 `None`。

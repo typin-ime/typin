@@ -359,10 +359,13 @@ pub struct SymbolGridSpec {
     pub word_height: f32,
     pub has_previous: bool,
     pub has_next: bool,
+    /// 可用螢幕工作區寬度（實際像素）；單列 10 格超過此寬度時自動折成多列（優先 5×2）以免裁切。
+    pub max_width: f32,
 }
 
 /// 排版符號表符號層（sym-3b）：頂端分類名稱（多頁時右側放左右換頁箭頭 `‹` / `›`）、
-/// 下方單列 10 格（數字在上、符號在下），翻頁時符號格與視窗高度不跳動（D4）。
+/// 下方預設單列 10 格（數字在上、符號在下）；放大字級導致單列放不下螢幕時自動折列（優先 5×2），
+/// 翻頁時符號格與視窗高度不跳動（D4）。
 pub fn symbol_grid_geometry(frame: Frame, items: &[ItemSize], spec: SymbolGridSpec) -> Geometry {
     let s = frame.scale;
     let inset = (frame.border + dip::PAD) * s;
@@ -373,10 +376,33 @@ pub fn symbol_grid_geometry(frame: Frame, items: &[ItemSize], spec: SymbolGridSp
         .iter()
         .map(|i| i.number.max(i.word) + pad_x)
         .fold(32.0 * s, f32::max);
-    let grid_w = if items.is_empty() {
+    let cols = if items.is_empty() {
+        0
+    } else {
+        let single_row_w =
+            cell_w * items.len() as f32 + gap * (items.len().saturating_sub(1)) as f32;
+        let avail = (spec.max_width - 2.0 * inset).max(cell_w);
+        if single_row_w <= avail {
+            items.len()
+        } else {
+            let max_fit = ((avail + gap) / (cell_w + gap)).floor().max(1.0) as usize;
+            // 單列放不下 10 個時優先排成 5×2，對應 1–5 與 6–0 兩列。
+            if items.len() > 5 && max_fit >= 5 {
+                5
+            } else {
+                max_fit.min(items.len())
+            }
+        }
+    };
+    let rows = if cols == 0 {
+        0
+    } else {
+        items.len().div_ceil(cols)
+    };
+    let grid_w = if cols == 0 {
         0.0
     } else {
-        cell_w * items.len() as f32 + gap * (items.len().saturating_sub(1)) as f32
+        cell_w * cols as f32 + gap * (cols.saturating_sub(1)) as f32
     };
     let multi_page = spec.has_previous || spec.has_next;
     let arrow_w = dip::ARROW_WIDTH * s;
@@ -406,10 +432,13 @@ pub fn symbol_grid_geometry(frame: Frame, items: &[ItemSize], spec: SymbolGridSp
         w: arrow_w,
         h: spec.header_height,
     };
-    let mut y = inset + dip::HEADER_TOP * s + spec.header_height + dip::HEADER_BOTTOM * s;
-    let mut x = inset;
+    let grid_top = inset + dip::HEADER_TOP * s + spec.header_height + dip::HEADER_BOTTOM * s;
     let mut boxes = Vec::with_capacity(items.len());
-    for i in items {
+    for (idx, i) in items.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let x = inset + col as f32 * (cell_w + gap);
+        let y = grid_top + row as f32 * (cell_h + gap);
         let inner_w = cell_w - pad_x;
         boxes.push(ItemBox {
             rect: Rect {
@@ -422,13 +451,16 @@ pub fn symbol_grid_geometry(frame: Frame, items: &[ItemSize], spec: SymbolGridSp
             word_x: dip::GRID_CELL_LEFT * s + (inner_w - i.word) / 2.0,
             hint_x: 0.0,
         });
-        x += cell_w + gap;
     }
-    y += cell_h;
+    let grid_h = if rows == 0 {
+        0.0
+    } else {
+        cell_h * rows as f32 + gap * (rows.saturating_sub(1)) as f32
+    };
     let first_word_x = boxes.first().map_or(0.0, |b| b.rect.x + b.word_x);
     Geometry {
         width: content_w + 2.0 * inset,
-        height: y + inset,
+        height: grid_top + grid_h + inset,
         header: Some(header_rect),
         items: boxes,
         previous,
@@ -830,6 +862,7 @@ mod tests {
                 word_height: 20.0,
                 has_previous: false,
                 has_next: true,
+                max_width: 1920.0,
             },
         );
         let page2 = symbol_grid_geometry(
@@ -842,6 +875,7 @@ mod tests {
                 word_height: 20.0,
                 has_previous: true,
                 has_next: true,
+                max_width: 1920.0,
             },
         );
         let hr = page1.header.expect("header");
@@ -851,5 +885,111 @@ mod tests {
         // 翻頁時視窗高度與符號格位置維持不變（D4）。
         assert!(approx(page1.height, page2.height));
         assert!(approx(page1.items[0].rect.y, page2.items[0].rect.y));
+    }
+
+    #[test]
+    fn symbol_grid_wraps_to_five_by_two_at_225_percent_when_single_row_overflows() {
+        // 225% 文字大小搭配 200% DPI（scale = 4.5）在 1280 寬螢幕上，單列 10 格會超過工作區。
+        let s = 2.0 * 2.25;
+        let frame = Frame {
+            orientation: Orientation::Horizontal,
+            scale: s,
+            border: 1.0,
+        };
+        let ten = vec![
+            ItemSize {
+                number: 7.0 * s,
+                word: 16.0 * s,
+                hint: 0.0,
+            };
+            10
+        ];
+        let work_w = 1280.0;
+        let g = symbol_grid_geometry(
+            frame,
+            &ten,
+            SymbolGridSpec {
+                header_width: 26.0 * s,
+                header_height: 16.0 * s,
+                number_height: 12.0 * s,
+                word_height: 20.0 * s,
+                has_previous: false,
+                has_next: true,
+                max_width: work_w,
+            },
+        );
+        assert!(g.width <= work_w, "wrapped width {} > {work_w}", g.width);
+        // 1–5 在第一列，6–0 在第二列。
+        assert!(approx(g.items[0].rect.y, g.items[4].rect.y));
+        assert!(g.items[5].rect.y > g.items[0].rect.y);
+        assert!(approx(g.items[5].rect.y, g.items[9].rect.y));
+        assert!(approx(g.items[0].rect.x, g.items[5].rect.x));
+    }
+
+    #[test]
+    fn high_text_scale_switches_horizontal_words_to_vertical_without_clipping() {
+        // 225% 文字大小、125% DPI（scale = 2.8125），10 個二字候選在 1920 工作區放不下 → 改直式（D5）。
+        let s = 1.25 * 2.25;
+        let ten = vec![
+            ItemSize {
+                number: 8.0 * s,
+                word: 30.0 * s,
+                hint: 0.0,
+            };
+            10
+        ];
+        let horiz = geometry(
+            Frame {
+                orientation: Orientation::Horizontal,
+                scale: s,
+                border: 1.0,
+            },
+            &ten,
+            20.0 * s,
+        );
+        assert!(horiz.width > 1920.0);
+        assert_eq!(
+            orientation(Orientation::Horizontal, horiz.width, 1920),
+            Orientation::Vertical
+        );
+        let vert = geometry(
+            Frame {
+                orientation: Orientation::Vertical,
+                scale: s,
+                border: 1.0,
+            },
+            &ten,
+            20.0 * s,
+        );
+        assert!(vert.width < 1920.0);
+    }
+
+    #[test]
+    fn place_works_on_negative_coordinate_secondary_monitor() {
+        // 副螢幕在主螢幕左側（負座標），工作區 [-1920, 0) × [0, 1040)。
+        let left_monitor = Bounds {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1040,
+        };
+        let composition = Bounds {
+            left: -1905,
+            top: 200,
+            right: -1820,
+            bottom: 230,
+        };
+        let (x, y) = place((400, 50), 30, -1905, composition, left_monitor);
+        // -1905 - 30 = -1935 超出副螢幕左緣，推回 -1920。
+        assert_eq!((x, y), (-1920, 230));
+        // 靠副螢幕右緣（x = 0 附近）時往左推留在副螢幕內。
+        let near_right = Bounds {
+            left: -100,
+            top: 200,
+            right: -20,
+            bottom: 230,
+        };
+        let (x2, y2) = place((400, 50), 30, -100, near_right, left_monitor);
+        assert_eq!((x2, y2), (-400, 230));
     }
 }

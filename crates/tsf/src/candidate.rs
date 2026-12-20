@@ -33,15 +33,12 @@ use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     GetModuleHandleExW,
 };
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_PER_MONITOR_AWARE, GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor,
-    GetDpiForWindow, GetThreadDpiAwarenessContext, MDT_EFFECTIVE_DPI,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_TOPMOST,
     MA_NOACTIVATE, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, UnregisterClassW, WM_ERASEBKGND, WM_MOUSEACTIVATE,
-    WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, UnregisterClassW, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows_core::{BOOL, Interface, PCWSTR, Result, w};
 use windows_numerics::Vector2;
@@ -251,7 +248,7 @@ impl CandidateWindow {
             right: info.rcWork.right,
             bottom: info.rcWork.bottom,
         };
-        let dpi = self.dpi(monitor);
+        let dpi = theme::effective_dpi(self.hwnd, monitor);
         let scale = dpi as f32 / 96.0 * style.text_scale;
 
         let (width, height, first_word_x) = {
@@ -318,21 +315,6 @@ impl CandidateWindow {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
-        }
-    }
-
-    /// 該螢幕的 DPI。宿主不是 per-monitor 感知時，座標是被 Windows 縮放過的，改用視窗的 DPI。
-    fn dpi(&self, monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> u32 {
-        // SAFETY: 都沒有前置條件。
-        unsafe {
-            let awareness = GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext());
-            if awareness == DPI_AWARENESS_PER_MONITOR_AWARE {
-                let (mut x, mut y) = (0, 0);
-                if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() {
-                    return x;
-                }
-            }
-            GetDpiForWindow(self.hwnd).max(96)
         }
     }
 }
@@ -475,14 +457,17 @@ impl Painter {
                         word_height: max_word_h,
                         has_previous: list.has_previous_page(),
                         has_next: list.has_next_page(),
+                        max_width: (work.right - work.left).max(1) as f32,
                     },
                 );
                 (geometry, Orientation::Horizontal, Some(header_layout), true)
             }
             CandidateLayout::SymbolCategories => {
+                let mut line_h = line;
                 for (i, c) in list.page_items().iter().enumerate() {
                     let n = self.layout(&((i + 1) % 10).to_string(), &number)?;
                     let w = self.layout(&c.text, &word)?;
+                    line_h = line_h.max(height(&w));
                     let h = if c.hint.is_empty() {
                         None
                     } else {
@@ -495,7 +480,9 @@ impl Painter {
                                 (idx > 0).then_some('\u{2009}').into_iter().chain(Some(ch))
                             })
                             .collect();
-                        Some(self.layout(&spaced, &word)?)
+                        let hl = self.layout(&spaced, &word)?;
+                        line_h = line_h.max(height(&hl));
+                        Some(hl)
                     };
                     sizes.push(ItemSize {
                         number: width(&n),
@@ -512,15 +499,17 @@ impl Painter {
                 let geometry = present::symbol_categories_geometry(
                     frame(Orientation::Vertical),
                     &sizes,
-                    line,
+                    line_h,
                     multi_page,
                 );
                 (geometry, Orientation::Vertical, None, false)
             }
             CandidateLayout::Words => {
+                let mut line_h = line;
                 for (i, c) in list.page_items().iter().enumerate() {
                     let n = self.layout(&((i + 1) % 10).to_string(), &number)?;
                     let w = self.layout(&c.text, &word)?;
+                    line_h = line_h.max(height(&w));
                     sizes.push(ItemSize {
                         number: width(&n),
                         word: width(&w),
@@ -533,12 +522,12 @@ impl Painter {
                     });
                 }
                 let mut orientation = style.orientation;
-                let mut geometry = present::geometry(frame(orientation), &sizes, line);
+                let mut geometry = present::geometry(frame(orientation), &sizes, line_h);
                 if orientation == Orientation::Horizontal {
                     orientation =
                         present::orientation(orientation, geometry.width, work.right - work.left);
                     if orientation == Orientation::Vertical {
-                        geometry = present::geometry(frame(orientation), &sizes, line);
+                        geometry = present::geometry(frame(orientation), &sizes, line_h);
                     }
                 }
                 (geometry, orientation, None, false)
@@ -713,10 +702,7 @@ fn draw(target: &ID2D1RenderTarget, scene: &Scene) -> Result<()> {
         };
         let text = brush(p.text)?;
         let secondary = brush(p.text_secondary)?;
-        let secondary_dim = brush(Color {
-            a: p.text_secondary.a * 0.30,
-            ..p.text_secondary
-        })?;
+        let secondary_dim = brush(p.text_disabled)?;
         let selected_text = brush(p.selected_text)?;
         target.BeginDraw();
         target.Clear(Some(&color(p.surface)));
@@ -860,6 +846,9 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         // 點到候選窗也不搶宿主的焦點。
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_ERASEBKGND => LRESULT(1),
+        // 跨不同 DPI 螢幕移動時，尺寸與位置已由 `show_with` 以目標螢幕 DPI 算好實際像素，
+        // 攔截 WM_DPICHANGED 避免系統覆寫視窗幾何。
+        WM_DPICHANGED => LRESULT(0),
         WM_PAINT => {
             // SAFETY: GWLP_USERDATA 是 `CandidateWindow::new` 放的 `Painter`，視窗摧毀前都有效。
             unsafe {

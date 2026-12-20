@@ -17,25 +17,21 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST,
     MONITORINFO, MonitorFromRect,
 };
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_PER_MONITOR_AWARE, GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor,
-    GetDpiForWindow, GetThreadDpiAwarenessContext, MDT_EFFECTIVE_DPI,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
     HTTRANSPARENT, HWND_TOPMOST, KillTimer, MA_NOACTIVATE, RegisterClassExW,
     SPI_GETCLIENTAREAANIMATION, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, ULW_ALPHA, UnregisterClassW, UpdateLayeredWindow, WM_MOUSEACTIVATE,
-    WM_NCHITTEST, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SystemParametersInfoW, ULW_ALPHA, UnregisterClassW, UpdateLayeredWindow, WM_DPICHANGED,
+    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows_core::{BOOL, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
 use crate::canvas::{self, Canvas, Factories};
 use crate::present::Bounds;
-use crate::theme::{Color, Palette};
+use crate::theme::{self, Color, Palette};
 
 const CLASS: PCWSTR = w!("TypinModePill");
 const TIMER: usize = 1;
@@ -121,7 +117,13 @@ impl Pill {
 
     /// 以系統外觀浮出 `text`。`anchor` 是游標（有組字區時是整個組字區）的螢幕座標。
     pub fn show(&self, text: &str, anchor: Bounds) -> Result<()> {
-        self.show_with(text, anchor, Palette::system(), !client_area_animation())
+        self.show_with(
+            text,
+            anchor,
+            Palette::system(),
+            theme::text_scale(),
+            !client_area_animation(),
+        )
     }
 
     pub fn show_with(
@@ -129,6 +131,7 @@ impl Pill {
         text: &str,
         anchor: Bounds,
         palette: Palette,
+        text_scale: f32,
         reduce_motion: bool,
     ) -> Result<()> {
         let rect = RECT {
@@ -146,7 +149,7 @@ impl Pill {
         // SAFETY: 結構大小正確。
         unsafe { GetMonitorInfoW(monitor, &mut info).ok()? };
         let work = info.rcWork;
-        let scale = self.dpi(monitor) as f32 / 96.0;
+        let scale = theme::effective_dpi(self.hwnd, monitor) as f32 / 96.0 * text_scale;
 
         // 不會 panic 的借用：這裡由 COM 回呼叫到，重入時放棄這次。
         let Ok(mut state) = self.state.try_borrow_mut() else {
@@ -204,21 +207,6 @@ impl Pill {
             state.shown = None;
         }
     }
-
-    /// 該螢幕的 DPI。宿主不是 per-monitor 感知時，座標是被 Windows 縮放過的，改用視窗的 DPI。
-    fn dpi(&self, monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> u32 {
-        // SAFETY: 都沒有前置條件。
-        unsafe {
-            let awareness = GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext());
-            if awareness == DPI_AWARENESS_PER_MONITOR_AWARE {
-                let (mut x, mut y) = (0, 0);
-                if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() {
-                    return x;
-                }
-            }
-            GetDpiForWindow(self.hwnd).max(96)
-        }
-    }
 }
 
 impl Drop for Pill {
@@ -274,9 +262,9 @@ pub fn render(factories: &Factories, text: &str, palette: Palette, scale: f32) -
     let m = canvas::metrics(&layout);
     let margin = (SHADOW * scale).round();
     let border = palette.border * scale;
-    // mockup 的 line-height 是 1：內容高度等於字級；邊框在內距之外。
+    // mockup 的 line-height 是 1：內容高度至少等於字級與實測高度（避免 200%–225% 裁切）；邊框在內距之外。
     let body_w = (m.width + 2.0 * (PAD_X * scale + border)).round();
-    let body_h = (TEXT_SIZE * scale + 2.0 * (PAD_Y * scale + border)).round();
+    let body_h = (m.height.max(TEXT_SIZE * scale) + 2.0 * (PAD_Y * scale + border)).round();
     let canvas = Canvas::new(
         factories,
         (body_w + 2.0 * margin) as i32,
@@ -297,29 +285,32 @@ pub fn render(factories: &Factories, text: &str, palette: Palette, scale: f32) -
         let brush = |c: Color| target.CreateSolidColorBrush(&canvas::color(c), None);
         target.BeginDraw();
         target.Clear(Some(&canvas::color(Color::rgba(0, 0.0))));
-        // 模糊陰影的近似：從邊緣內縮 blur/2 到外擴 blur/2，一圈一圈疊上很淡的黑，
-        // 中間疊滿時剛好是 mockup 的濃度。
-        let steps = (SHADOW_BLUR * scale).round().max(1.0) as i32;
-        let ring = 1.0 - (1.0 - peak).powf(1.0 / steps as f32);
-        let shadow = brush(Color::rgba(0x000000, ring))?;
-        let offset = SHADOW_Y * scale;
-        for i in 0..steps {
-            let grow =
-                (i as f32 + 0.5) / steps as f32 * SHADOW_BLUR * scale - SHADOW_BLUR * scale / 2.0;
-            let r = D2D_RECT_F {
-                left: body.left - grow,
-                top: body.top - grow + offset,
-                right: body.right + grow,
-                bottom: body.bottom + grow + offset,
-            };
-            target.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: r,
-                    radiusX: radius + grow,
-                    radiusY: radius + grow,
-                },
-                &shadow,
-            );
+        // 對比佈景主題不畫半透明陰影，只保留清晰的 2 DIP 系統色邊框。
+        if !palette.high_contrast {
+            // 模糊陰影的近似：從邊緣內縮 blur/2 到外擴 blur/2，一圈一圈疊上很淡的黑，
+            // 中間疊滿時剛好是 mockup 的濃度。
+            let steps = (SHADOW_BLUR * scale).round().max(1.0) as i32;
+            let ring = 1.0 - (1.0 - peak).powf(1.0 / steps as f32);
+            let shadow = brush(Color::rgba(0x000000, ring))?;
+            let offset = SHADOW_Y * scale;
+            for i in 0..steps {
+                let grow = (i as f32 + 0.5) / steps as f32 * SHADOW_BLUR * scale
+                    - SHADOW_BLUR * scale / 2.0;
+                let r = D2D_RECT_F {
+                    left: body.left - grow,
+                    top: body.top - grow + offset,
+                    right: body.right + grow,
+                    bottom: body.bottom + grow + offset,
+                };
+                target.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: r,
+                        radiusX: radius + grow,
+                        radiusY: radius + grow,
+                    },
+                    &shadow,
+                );
+            }
         }
         let rounded = D2D1_ROUNDED_RECT {
             rect: body,
@@ -420,6 +411,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_DPICHANGED => LRESULT(0),
         WM_TIMER if wparam.0 == TIMER => {
             // SAFETY: GWLP_USERDATA 是 `Pill::new` 放的狀態，視窗摧毀前都有效。
             unsafe {

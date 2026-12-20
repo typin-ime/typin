@@ -2,11 +2,16 @@
 //! 候選窗跟隨系統（context.md「Tokens 與元件」），這裡不寫死任何使用者看得到的顏色，
 //! 只有讀不到系統值時才退回 mockup 的 Windows 11 預設值。
 
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
-    COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor,
-    SYS_COLOR_INDEX,
+    COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+    GetSysColor, HMONITOR, SYS_COLOR_INDEX,
 };
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_PER_MONITOR_AWARE, GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor,
+    GetDpiForWindow, GetThreadDpiAwarenessContext, MDT_EFFECTIVE_DPI,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
@@ -73,41 +78,57 @@ pub struct Palette {
     pub text: Color,
     /// 數字與箭頭。
     pub text_secondary: Color,
+    /// 不可用狀態的文字與箭頭（一般為次要色 30% 不透明，高對比改用系統 `COLOR_GRAYTEXT`）。
+    pub text_disabled: Color,
     /// 選取條（D3）。
     pub accent: Color,
     pub selected_fill: Color,
     pub selected_text: Color,
     /// 邊框粗細（DIP）。
     pub border: f32,
+    /// 是否為 Windows 對比佈景主題。
+    pub high_contrast: bool,
 }
 
 impl Palette {
     /// mockup `.light`；強調色用系統強調色的深一階。
     pub fn light(accent: Option<Color>) -> Self {
+        let text_secondary = Color::rgb(0x616161);
         Self {
             surface: Color::rgb(0xf9f9f9),
             stroke: Color::rgba(0x000000, 0.10),
             text: Color::rgb(0x1b1b1b),
-            text_secondary: Color::rgb(0x616161),
+            text_secondary,
+            text_disabled: Color {
+                a: text_secondary.a * 0.30,
+                ..text_secondary
+            },
             accent: Color::rgb(0x005fb8),
             selected_fill: Color::rgba(0x000000, 0.06),
             selected_text: Color::rgb(0x1b1b1b),
             border: 1.0,
+            high_contrast: false,
         }
         .with_accent(accent)
     }
 
     /// mockup `.dark`；強調色用系統強調色的淺二階。
     pub fn dark(accent: Option<Color>) -> Self {
+        let text_secondary = Color::rgb(0xc8c8c8);
         Self {
             surface: Color::rgb(0x2c2c2c),
             stroke: Color::rgba(0xffffff, 0.10),
             text: Color::rgb(0xffffff),
-            text_secondary: Color::rgb(0xc8c8c8),
+            text_secondary,
+            text_disabled: Color {
+                a: text_secondary.a * 0.30,
+                ..text_secondary
+            },
             accent: Color::rgb(0x60cdff),
             selected_fill: Color::rgba(0xffffff, 0.08),
             selected_text: Color::rgb(0xffffff),
             border: 1.0,
+            high_contrast: false,
         }
         .with_accent(accent)
     }
@@ -128,29 +149,43 @@ impl Palette {
     }
 
     /// 對比佈景主題（mockup 1f）：全部用系統色，選取用 Highlight 底加 HighlightText 字與選取條，
-    /// 邊框 2 DIP，數字不再用次要色。
+    /// 邊框 2 DIP，數字不再用次要色，停用箭頭用 GrayText。
     pub fn high_contrast() -> Self {
         // SAFETY: GetSysColor 沒有前置條件。
         let sys = |i: SYS_COLOR_INDEX| Color::colorref(unsafe { GetSysColor(i) });
-        Self::contrast(
+        Self::contrast_with_disabled(
             sys(COLOR_WINDOW),
             sys(COLOR_WINDOWTEXT),
             sys(COLOR_HIGHLIGHT),
             sys(COLOR_HIGHLIGHTTEXT),
+            sys(COLOR_GRAYTEXT),
         )
     }
 
     /// 以對比佈景主題的四個系統色（Window、WindowText、Highlight、HighlightText）組成。
     pub fn contrast(window: Color, text: Color, highlight: Color, highlight_text: Color) -> Self {
+        Self::contrast_with_disabled(window, text, highlight, highlight_text, text)
+    }
+
+    /// 以對比佈景主題的五個系統色（含 GrayText）組成。
+    pub fn contrast_with_disabled(
+        window: Color,
+        text: Color,
+        highlight: Color,
+        highlight_text: Color,
+        gray_text: Color,
+    ) -> Self {
         Self {
             surface: window,
             stroke: text,
             text,
             text_secondary: text,
+            text_disabled: gray_text,
             accent: highlight_text,
             selected_fill: highlight,
             selected_text: highlight_text,
             border: 2.0,
+            high_contrast: true,
         }
     }
 
@@ -221,6 +256,22 @@ pub fn text_scale() -> f32 {
         .map_or(1.0, |p| p.clamp(100, 225) as f32 / 100.0)
 }
 
+/// 該螢幕的有效 DPI。宿主是 per-monitor 感知（含 Per-Monitor V2）時取目標螢幕 DPI；
+/// 否則座標已被 Windows 虛擬化縮放，改用視窗自身的 DPI。
+pub fn effective_dpi(hwnd: HWND, monitor: HMONITOR) -> u32 {
+    // SAFETY: 都沒有前置條件。
+    unsafe {
+        let awareness = GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext());
+        if awareness == DPI_AWARENESS_PER_MONITOR_AWARE {
+            let (mut x, mut y) = (0, 0);
+            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() && x >= 96 {
+                return x;
+            }
+        }
+        GetDpiForWindow(hwnd).max(96)
+    }
+}
+
 /// 使用者偏好的候選窗方向。M1 沒有設定介面，以登錄值切換：
 /// `HKCU\Software\Typin` 的字串值 `CandidateLayout` 設成 `vertical` 就是直式。
 pub fn preferred_orientation() -> Orientation {
@@ -268,5 +319,34 @@ mod tests {
         // 深色主題配上深藍色強調色。
         let navy = Color::rgb(0x001a68);
         assert_eq!(Palette::dark(Some(navy)).accent, Color::rgb(0x60cdff));
+    }
+
+    #[test]
+    fn high_contrast_uses_system_colors_and_keeps_shape_bar_contrast() {
+        // Windows 11「水生（Aquatic）」對比主題色票。
+        let aquatic = Palette::contrast_with_disabled(
+            Color::rgb(0x202020),
+            Color::rgb(0xffffff),
+            Color::rgb(0x8ee3f0),
+            Color::rgb(0x263b50),
+            Color::rgb(0xa6a6a6),
+        );
+        assert!(aquatic.high_contrast);
+        assert_eq!(aquatic.border, 2.0);
+        assert_eq!(aquatic.text_secondary, aquatic.text);
+        assert_eq!(aquatic.accent, aquatic.selected_text);
+        assert_eq!(aquatic.text_disabled, Color::rgb(0xa6a6a6));
+        assert!(contrast(aquatic.accent, aquatic.selected_fill) >= 3.0);
+
+        // Windows 11「沙漠（Desert）」淺色對比主題色票。
+        let desert = Palette::contrast_with_disabled(
+            Color::rgb(0xfffaef),
+            Color::rgb(0x3d3d3d),
+            Color::rgb(0x903909),
+            Color::rgb(0xfff5e3),
+            Color::rgb(0x676767),
+        );
+        assert!(desert.high_contrast);
+        assert!(contrast(desert.accent, desert.selected_fill) >= 3.0);
     }
 }

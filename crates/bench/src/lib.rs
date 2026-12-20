@@ -2,6 +2,7 @@
 //!
 //! 不同引擎組態都用這裡的程式碼算分，數字因此能並排比較。
 
+pub mod config;
 pub mod oracle;
 pub mod run;
 

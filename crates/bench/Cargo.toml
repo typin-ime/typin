@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 ime-core.workspace = true
+ime-learn.workspace = true
 memmap2 = "0.9.12"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }

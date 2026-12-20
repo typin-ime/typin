@@ -9,7 +9,7 @@
 | 存放 | 這個資料夾（`gold/*.tsv`，進版控） | `data/gold/`（由指令產生，不進版控） |
 | `status` 欄 | `verified` | `auto` |
 
-`ime-bench run` 預設讀取 `gold/` 與 `data/gold/` 下所有 `.tsv`，兩種句子分開報告。
+`ime-bench run` 預設讀取 `gold/` 與 `data/gold/` 下所有 `.tsv`，兩種句子分開報告。要在不同引擎組態下評測、或做「不得變錯」比較，見下方[引擎組態](#引擎組態)。
 
 ## 檔案格式
 
@@ -79,6 +79,51 @@ cargo run --release -p ime-bench -- diff data/bench/before.json data/bench/after
 ```
 
 差異報告列出各子集指標的變化，以及兩次都評測過的句子中「改對」與「改錯」的句子。
+
+## 引擎組態
+
+`ime-bench run` 預設只用基礎詞庫評測。要量「掛上某些東西之後」的分數，用 `--config` 指定一份引擎組態（JSON）：
+
+```powershell
+cargo run --release -p ime-bench -- run --config data/bench/user-layer.json
+```
+
+```json
+{
+  "name": "一個月學習之後",
+  "dict": "data/base.dict",
+  "packs": [],
+  "user_dict": "data/bench/user-after-a-month.txt"
+}
+```
+
+| 欄位 | 說明 |
+|---|---|
+| `name` | 顯示用名稱；省略時用組態檔路徑 |
+| `dict` | 基礎詞庫檔；省略時用 `--dict`（預設 `data/base.dict`） |
+| `packs` | 要掛上的詞包，依序疊在基礎模型之上、使用者層之下。詞庫分層完成前只能是空的，否則報錯 |
+| `user_dict` | 使用者層的狀態，格式同引擎的使用者詞庫檔（`ime-learn`）。評測期間唯讀，每一句都從同一個狀態開始 |
+
+- 所有欄位都可省略；`{}` 等於不指定組態。未知的欄位會報錯，避免打錯字卻默默跑了預設組態。
+- 路徑相對於執行 `ime-bench` 的目錄。
+- 容錯開關等選項在功能完成時加入新欄位；每句的周邊文字屬於評測句本身（上下文評測集），不放在組態裡。
+- 有指定組態時，結果檔多一個 `config` 欄記下組態內容；不指定時結果檔和以前完全相同。
+
+## 「不得變錯」比較
+
+ADR 0008 再補充的三道閘門（學習一個月後、開啟容錯後、開啟所有官方詞包後）都用這個指令：同一份評測句用兩種組態各跑一次，列出**原本打對、後來打錯**的每一句，有任何一句就以非零結束。
+
+```powershell
+# A 省略 = 預設組態；B 是要把關的組態
+cargo run --release -p ime-bench -- compare --after data/bench/all-packs.json
+# 兩邊都指定組態，並把兩次結果存起來
+cargo run --release -p ime-bench -- compare --before a.json --after b.json --out-before data/bench/a.json --out-after data/bench/b.json
+```
+
+- `--before`／`--after` 至少指定一個，省略的那一邊是預設組態。
+- 預設只讀黃金集（`gold/`），因為閘門以黃金集把關；要看自動標註集的趨勢就加 `--gold data/gold`。
+- 兩次都經由組字狀態機打字，和 `ime-bench run` 是同一條程式路徑。
+- 報告也列出各子集的首選正確率與「原本錯、後來對」的句數，但只有「原本對、後來錯」決定結束碼：整體正確率沒變，也可能是一句改對、一句改錯。
 
 ## 選字天花板
 

@@ -55,6 +55,7 @@ name = "ime-bench"
 version = "0.0.1"
 dependencies = [
  "ime-core",
+ "ime-learn",
  "memmap2",
  "serde",
  "serde_json",

@@ -3,13 +3,18 @@
 //! - `keys <大千按鍵>`：檢查按鍵如何被組成音節
 //! - `lookup [--dict <詞庫檔>] <音節>...`：查詢一段音節序列對應的詞與分數
 //! - `type [--dict <詞庫檔>] <大千按鍵>`：走完整的組字狀態機，最後按 Enter，印出送出的文字
-//! - `run [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>]`：
+//! - `run [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>]`：
 //!   評測黃金集與自動標註集
+//! - `compare [--dict <詞庫檔>] [--before <組態.json>] [--after <組態.json>] [--gold <檔案或資料夾>]...`：
+//!   「不得變錯」比較，兩種組態各跑一次，有任何一句原本對、後來錯就以非零結束
 //! - `diff <前次.json> <這次.json>`：比較兩次評測結果
 //! - `oracle [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <最大名次>] [--out <結果.json>]`：
 //!   選字天花板實驗，正確句子在 N-best 中的名次
 
+use ime_bench::config::EngineConfig;
+use ime_bench::run::RunResult;
 use ime_bench::{DEFAULT_GOLD, read_result, run, write_result};
+use ime_core::gold::Sentence;
 use ime_core::{
     BaseDict, Composer, Dictionary, Effect, Key, KeyResult, Syllable, SyllableEditor, Variant,
 };
@@ -20,10 +25,13 @@ const USAGE: &str = "usage:
   ime-bench keys <大千按鍵序列>
   ime-bench lookup [--dict <詞庫檔>] <音節>...
   ime-bench type [--dict <詞庫檔>] <大千按鍵序列>
-  ime-bench run [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--show <錯例數>]
+  ime-bench run [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--show <錯例數>]
+  ime-bench compare [--dict <詞庫檔>] [--before <組態.json>] [--after <組態.json>] [--gold <檔案或資料夾>]... [--out-before <結果.json>] [--out-after <結果.json>]
   ime-bench diff <前次.json> <這次.json>
   ime-bench oracle [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <最大名次>] [--out <結果.json>] [--show <錯例數>]";
 const DEFAULT_DICT: &str = "data/base.dict";
+/// `compare` 預設只看黃金集：「不得變錯」閘門以黃金集把關（ADR 0008 再補充）。
+const COMPARE_GOLD: &str = "gold";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,6 +43,12 @@ fn main() -> ExitCode {
         Some("lookup") => lookup(&args[1..]),
         Some("type") => type_keys(&args[1..]),
         Some("run") => run_bench(&args[1..]),
+        Some("compare") => match compare_bench(&args[1..]) {
+            Ok(true) => Ok(()),
+            // 報告已經印出變錯的句子；以非零結束讓閘門失敗。
+            Ok(false) => return ExitCode::FAILURE,
+            Err(e) => Err(e),
+        },
         Some("oracle") => oracle_bench(&args[1..]),
         Some("diff") => match &args[1..] {
             [old, new] => diff_files(old, new),
@@ -68,8 +82,92 @@ fn diff_files(old: &str, new: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// 讀取評測句；`gold` 沒指定時用 `default`。
+fn load_sentences(
+    gold: &[String],
+    default: &[&str],
+) -> Result<(Vec<Sentence>, Vec<String>), Error> {
+    let gold: Vec<String> = if gold.is_empty() {
+        default.iter().map(|s| s.to_string()).collect()
+    } else {
+        gold.to_vec()
+    };
+    let (sentences, files) = run::load(&gold)?;
+    if sentences.is_empty() {
+        return Err(format!("找不到評測句（{}）", gold.join("、")).into());
+    }
+    Ok((sentences, files))
+}
+
+/// 以一份引擎組態評測（`None` 是預設組態：只有 `dict_flag` 指定的基礎詞庫）。
+///
+/// `run` 與 `compare` 都經由這裡呼叫 [`run::run`]，走同一個組字狀態機 seam。
+fn bench_config(
+    dict_flag: &str,
+    config: Option<EngineConfig>,
+    sentences: &[Sentence],
+    files: &[String],
+) -> Result<(RunResult, Duration), Error> {
+    let default = EngineConfig::default();
+    let effective = config.as_ref().unwrap_or(&default);
+    let dict_path = effective.dict_path(dict_flag).to_owned();
+    let layers = effective.load_layers()?;
+    let map = map_dict(&dict_path)?;
+    let dict = BaseDict::from_bytes(&map)?;
+
+    let start = Instant::now();
+    let mut result = run::run(dict, &layers, sentences);
+    let elapsed = start.elapsed();
+    result.dict = dict_path;
+    result.config = config;
+    result.gold_files = files.to_vec();
+    Ok((result, elapsed))
+}
+
+/// 「不得變錯」比較：同一份評測句用兩種組態各跑一次。回傳是否沒有任何一句變錯。
+fn compare_bench(args: &[String]) -> Result<bool, Error> {
+    let mut dict_path = DEFAULT_DICT.to_owned();
+    let mut gold: Vec<String> = Vec::new();
+    let mut before = None;
+    let mut after = None;
+    let mut out_before = None;
+    let mut out_after = None;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?
+            .clone();
+        match flag.as_str() {
+            "--dict" => dict_path = value,
+            "--gold" => gold.push(value),
+            "--before" => before = Some(EngineConfig::load(&value)?),
+            "--after" => after = Some(EngineConfig::load(&value)?),
+            "--out-before" => out_before = Some(value),
+            "--out-after" => out_after = Some(value),
+            _ => return Err(format!("unknown flag {flag}\n{USAGE}").into()),
+        }
+    }
+    if before.is_none() && after.is_none() {
+        return Err(format!("compare 至少要指定 --before 或 --after 其中一份組態\n{USAGE}").into());
+    }
+    let (sentences, files) = load_sentences(&gold, &[COMPARE_GOLD])?;
+    let (a, _) = bench_config(&dict_path, before, &sentences, &files)?;
+    let (b, _) = bench_config(&dict_path, after, &sentences, &files)?;
+    println!("{} 句（{}）", sentences.len(), files.join("、"));
+    print!("{}", run::compare_report(&a, &b));
+    for (path, result) in [(&out_before, &a), (&out_after, &b)] {
+        if let Some(path) = path {
+            write_result(path, result)?;
+            println!("結果已存到 {path}");
+        }
+    }
+    Ok(run::regressions(&a, &b).is_empty())
+}
+
 fn run_bench(args: &[String]) -> Result<(), Error> {
     let mut dict_path = DEFAULT_DICT.to_owned();
+    let mut config = None;
     let mut gold: Vec<String> = Vec::new();
     let mut out = None;
     let mut baseline = None;
@@ -82,6 +180,7 @@ fn run_bench(args: &[String]) -> Result<(), Error> {
             .clone();
         match flag.as_str() {
             "--dict" => dict_path = value,
+            "--config" => config = Some(EngineConfig::load(&value)?),
             "--gold" => gold.push(value),
             "--out" => out = Some(value),
             "--baseline" => baseline = Some(value),
@@ -89,28 +188,19 @@ fn run_bench(args: &[String]) -> Result<(), Error> {
             _ => return Err(format!("unknown flag {flag}\n{USAGE}").into()),
         }
     }
-    if gold.is_empty() {
-        gold = DEFAULT_GOLD.iter().map(|s| s.to_string()).collect();
-    }
     if cfg!(debug_assertions) {
         eprintln!("警告：這是 debug 建置，延遲數字沒有參考價值；請用 cargo run --release。");
     }
 
-    let (sentences, files) = run::load(&gold)?;
-    if sentences.is_empty() {
-        return Err(format!("找不到評測句（{}）", gold.join("、")).into());
+    let (sentences, files) = load_sentences(&gold, &DEFAULT_GOLD)?;
+    let (result, elapsed) = bench_config(&dict_path, config, &sentences, &files)?;
+
+    if let Some(c) = &result.config {
+        println!("組態 {}", c.name);
     }
-    let map = map_dict(&dict_path)?;
-    let dict = BaseDict::from_bytes(&map)?;
-
-    let start = Instant::now();
-    let mut result = run::run(dict, &sentences);
-    let elapsed = start.elapsed();
-    result.dict = dict_path.clone();
-    result.gold_files = files;
-
     println!(
-        "詞庫 {dict_path}；{} 句，耗時 {elapsed:.1?}（{} 建置）",
+        "詞庫 {}；{} 句，耗時 {elapsed:.1?}（{} 建置）",
+        result.dict,
         sentences.len(),
         result.profile
     );

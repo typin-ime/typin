@@ -1,13 +1,16 @@
 //! `ime-bench run`：把評測句經組字狀態機打完，計算指標並與前一次比較。
 //!
-//! 每一句轉成大千按鍵序列，送進一個新的 [`Composer`]，最後按 Enter，比對送出的文字。
-//! 這和測試走的是同一條程式路徑（Seam A）。
+//! 每一句轉成大千按鍵序列，送進一個依引擎組態（[`Layers`]）建立的新 [`Composer`]，
+//! 最後按 Enter，比對送出的文字。這和測試走的是同一條程式路徑（Seam A）；
+//! `ime-bench compare` 的「不得變錯」比較也走這裡，只是用兩種組態各跑一次。
 
+use crate::config::{EngineConfig, FrozenUserDict, Layers};
 use ime_core::gold::{self, Sentence, Status};
 use ime_core::{Composer, Dictionary, Effect, Key, daqian_keys};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 pub const SCHEMA: u32 = 1;
@@ -52,6 +55,9 @@ pub struct RunResult {
     #[serde(default)]
     pub engine: String,
     pub dict: String,
+    /// 以 `--config` 指定的引擎組態；預設組態不寫這一欄，結果檔和加上組態之前相同。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<EngineConfig>,
     pub gold_files: Vec<String>,
     /// 鍵為 `verified`（黃金集）或 `auto`（自動標註集）。
     pub subsets: BTreeMap<String, Metrics>,
@@ -98,9 +104,18 @@ pub struct Outcome {
     pub latencies_us: Vec<f64>,
 }
 
-/// 打完一句並按 Enter，回傳送出的文字與每鍵延遲。
-pub fn type_sentence<D: Dictionary + Copy>(dict: D, sentence: &Sentence) -> Outcome {
+/// 以 `layers` 組態打完一句並按 Enter，回傳送出的文字與每鍵延遲。
+///
+/// 每一句都用一個新的組字狀態機；`ime-bench run` 與 `compare` 都走這裡。
+pub fn type_sentence<D: Dictionary + Copy>(
+    dict: D,
+    layers: &Layers,
+    sentence: &Sentence,
+) -> Outcome {
     let mut composer = Composer::new(dict);
+    if let Some(user) = &layers.user {
+        composer = composer.with_user_dict(Arc::new(FrozenUserDict(Arc::clone(user))));
+    }
     let keys: String = sentence.syllables.iter().map(daqian_keys).collect();
     let events = keys
         .chars()
@@ -121,9 +136,9 @@ pub fn type_sentence<D: Dictionary + Copy>(dict: D, sentence: &Sentence) -> Outc
     Outcome { got, latencies_us }
 }
 
-/// 用本專案的引擎評測。
-pub fn run<D: Dictionary + Copy>(dict: D, sentences: &[Sentence]) -> RunResult {
-    let mut result = evaluate(sentences, |s| type_sentence(dict, s));
+/// 用本專案的引擎、以 `layers` 組態評測。`Layers::default()` 只掛基礎詞庫。
+pub fn run<D: Dictionary + Copy>(dict: D, layers: &Layers, sentences: &[Sentence]) -> RunResult {
+    let mut result = evaluate(sentences, |s| type_sentence(dict, layers, s));
     result.engine = "typin".to_owned();
     result
 }
@@ -180,6 +195,7 @@ pub fn evaluate(sentences: &[Sentence], mut engine: impl FnMut(&Sentence) -> Out
         .to_owned(),
         engine: String::new(),
         dict: String::new(),
+        config: None,
         gold_files: Vec::new(),
         subsets,
         evaluated: sentences.iter().map(|s| s.id.clone()).collect(),
@@ -239,6 +255,73 @@ pub fn selections(expected: &str, got: &str) -> usize {
     runs
 }
 
+/// 兩次都評測過的句子編號。
+fn evaluated_in_both<'a>(old: &'a RunResult, new: &RunResult) -> HashSet<&'a str> {
+    let new_ids: HashSet<&str> = new.evaluated.iter().map(String::as_str).collect();
+    old.evaluated
+        .iter()
+        .map(String::as_str)
+        .filter(|id| new_ids.contains(id))
+        .collect()
+}
+
+/// 「不得變錯」：兩次都評測過、在 `before` 打對、在 `after` 打錯的句子，依編號排序。
+///
+/// 回傳 `after` 的錯誤輸出。反過來呼叫（`regressions(after, before)`）得到的是改對的句子，
+/// 顯示的是 `before` 的錯誤輸出。
+pub fn regressions<'a>(before: &RunResult, after: &'a RunResult) -> Vec<&'a Failure> {
+    let both = evaluated_in_both(before, after);
+    let before_fail: HashSet<&str> = before.failures.iter().map(|f| f.id.as_str()).collect();
+    let mut broken: Vec<&Failure> = after
+        .failures
+        .iter()
+        .filter(|f| both.contains(f.id.as_str()) && !before_fail.contains(f.id.as_str()))
+        .collect();
+    broken.sort_by(|a, b| a.id.cmp(&b.id));
+    broken
+}
+
+/// `ime-bench compare` 的報告：兩種組態各子集的首選正確率，以及所有原本對、後來錯的句子。
+pub fn compare_report(before: &RunResult, after: &RunResult) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let name = |r: &RunResult| {
+        r.config
+            .as_ref()
+            .map_or_else(|| "預設組態".to_owned(), |c| c.name.clone())
+    };
+    let _ = writeln!(out, "A：{}\nB：{}", name(before), name(after));
+    for (subset, b) in &after.subsets {
+        let Some(a) = before.subsets.get(subset) else {
+            continue;
+        };
+        let _ = writeln!(
+            out,
+            "{}：首選正確率 A {:.2}%（{}/{}）→ B {:.2}%（{}/{}）",
+            subset_label(subset),
+            a.sentence_accuracy * 100.0,
+            a.correct,
+            a.sentences,
+            b.sentence_accuracy * 100.0,
+            b.correct,
+            b.sentences,
+        );
+    }
+    let broken = regressions(before, after);
+    let fixed = regressions(after, before);
+    let _ = writeln!(
+        out,
+        "原本對、後來錯 {} 句；原本錯、後來對 {} 句",
+        broken.len(),
+        fixed.len()
+    );
+    // 閘門要看到每一句，所以不截斷（正確 ← B 送出）。
+    for f in &broken {
+        let _ = writeln!(out, "  變錯 {}：{} ← {}", f.id, f.expected, f.got);
+    }
+    out
+}
+
 /// 兩次評測的差異報告。
 pub fn diff(old: &RunResult, new: &RunResult) -> String {
     use std::fmt::Write as _;
@@ -269,29 +352,9 @@ pub fn diff(old: &RunResult, new: &RunResult) -> String {
             n.latency_p99_us,
         );
     }
-    // 只比較兩次都評測過的句子。
-    let both: HashSet<&str> = old
-        .evaluated
-        .iter()
-        .map(String::as_str)
-        .collect::<HashSet<_>>()
-        .intersection(&new.evaluated.iter().map(String::as_str).collect())
-        .copied()
-        .collect();
-    let old_fail: HashSet<&str> = old.failures.iter().map(|f| f.id.as_str()).collect();
-    let new_fail: HashSet<&str> = new.failures.iter().map(|f| f.id.as_str()).collect();
-    let mut fixed: Vec<&Failure> = old
-        .failures
-        .iter()
-        .filter(|f| both.contains(f.id.as_str()) && !new_fail.contains(f.id.as_str()))
-        .collect();
-    let mut broken: Vec<&Failure> = new
-        .failures
-        .iter()
-        .filter(|f| both.contains(f.id.as_str()) && !old_fail.contains(f.id.as_str()))
-        .collect();
-    fixed.sort_by(|a, b| a.id.cmp(&b.id));
-    broken.sort_by(|a, b| a.id.cmp(&b.id));
+    let both = evaluated_in_both(old, new);
+    let fixed = regressions(new, old);
+    let broken = regressions(old, new);
     let _ = writeln!(
         out,
         "兩次都評測的 {} 句中：改對 {} 句、改錯 {} 句",
@@ -354,7 +417,7 @@ pub fn subset_label(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ime_core::{BaseDict, DictBuilder, Syllable, Variant};
+    use ime_core::{BaseDict, DictBuilder, Syllable, UserDictData, Variant};
 
     fn syl(s: &str) -> Vec<Syllable> {
         s.split_whitespace().map(|x| x.parse().unwrap()).collect()
@@ -391,7 +454,7 @@ mod tests {
             sentence("b", Status::Verified, "市", "ㄕˋ"),
             sentence("c", Status::Auto, "你好", "ㄋㄧˇ ㄏㄠˇ"),
         ];
-        let r = run(dict, &sentences);
+        let r = run(dict, &Layers::default(), &sentences);
         let v = &r.subsets["verified"];
         assert_eq!(
             (v.sentences, v.correct, v.chars, v.char_errors),
@@ -465,7 +528,7 @@ mod tests {
             sentence("a", Status::Auto, "你好", "ㄋㄧˇ ㄏㄠˇ"),
             sentence("b", Status::Auto, "市", "ㄕˋ"),
         ];
-        let old = run(dict, &sentences);
+        let old = run(dict, &Layers::default(), &sentences);
         let mut new = old.clone();
         new.failures = vec![Failure {
             id: "a".into(),
@@ -490,10 +553,109 @@ mod tests {
     fn result_round_trips_through_json() {
         let bytes = dict_bytes();
         let dict = BaseDict::from_bytes(&bytes).unwrap();
-        let r = run(dict, &[sentence("a", Status::Auto, "你好", "ㄋㄧˇ ㄏㄠˇ")]);
+        let r = run(
+            dict,
+            &Layers::default(),
+            &[sentence("a", Status::Auto, "你好", "ㄋㄧˇ ㄏㄠˇ")],
+        );
         let json = serde_json::to_string(&r).unwrap();
+        assert!(
+            !json.contains("\"config\""),
+            "default config leaves result files unchanged: {json}"
+        );
         let back: RunResult = serde_json::from_str(&json).unwrap();
         assert_eq!(back.subsets, r.subsets);
         assert_eq!(back.evaluated, r.evaluated);
+    }
+
+    /// 使用者層把「市」加進 ㄕˋ：基礎詞庫裡「是」分數較高，有了使用者層才會打對。
+    fn user_layer_with_shi() -> Layers {
+        let mut data = UserDictData::new();
+        data.insert_added(syl("ㄕˋ"), "市".into());
+        Layers {
+            user: Some(Arc::new(data)),
+        }
+    }
+
+    #[test]
+    fn user_layer_from_config_reaches_the_composer() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let s = sentence("b", Status::Verified, "市", "ㄕˋ");
+        assert_eq!(type_sentence(dict, &Layers::default(), &s).got, "是");
+        assert_eq!(type_sentence(dict, &user_layer_with_shi(), &s).got, "市");
+    }
+
+    #[test]
+    fn bench_does_not_teach_the_user_layer() {
+        // 每一句都從組態指定的狀態開始：前一句不會改變後一句的結果。
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let layers = user_layer_with_shi();
+        let s = sentence("b", Status::Verified, "市", "ㄕˋ");
+        let before = layers.user.as_ref().unwrap().as_ref().clone();
+        for _ in 0..3 {
+            assert_eq!(type_sentence(dict, &layers, &s).got, "市");
+        }
+        assert_eq!(layers.user.as_ref().unwrap().as_ref(), &before);
+    }
+
+    #[test]
+    fn regressions_list_correct_then_wrong() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let sentences = [
+            sentence("a", Status::Verified, "你好", "ㄋㄧˇ ㄏㄠˇ"),
+            sentence("b", Status::Verified, "市", "ㄕˋ"),
+            sentence("c", Status::Verified, "是", "ㄕˋ"),
+        ];
+        let plain = run(dict, &Layers::default(), &sentences);
+        let mut user = run(dict, &user_layer_with_shi(), &sentences);
+        user.config = Some(EngineConfig {
+            name: "使用者層".into(),
+            ..Default::default()
+        });
+
+        // 預設 → 使用者層：b 改對、c 變錯。
+        let broken = regressions(&plain, &user);
+        assert_eq!(
+            broken,
+            [&Failure {
+                id: "c".into(),
+                expected: "是".into(),
+                got: "市".into()
+            }]
+        );
+        let report = compare_report(&plain, &user);
+        assert!(report.contains("A：預設組態\nB：使用者層"), "{report}");
+        assert!(
+            report.contains("原本對、後來錯 1 句；原本錯、後來對 1 句"),
+            "{report}"
+        );
+        assert!(report.contains("變錯 c：是 ← 市"), "{report}");
+        assert!(
+            report.contains("A 66.67%（2/3）→ B 66.67%（2/3）"),
+            "{report}"
+        );
+
+        // 同一個組態比自己：沒有任何一句變錯。
+        assert!(regressions(&plain, &run(dict, &Layers::default(), &sentences)).is_empty());
+    }
+
+    #[test]
+    fn regressions_ignore_sentences_not_in_both_runs() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let before = run(
+            dict,
+            &Layers::default(),
+            &[sentence("a", Status::Verified, "你好", "ㄋㄧˇ ㄏㄠˇ")],
+        );
+        let after = run(
+            dict,
+            &Layers::default(),
+            &[sentence("b", Status::Verified, "市", "ㄕˋ")],
+        );
+        assert!(regressions(&before, &after).is_empty());
     }
 }

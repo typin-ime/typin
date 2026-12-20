@@ -43,6 +43,7 @@ use crate::mode;
 use crate::password;
 use crate::pill::Pill;
 use crate::present::{self, Bounds, Marks};
+use crate::ui_element::UiElementController;
 
 /// TSF 只在建立文字服務的那條 STA 執行緒上呼叫它，但 `windows` 要求 COM 物件是
 /// `Send + Sync`。這個包裝承諾內容只在那條執行緒上使用。
@@ -119,6 +120,8 @@ pub struct TextService {
     composition: Sta<RefCell<Option<ITfComposition>>>,
     /// 候選窗；第一次有候選時才建立。和 `state` 分開，畫圖時不必借用其他狀態。
     window: Sta<RefCell<Option<CandidateWindow>>>,
+    /// TSF 候選清單 UI element（給全螢幕遊戲或自繪宿主取用）。
+    ui_element: Sta<RefCell<UiElementController>>,
     /// 模式切換小膠囊；第一次切換時才建立。
     pill: Sta<RefCell<Option<Pill>>>,
 }
@@ -143,6 +146,7 @@ impl TextService {
             })),
             composition: Sta(RefCell::new(None)),
             window: Sta(RefCell::new(None)),
+            ui_element: Sta(RefCell::new(UiElementController::default())),
             pill: Sta(RefCell::new(None)),
         }
     }
@@ -175,8 +179,11 @@ impl TextService {
         });
     }
 
-    /// 關閉候選窗（送出、清除、切換文件、停用時）。
+    /// 關閉候選窗與 TSF 候選清單 UI element（送出、清除、切換文件、停用時）。
     fn hide_candidates(&self) {
+        if let Ok(mut ui) = self.ui_element.try_borrow_mut() {
+            ui.end();
+        }
         self.with_window(CandidateWindow::hide);
     }
 
@@ -208,7 +215,10 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 let _ = end_composition_async(self, c);
             }
         });
-        // 候選窗與小膠囊屬於這條執行緒，停用時一起收掉；失敗也要繼續取消下面的訂閱。
+        // 候選窗、TSF UI element 與小膠囊屬於這條執行緒，停用時一起收掉；失敗也要繼續取消下面的訂閱。
+        if let Ok(mut ui) = self.ui_element.try_borrow_mut() {
+            ui.end();
+        }
         let _ = with(&self.window, |w| *w = None);
         let _ = with(&self.pill, |p| *p = None);
         let (thread_mgr, client_id, cookies, compartment, fullwidth_compartment, indicator) =
@@ -1072,6 +1082,31 @@ impl Inner {
                 self.anchor(ec).or_else(caret_bounds).map(|b| (b.left, b))
             }
         };
+        // 先透過 TSF ITfUIElementMgr 回報候選清單；若宿主選擇自繪候選（bShow = FALSE），
+        // 隱藏並不再顯示內建候選窗，但仍送出 UIA 通知給螢幕報讀器。
+        let thread_mgr = with(&self.service.state, |s| s.thread_mgr.clone())
+            .ok()
+            .flatten();
+        // SAFETY: `self.context` 在編輯工作階段內有效。
+        let doc_mgr = unsafe { self.context.GetDocumentMgr().ok() };
+        let show_builtin = with(&self.service.ui_element, |ui| {
+            ui.update(thread_mgr.as_ref(), doc_mgr, list)
+        })
+        .unwrap_or(true);
+
+        if !show_builtin {
+            let _ = with(&self.service.window, |slot| {
+                if slot.is_none() {
+                    *slot = CandidateWindow::new().ok();
+                }
+                if let Some(window) = slot.as_ref() {
+                    window.hide();
+                    window.announce_candidate(list);
+                }
+            });
+            return Ok(());
+        }
+
         let Some((focus_left, composition)) = place else {
             self.service.hide_candidates();
             return Ok(());
@@ -1083,6 +1118,7 @@ impl Inner {
             }
             if let Some(window) = slot.as_ref() {
                 let _ = window.show(list, focus_left, composition);
+                window.announce_candidate(list);
             }
         });
         Ok(())
@@ -1090,6 +1126,8 @@ impl Inner {
 
     /// 送出文字：有組字區就把它換成這段文字並結束組字，否則直接插入游標處。
     fn commit(&self, ec: u32, text: &str) -> Result<()> {
+        self.service
+            .with_window(CandidateWindow::clear_preedit_a11y);
         // SAFETY: 都在 TSF 給的編輯工作階段 `ec` 之內。
         unsafe {
             match self.take_composition()? {
@@ -1126,6 +1164,8 @@ impl Inner {
         // SAFETY: 都在 TSF 給的編輯工作階段 `ec` 之內。
         unsafe {
             if text.is_empty() {
+                self.service
+                    .with_window(CandidateWindow::clear_preedit_a11y);
                 if let Some(composition) = self.take_composition()? {
                     let range = composition.GetRange()?;
                     range.SetText(ec, 0, &[])?;
@@ -1153,6 +1193,17 @@ impl Inner {
             // 有些宿主不支援文件屬性；底線失敗不影響打字。
             let _ = self.mark(ec, &range, Some(&marks));
             self.place_caret(ec, &range, Some(caret))?;
+            // 有螢幕報讀器監聽時，透過候選窗的 UIA provider 播報組字區變化。
+            if windows::Win32::UI::Accessibility::UiaClientsAreListening().as_bool() {
+                let _ = with(&self.service.window, |slot| {
+                    if slot.is_none() {
+                        *slot = CandidateWindow::new().ok();
+                    }
+                    if let Some(window) = slot.as_ref() {
+                        window.announce_preedit(preedit);
+                    }
+                });
+            }
             Ok(Some(marks))
         }
     }

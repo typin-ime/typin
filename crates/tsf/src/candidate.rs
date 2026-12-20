@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 
-use ime_protocol::{CandidateLayout, CandidateList};
+use ime_protocol::{CandidateLayout, CandidateList, Preedit};
 use windows::Win32::Foundation::{HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_UNKNOWN, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
@@ -33,16 +33,20 @@ use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     GetModuleHandleExW,
 };
+use windows::Win32::UI::Accessibility::{
+    IRawElementProviderSimple, UiaDisconnectProvider, UiaReturnRawElementProvider, UiaRootObjectId,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_TOPMOST,
     MA_NOACTIVATE, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, UnregisterClassW, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    WM_GETOBJECT, WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
-use windows_core::{BOOL, Interface, PCWSTR, Result, w};
+use windows_core::{BOOL, ComObject, Interface, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
+use crate::a11y::{Announcer, CandidateUiaProvider};
 use crate::present::{self, Bounds, Frame, Geometry, ItemSize, Orientation};
 use crate::theme::{self, Color, Palette};
 
@@ -124,6 +128,8 @@ struct Painter {
     fonts: Option<Fonts>,
     target: Option<ID2D1HwndRenderTarget>,
     scene: Option<Scene>,
+    uia: ComObject<CandidateUiaProvider>,
+    announcer: Announcer,
 }
 
 pub struct CandidateWindow {
@@ -205,6 +211,8 @@ impl CandidateWindow {
             fonts: None,
             target: None,
             scene: None,
+            uia: ComObject::new(CandidateUiaProvider::new(hwnd)),
+            announcer: Announcer::default(),
         }));
         // SAFETY: `painter` 的位址在視窗存活期間不變（Drop 先摧毀視窗）。
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, &raw const *painter as isize) };
@@ -289,10 +297,34 @@ impl CandidateWindow {
     pub fn hide(&self) {
         if let Ok(mut painter) = self.painter.try_borrow_mut() {
             painter.scene = None;
+            painter.announcer.clear_candidate();
         }
         // SAFETY: 視窗是我們建立的。
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    /// 透過 UIA 通知螢幕報讀器目前選取的候選與頁次（無報讀器監聽時零開銷）。
+    pub fn announce_candidate(&self, list: &CandidateList) {
+        if let Ok(mut painter) = self.painter.try_borrow_mut() {
+            let uia = painter.uia.clone();
+            painter.announcer.announce_candidate(&uia, list);
+        }
+    }
+
+    /// 透過 UIA 通知螢幕報讀器組字區內容變化（無報讀器監聽時零開銷）。
+    pub fn announce_preedit(&self, preedit: &Preedit) {
+        if let Ok(mut painter) = self.painter.try_borrow_mut() {
+            let uia = painter.uia.clone();
+            painter.announcer.announce_preedit(&uia, preedit);
+        }
+    }
+
+    /// 清除組字區報讀快取（送出或清空組字區時呼叫）。
+    pub fn clear_preedit_a11y(&self) {
+        if let Ok(mut painter) = self.painter.try_borrow_mut() {
+            painter.announcer.clear_preedit();
         }
     }
 
@@ -321,6 +353,11 @@ impl CandidateWindow {
 
 impl Drop for CandidateWindow {
     fn drop(&mut self) {
+        if let Ok(painter) = self.painter.try_borrow() {
+            let iface: IRawElementProviderSimple = painter.uia.to_interface();
+            // SAFETY: 視窗摧毀前先中斷 UIA provider，避免報讀器持有失效指標。
+            let _ = unsafe { UiaDisconnectProvider(&iface) };
+        }
         // SAFETY: 先摧毀視窗，視窗程序就不會再讀 `painter`。
         unsafe {
             let _ = DestroyWindow(self.hwnd);
@@ -678,6 +715,8 @@ pub fn render_offscreen(
         fonts: None,
         target: None,
         scene: None,
+        uia: ComObject::new(CandidateUiaProvider::new(HWND::default())),
+        announcer: Announcer::default(),
     };
     let scene = painter.compose(list, &style, scale, work)?;
     let factories = crate::canvas::Factories::new()?;
@@ -849,6 +888,17 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         // 跨不同 DPI 螢幕移動時，尺寸與位置已由 `show_with` 以目標螢幕 DPI 算好實際像素，
         // 攔截 WM_DPICHANGED 避免系統覆寫視窗幾何。
         WM_DPICHANGED => LRESULT(0),
+        WM_GETOBJECT if lparam.0 as i32 == UiaRootObjectId => {
+            // SAFETY: GWLP_USERDATA 是 `CandidateWindow::new` 放的 `Painter`，視窗摧毀前都有效。
+            unsafe {
+                let painter = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<Painter>;
+                if let Some(painter) = painter.as_ref().and_then(|p| p.try_borrow().ok()) {
+                    let iface: IRawElementProviderSimple = painter.uia.to_interface();
+                    return UiaReturnRawElementProvider(hwnd, wparam, lparam, &iface);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
         WM_PAINT => {
             // SAFETY: GWLP_USERDATA 是 `CandidateWindow::new` 放的 `Painter`，視窗摧毀前都有效。
             unsafe {

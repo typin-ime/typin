@@ -7,6 +7,8 @@ pub mod keys;
 pub mod present;
 
 #[cfg(windows)]
+pub mod a11y;
+#[cfg(windows)]
 mod attributes;
 #[cfg(windows)]
 pub mod candidate;
@@ -28,6 +30,8 @@ mod register;
 mod service;
 #[cfg(windows)]
 pub mod theme;
+#[cfg(windows)]
+pub mod ui_element;
 
 #[cfg(windows)]
 pub use dll::*;

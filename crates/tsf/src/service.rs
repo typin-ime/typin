@@ -69,6 +69,11 @@ fn with<T, R>(cell: &RefCell<T>, f: impl FnOnce(&mut T) -> R) -> Result<R> {
     Ok(f(&mut v))
 }
 
+struct CompartmentSlot {
+    compartment: ITfCompartment,
+    cookie: Option<u32>,
+}
+
 struct State {
     thread_mgr: Option<ITfThreadMgr>,
     client_id: u32,
@@ -86,9 +91,9 @@ struct State {
     /// 焦點是否在密碼欄位（強制半形英文，離開後還原原本模式）。
     password: bool,
     /// 所有程式共用的模式 compartment 與它的變動通知訂閱。
-    compartment: Option<(ITfCompartment, u32)>,
+    compartment: Option<CompartmentSlot>,
     /// 所有程式共用的全半形 compartment 與它的變動通知訂閱。
-    fullwidth_compartment: Option<(ITfCompartment, u32)>,
+    fullwidth_compartment: Option<CompartmentSlot>,
     /// 工作列指示器。
     indicator: Option<ComObject<Indicator>>,
 }
@@ -234,10 +239,11 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 )
             })?;
         for entry in [compartment, fullwidth_compartment].into_iter().flatten() {
-            let (compartment, cookie) = entry;
-            if let Ok(source) = compartment.cast::<ITfSource>() {
-                // SAFETY: cookie 是 ActivateEx 時 AdviseSink 給的。
-                let _ = unsafe { source.UnadviseSink(cookie) };
+            if let Some(cookie) = entry.cookie {
+                if let Ok(source) = entry.compartment.cast::<ITfSource>() {
+                    // SAFETY: cookie 是 ActivateEx 時 AdviseSink 給的。
+                    let _ = unsafe { source.UnadviseSink(cookie) };
+                }
             }
         }
         if let Some(indicator) = indicator {
@@ -303,22 +309,28 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
         let link = Link::connect(crate::module_dir(), Instant::now());
         let atoms = register_atoms();
         // 模式所有程式共用：讀目前的值，並訂閱別的程式切換時的通知。
+        // 即使訂閱通知失敗，仍保留 compartment 本身以便讀寫。
         let subscribe = |guid: &GUID| {
-            mode::compartment(&tm, guid).and_then(|c| {
-                let source: ITfSource = c.cast().ok()?;
-                let sink: ITfCompartmentEventSink = self.to_interface();
-                // SAFETY: 介面指標都是有效的 COM 物件。
-                let cookie =
-                    unsafe { source.AdviseSink(&ITfCompartmentEventSink::IID, &sink) }.ok()?;
-                Some((c, cookie))
+            mode::compartment(&tm, guid).map(|compartment| {
+                let cookie = compartment.cast::<ITfSource>().ok().and_then(|source| {
+                    let sink: ITfCompartmentEventSink = self.to_interface();
+                    // SAFETY: 介面指標都是有效的 COM 物件。
+                    unsafe { source.AdviseSink(&ITfCompartmentEventSink::IID, &sink) }.ok()
+                });
+                CompartmentSlot {
+                    compartment,
+                    cookie,
+                }
             })
         };
         let compartment = subscribe(&mode::GUID_MODE);
         let fullwidth_compartment = subscribe(&mode::GUID_FULLWIDTH);
-        let english = compartment.as_ref().is_some_and(|(c, _)| mode::read(c));
+        let english = compartment
+            .as_ref()
+            .is_some_and(|slot| mode::read(&slot.compartment));
         let fullwidth = fullwidth_compartment
             .as_ref()
-            .is_some_and(|(c, _)| mode::read(c));
+            .is_some_and(|slot| mode::read(&slot.compartment));
         let hwnd_password = password::from_focused_hwnd();
         let indicator = with(&self.state, |s| {
             s.thread_mgr = Some(tm.clone());
@@ -346,6 +358,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
         if !hwnd_password {
             self.check_password(self.focused_context(), false);
         }
+        self.sync_standard_compartments();
         Ok(())
     }
 }
@@ -368,14 +381,15 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
     /// 宿主回到前景：離開期間 Caps Lock、模式或焦點欄位可能變了，重新同步狀態與指示器。
     fn OnSetThreadFocus(&self) -> Result<()> {
         let _ = with(&self.state, |s| {
-            if let Some((c, _)) = &s.compartment {
-                s.english = mode::read(c);
+            if let Some(slot) = &s.compartment {
+                s.english = mode::read(&slot.compartment);
             }
-            if let Some((c, _)) = &s.fullwidth_compartment {
-                s.fullwidth = mode::read(c);
+            if let Some(slot) = &s.fullwidth_compartment {
+                s.fullwidth = mode::read(&slot.compartment);
             }
         });
         self.check_password(self.focused_context(), false);
+        self.sync_standard_compartments();
         Ok(())
     }
 
@@ -532,13 +546,13 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
         let guid = unsafe { rguid.as_ref() };
         let changed = with(&self.state, |s| {
             if guid == Some(&mode::GUID_MODE) {
-                if let Some((c, _)) = &s.compartment {
-                    s.english = mode::read(c);
+                if let Some(slot) = &s.compartment {
+                    s.english = mode::read(&slot.compartment);
                 }
                 true
             } else if guid == Some(&mode::GUID_FULLWIDTH) {
-                if let Some((c, _)) = &s.fullwidth_compartment {
-                    s.fullwidth = mode::read(c);
+                if let Some(slot) = &s.fullwidth_compartment {
+                    s.fullwidth = mode::read(&slot.compartment);
                 }
                 true
             } else {
@@ -546,6 +560,7 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
             }
         })?;
         if changed {
+            self.sync_standard_compartments();
             self.refresh_indicator();
         }
         Ok(())
@@ -598,21 +613,25 @@ impl TextService_Impl {
 
     /// 套用密碼欄位狀態；若剛進入密碼欄位，清掉殘留的組字區與候選窗。
     fn set_password(&self, is_pw: bool) {
-        let entered = with(&self.state, |s| {
+        let (entered, changed) = with(&self.state, |s| {
             let was = s.password;
             s.password = is_pw;
-            if is_pw && !was {
+            let entered = if is_pw && !was {
                 s.tap = ShiftTap::default();
                 s.link.reset(Instant::now());
                 true
             } else {
                 false
-            }
+            };
+            (entered, was != is_pw)
         })
-        .unwrap_or(false);
+        .unwrap_or((false, false));
         if entered {
             self.hide_candidates();
             let _ = keep_composition_async(self);
+        }
+        if changed {
+            self.sync_standard_compartments();
         }
         self.refresh_indicator();
     }
@@ -668,6 +687,23 @@ impl TextService_Impl {
         }
     }
 
+    /// 把目前的中英、全半形與密碼欄位狀態同步到 TSF 標準執行緒 compartment，
+    /// 讓 `conhost` 等 CUAS／IMM32 宿主知道輸入法保持開啟並正確轉送按鍵。
+    fn sync_standard_compartments(&self) {
+        let Ok((Some(tm), client_id, english, fullwidth, password)) = with(&self.state, |s| {
+            (
+                s.thread_mgr.clone(),
+                s.client_id,
+                s.english,
+                s.fullwidth,
+                s.password,
+            )
+        }) else {
+            return;
+        };
+        mode::sync_standard(&tm, client_id, english, fullwidth, password);
+    }
+
     /// 切換中英模式（單按 Shift、點工作列指示器）：所有程式一起切換，候選窗關掉，
     /// 指示器更新，游標旁浮出小膠囊。密碼欄位內不切換。
     fn toggle_mode(&self, context: Option<ITfContext>) {
@@ -675,12 +711,17 @@ impl TextService_Impl {
             return;
         }
         let Ok((english, effects, compartment, client_id)) = with(&self.state, |s| {
-            s.english = !s.english;
+            // 翻轉前先讀一次全域值，避免先前若漏接 OnChange 導致寫回相同狀態。
+            let current = s
+                .compartment
+                .as_ref()
+                .map_or(s.english, |slot| mode::read(&slot.compartment));
+            s.english = !current;
             let effects = s.link.mode_changed(Instant::now());
             (
                 s.english,
                 effects,
-                s.compartment.as_ref().map(|(c, _)| c.clone()),
+                s.compartment.as_ref().map(|slot| slot.compartment.clone()),
                 s.client_id,
             )
         }) else {
@@ -689,6 +730,7 @@ impl TextService_Impl {
         if let Some(c) = compartment {
             mode::write(&c, client_id, english);
         }
+        self.sync_standard_compartments();
         settle_dropped_link(self);
         self.refresh_indicator();
         let look = with(&self.state, |s| s.look()).unwrap_or_default();
@@ -701,10 +743,16 @@ impl TextService_Impl {
             if s.password {
                 return (s.fullwidth, None, s.client_id);
             }
-            s.fullwidth = !s.fullwidth;
+            let current = s
+                .fullwidth_compartment
+                .as_ref()
+                .map_or(s.fullwidth, |slot| mode::read(&slot.compartment));
+            s.fullwidth = !current;
             (
                 s.fullwidth,
-                s.fullwidth_compartment.as_ref().map(|(c, _)| c.clone()),
+                s.fullwidth_compartment
+                    .as_ref()
+                    .map(|slot| slot.compartment.clone()),
                 s.client_id,
             )
         }) else {
@@ -713,6 +761,7 @@ impl TextService_Impl {
         if let Some(c) = compartment {
             mode::write(&c, client_id, fullwidth);
         }
+        self.sync_standard_compartments();
         self.refresh_indicator();
     }
 

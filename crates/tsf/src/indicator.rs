@@ -127,14 +127,14 @@ pub fn render(factories: &Factories, look: Look, size: i32, dark: bool) -> Resul
     )?;
     let layout = factories.layout(look.text(), &word)?;
     // 字放在左上 `area` 見方的範圍中央；沒有徽章時就是整個圖示。
+    // DirectWrite 的 `DWRITE_TEXT_METRICS.height` 包含字型下方的 descent 留白，
+    // 直接照行高置中會讓「中」「英」貼頂偏上；改以實際渲染墨水外接矩形置中。
     let area = s * if badge_spec.is_some() {
         12.0 / 16.0
     } else {
         1.0
     };
-    paint(&glyph, &layout, text, |m| {
-        ((area - m.width) / 2.0, (area - m.height) / 2.0)
-    })?;
+    paint_ink_centered(factories, &glyph, &layout, text, area)?;
     if let Some((icon, color)) = badge_spec {
         let badge = Canvas::new(factories, size, size)?;
         let icons = factories.format(
@@ -152,6 +152,55 @@ pub fn render(factories: &Factories, look: Look, size: i32, dark: bool) -> Resul
         );
     }
     Ok(glyph)
+}
+
+/// 依實際渲染出的可見筆畫外接矩形，把 `layout` 水平與垂直置中在 `0..area` 見方的區域內。
+fn paint_ink_centered(
+    factories: &Factories,
+    canvas: &Canvas,
+    layout: &IDWriteTextLayout,
+    color: Color,
+    area: f32,
+) -> Result<()> {
+    let m = canvas::metrics(layout);
+    let base_x = ((area - m.width) / 2.0).round();
+    let base_y = ((area - m.height) / 2.0).round();
+    let pad = (canvas.width / 2).max(8);
+    let probe = Canvas::new(factories, canvas.width + pad * 2, canvas.height + pad * 2)?;
+    paint(&probe, layout, color, |_| {
+        (base_x + pad as f32, base_y + pad as f32)
+    })?;
+    let (dx, dy) = if let Some((min_x, min_y, max_x, max_y)) = ink_bounds(&probe, 32) {
+        let ink_cx = (min_x + max_x + 1) as f32 / 2.0 - pad as f32;
+        let ink_cy = (min_y + max_y + 1) as f32 / 2.0 - pad as f32;
+        let target = area / 2.0;
+        ((target - ink_cx).round(), (target - ink_cy).round())
+    } else {
+        (0.0, 0.0)
+    };
+    paint(canvas, layout, color, |_| (base_x + dx, base_y + dy))
+}
+
+/// 找出畫布中不透明度達到 `threshold` 的像素外接矩形 `(min_x, min_y, max_x, max_y)`。
+fn ink_bounds(canvas: &Canvas, threshold: u8) -> Option<(i32, i32, i32, i32)> {
+    let (w, h) = (canvas.width, canvas.height);
+    let px = canvas.pixels();
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = -1;
+    let mut max_y = -1;
+    for y in 0..h {
+        for x in 0..w {
+            let a = px[((y * w + x) * 4 + 3) as usize];
+            if a >= threshold {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    (max_x >= min_x).then_some((min_x, min_y, max_x, max_y))
 }
 
 /// 清空畫布，把 `layout` 以 `color` 畫在 `at` 算出的位置。
@@ -477,5 +526,38 @@ mod tests {
         )
         .unwrap();
         assert_ne!(plain.pixels(), locked.pixels());
+    }
+
+    #[test]
+    fn plain_mode_icons_are_vertically_centered_by_ink() {
+        let factories = Factories::new().unwrap();
+        for size in [16, 20, 24, 32] {
+            for english in [false, true] {
+                let canvas = render(
+                    &factories,
+                    Look {
+                        english,
+                        ..Look::default()
+                    },
+                    size,
+                    false,
+                )
+                .unwrap();
+                let (min_x, min_y, max_x, max_y) =
+                    ink_bounds(&canvas, 32).expect("indicator icon should have visible ink");
+                let top_margin = min_y;
+                let bottom_margin = size - 1 - max_y;
+                let left_margin = min_x;
+                let right_margin = size - 1 - max_x;
+                assert!(
+                    (top_margin - bottom_margin).abs() <= 1,
+                    "size={size} english={english}: top={top_margin} bottom={bottom_margin} (y={min_y}..={max_y})"
+                );
+                assert!(
+                    (left_margin - right_margin).abs() <= 1,
+                    "size={size} english={english}: left={left_margin} right={right_margin} (x={min_x}..={max_x})"
+                );
+            }
+        }
     }
 }

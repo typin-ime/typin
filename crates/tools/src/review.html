@@ -23,10 +23,12 @@
       --accent-dark: #60a5fa;
       --accent-bg-light: #e8f0fe;
       --accent-bg-dark: #1e3152;
-      --poly-light: #b45309;
-      --poly-dark: #fbbf24;
-      --poly-bg-light: #fef3c7;
-      --poly-bg-dark: #3b2d12;
+      --mark-light: #b45309;
+      --mark-dark: #fbbf24;
+      --mark-bg-light: #fef3c7;
+      --mark-bg-dark: #3b2d12;
+      --on-accent-light: #ffffff;
+      --on-accent-dark: #14161a;
       --ok-light: #15803d;
       --ok-dark: #4ade80;
       --danger-light: #b91c1c;
@@ -40,8 +42,9 @@
       --muted: var(--muted-light);
       --accent: var(--accent-light);
       --accent-bg: var(--accent-bg-light);
-      --poly: var(--poly-light);
-      --poly-bg: var(--poly-bg-light);
+      --mark: var(--mark-light);
+      --mark-bg: var(--mark-bg-light);
+      --on-accent: var(--on-accent-light);
       --ok: var(--ok-light);
       --danger: var(--danger-light);
 
@@ -59,8 +62,9 @@
         --muted: var(--muted-dark);
         --accent: var(--accent-dark);
         --accent-bg: var(--accent-bg-dark);
-        --poly: var(--poly-dark);
-        --poly-bg: var(--poly-bg-dark);
+        --mark: var(--mark-dark);
+        --mark-bg: var(--mark-bg-dark);
+        --on-accent: var(--on-accent-dark);
         --ok: var(--ok-dark);
         --danger: var(--danger-dark);
       }
@@ -76,8 +80,9 @@
         --muted: light-dark(var(--muted-light), var(--muted-dark));
         --accent: light-dark(var(--accent-light), var(--accent-dark));
         --accent-bg: light-dark(var(--accent-bg-light), var(--accent-bg-dark));
-        --poly: light-dark(var(--poly-light), var(--poly-dark));
-        --poly-bg: light-dark(var(--poly-bg-light), var(--poly-bg-dark));
+        --mark: light-dark(var(--mark-light), var(--mark-dark));
+        --mark-bg: light-dark(var(--mark-bg-light), var(--mark-bg-dark));
+        --on-accent: light-dark(var(--on-accent-light), var(--on-accent-dark));
         --ok: light-dark(var(--ok-light), var(--ok-dark));
         --danger: light-dark(var(--danger-light), var(--danger-dark));
       }
@@ -226,7 +231,7 @@
     button.primary {
       background: var(--accent);
       border-color: var(--accent);
-      color: #ffffff;
+      color: var(--on-accent);
       font-weight: 600;
     }
 
@@ -287,9 +292,9 @@
       color: var(--text);
     }
 
-    .badge.poly {
-      background: var(--poly-bg);
-      color: var(--poly);
+    .badge.marked {
+      background: var(--mark-bg);
+      color: var(--mark);
     }
 
     .badge.verified {
@@ -307,51 +312,58 @@
       padding: 6px 0;
     }
 
+    /* 沒有標記的字安靜地排在一起，隨整句一次確認；有標記的字才有框、底色與原因。 */
     .char-tile {
-      min-width: 68px;
+      min-width: 56px;
+      min-height: 104px; /* 沒有標記那一行時也等高，換句時版面不跳 */
       padding: 10px 8px 8px;
       border-radius: 10px;
-      border: 2px solid var(--border);
-      background: var(--surface);
+      border: 2px solid transparent;
+      background: transparent;
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 4px;
       cursor: pointer;
-      position: relative;
       user-select: none;
     }
 
-    .char-tile.poly {
-      border-color: var(--poly);
-      background: var(--poly-bg);
+    .char-tile.marked {
+      min-width: 68px;
+      border-color: var(--mark);
+      background: var(--mark-bg);
     }
 
     .char-tile.focused {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 3px var(--accent-bg);
+      outline: 3px solid var(--text);
+      outline-offset: 2px;
     }
 
     .char-tile .han {
       font-size: 28px;
-      font-weight: 700;
+      font-weight: 400;
       line-height: 1.15;
     }
 
     .char-tile .bpmf {
       font-size: 14px;
-      font-weight: 600;
-      color: var(--text);
+      color: var(--muted);
       font-family: "Microsoft JhengHei UI", "Segoe UI", sans-serif;
     }
 
-    .char-tile .poly-dot {
-      position: absolute;
-      top: 4px;
-      right: 6px;
-      font-size: 10px;
+    .char-tile.marked .han {
       font-weight: 700;
-      color: var(--poly);
+    }
+
+    .char-tile.marked .bpmf {
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .char-tile .mark-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--mark);
     }
 
     .picker {
@@ -361,6 +373,7 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
+      min-height: 104px;
     }
 
     .picker-head {
@@ -392,13 +405,13 @@
     }
 
     .opt-btn.selected {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #ffffff;
+      background: var(--text);
+      border-color: var(--text);
+      color: var(--surface);
     }
 
     .opt-btn.selected .kbd {
-      color: rgba(255, 255, 255, 0.8);
+      color: inherit;
     }
 
     .custom-zhuyin {
@@ -569,7 +582,7 @@
       <div class="toolbar">
         <div class="tabs" role="tablist">
           <button type="button" class="tab active" data-filter="pending">待校對</button>
-          <button type="button" class="tab" data-filter="poly">待校對（含破音字）</button>
+          <button type="button" class="tab" data-filter="marked">待校對（有標記）</button>
           <button type="button" class="tab" data-filter="verified">已確認</button>
           <button type="button" class="tab" data-filter="rejected">已略過</button>
         </div>
@@ -588,8 +601,8 @@
     </section>
 
     <footer class="shortcuts">
-      <span><kbd>Enter</kbd> / <kbd>Space</kbd> 確認並下一句</span>
-      <span><kbd>Tab</kbd> 跳下一個破音字</span>
+      <span><kbd>Enter</kbd> / <kbd>Space</kbd> 確認整句並到下一句</span>
+      <span><kbd>Tab</kbd> 跳下一個標記</span>
       <span><kbd>←</kbd> <kbd>→</kbd> 切換字</span>
       <span><kbd>1</kbd>–<kbd>9</kbd> 選候選注音</span>
       <span><kbd>D</kbd> 略過</span>
@@ -651,9 +664,18 @@
       filter: 'pending',
       search: '',
       currentId: null,
-      draft: null, // { id, text, syllables[], options[][], source, note }
-      focusChar: 0,
+      draft: null, // { id, text, syllables[], options[][], marks[], source, note }
+      focusChar: -1, // -1：沒有聚焦任何字
       history: [],
+    };
+
+    // 與 marks.rs 的 Mark::as_str 對應。
+    const MARK_LABELS = { polyphone: '破音字', sandhi: '變調', final: '語氣詞', neutral: '輕聲' };
+    const MARK_HINTS = {
+      polyphone: '這個字有多個常用讀音',
+      sandhi: '標本調，不標變調後的讀音',
+      final: '確認句尾語氣詞的聲調',
+      neutral: '確認這裡念不念輕聲',
     };
 
     const $ = (id) => document.getElementById(id);
@@ -678,7 +700,7 @@
       const q = state.search.trim().toLowerCase();
       return state.items.filter((it) => {
         if (state.filter === 'pending' && it.status !== 'pending') return false;
-        if (state.filter === 'poly' && (it.status !== 'pending' || it.polyphone_count === 0)) return false;
+        if (state.filter === 'marked' && (it.status !== 'pending' || !it.marks.some(Boolean))) return false;
         if (state.filter === 'verified' && it.status !== 'verified') return false;
         if (state.filter === 'rejected' && it.status !== 'rejected') return false;
         if (q && !(it.text.includes(q) || it.source.toLowerCase().includes(q) || it.id.toLowerCase().includes(q))) {
@@ -702,12 +724,12 @@
         text: item.text,
         syllables: [...item.syllables],
         options: item.options.map((o) => [...o]),
+        marks: item.marks,
         source: item.source,
         note: item.note,
       };
-      // 預設聚焦在第一個破音字（若無破音字則第 0 字）。
-      const firstPoly = state.draft.options.findIndex((o) => o.length > 1);
-      state.focusChar = firstPoly >= 0 ? firstPoly : 0;
+      // 聚焦第一個標記；沒有標記時不聚焦任何字，看過整句即可確認。
+      state.focusChar = state.draft.marks.findIndex(Boolean);
       renderCard();
     }
 
@@ -760,7 +782,7 @@
       }
 
       const chars = Array.from(d.text);
-      const polyCount = d.options.filter((o) => o.length > 1).length;
+      const markCount = d.marks.filter(Boolean).length;
       const statusBadge = d.status === 'verified'
         ? '<span class="badge verified">已確認</span>'
         : d.status === 'rejected'
@@ -768,14 +790,14 @@
           : '<span class="badge">待校對</span>';
 
       const tilesHtml = chars.map((ch, i) => {
-        const isPoly = (d.options[i] || []).length > 1;
+        const mark = d.marks[i];
         const isFocused = i === state.focusChar;
-        const cls = ['char-tile', isPoly ? 'poly' : '', isFocused ? 'focused' : ''].filter(Boolean).join(' ');
-        const dot = isPoly ? `<span class="poly-dot">${d.options[i].length}</span>` : '';
+        const cls = ['char-tile', mark ? 'marked' : '', isFocused ? 'focused' : ''].filter(Boolean).join(' ');
+        const label = mark ? `<span class="mark-label">${MARK_LABELS[mark]}</span>` : '';
         return `<button type="button" class="${cls}" data-idx="${i}" aria-pressed="${isFocused}">
-          ${dot}
           <span class="han">${escapeHtml(ch)}</span>
           <span class="bpmf">${escapeHtml(d.syllables[i] || '')}</span>
+          ${label}
         </button>`;
       }).join('');
 
@@ -790,22 +812,13 @@
 
       const moeUrl = `https://dict.revised.moe.edu.tw/search.jsp?md=1&word=${encodeURIComponent(curChar)}`;
 
-      card.innerHTML = `
-        <div class="card-meta">
-          <div class="meta-left">
-            ${statusBadge}
-            <span class="badge">${escapeHtml(d.id)}</span>
-            <span>來源：${escapeHtml(d.source)}</span>
-            ${polyCount > 0 ? `<span class="badge poly">破音字 ${polyCount}</span>` : ''}
-          </div>
-          <button type="button" id="btn-edit-text">修改文字 <kbd>E</kbd></button>
-        </div>
-
-        <div class="chars-grid" id="chars-grid">${tilesHtml}</div>
-
-        <div class="picker">
-          <div class="picker-head">
-            <span>第 ${state.focusChar + 1} 字「<strong>${escapeHtml(curChar)}</strong>」候選讀音（按 1–9 切換）</span>
+      const curMark = d.marks[state.focusChar];
+      const pickerHtml = state.focusChar < 0
+        ? `<div class="picker-head">
+            <span>這句沒有標記的字。讀過沒問題就按 <kbd>Enter</kbd> 確認整句，要改某個字就點它或按 <kbd>←</kbd> <kbd>→</kbd></span>
+          </div>`
+        : `<div class="picker-head">
+            <span>「<strong>${escapeHtml(curChar)}</strong>」的讀音${curMark ? `　${MARK_HINTS[curMark]}` : ''}</span>
             <a class="btn" href="${moeUrl}" target="_blank" rel="noopener">查教育部辭典 ↗</a>
           </div>
           <div class="options-row" id="options-row">
@@ -814,8 +827,22 @@
               <input type="text" id="custom-syl" placeholder="手動注音…" value="${escapeHtml(curSyl)}" aria-label="手動輸入注音">
               <button type="button" id="btn-apply-syl">套用</button>
             </div>
+          </div>`;
+
+      card.innerHTML = `
+        <div class="card-meta">
+          <div class="meta-left">
+            ${statusBadge}
+            <span class="badge">${escapeHtml(d.id)}</span>
+            <span>來源：${escapeHtml(d.source)}</span>
+            ${markCount > 0 ? `<span class="badge marked">標記 ${markCount}</span>` : ''}
           </div>
+          <button type="button" id="btn-edit-text">修改文字 <kbd>E</kbd></button>
         </div>
+
+        <div class="chars-grid" id="chars-grid">${tilesHtml}</div>
+
+        <div class="picker">${pickerHtml}</div>
 
         <div class="note-row">
           <input type="text" id="note-input" placeholder="備註（選填，按 N 聚焦）" value="${escapeHtml(d.note)}">
@@ -831,7 +858,7 @@
             ${d.status !== 'pending' ? '<button type="button" id="btn-reset">重設為待校對</button>' : ''}
           </div>
           <div class="actions-right">
-            <button type="button" class="primary" id="btn-verify">確認並下一句 <kbd>Enter</kbd></button>
+            <button type="button" class="primary" id="btn-verify">確認整句 <kbd>Enter</kbd></button>
           </div>
         </div>
       `;
@@ -853,8 +880,8 @@
         const val = $('custom-syl').value.trim();
         if (val) setSyllable(state.focusChar, val);
       };
-      $('btn-apply-syl').addEventListener('click', applyCustom);
-      $('custom-syl').addEventListener('keydown', (e) => {
+      $('btn-apply-syl')?.addEventListener('click', applyCustom);
+      $('custom-syl')?.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
           applyCustom();
@@ -899,22 +926,28 @@
       renderCard();
     }
 
-    function moveFocus(delta, polyOnly = false) {
+    function moveFocus(delta) {
       if (!state.draft) return;
       const n = state.draft.syllables.length;
       if (n === 0) return;
-      if (polyOnly) {
-        for (let step = 1; step <= n; step++) {
-          const next = (state.focusChar + delta * step + n) % n;
-          if ((state.draft.options[next] || []).length > 1) {
-            state.focusChar = next;
-            renderCard();
-            return;
-          }
+      const from = state.focusChar < 0 && delta < 0 ? 0 : state.focusChar;
+      state.focusChar = (from + delta + n) % n;
+      renderCard();
+    }
+
+    // 跳到下一個（或上一個）標記，頭尾相接；沒有標記時不動。
+    function moveToMark(delta) {
+      if (!state.draft) return;
+      const { marks } = state.draft;
+      const n = marks.length;
+      for (let step = 1; step <= n; step++) {
+        const next = (state.focusChar + delta * step + n) % n;
+        if (marks[next]) {
+          state.focusChar = next;
+          renderCard();
+          return;
         }
       }
-      state.focusChar = (state.focusChar + delta + n) % n;
-      renderCard();
     }
 
     function updateItemInState(updated, counts) {
@@ -1079,7 +1112,10 @@
         state.draft.text = text;
         state.draft.syllables = res.syllables;
         state.draft.options = res.options;
-        state.focusChar = 0;
+        state.draft.marks = res.marks;
+        // 詞庫查不到讀音的字必須手動補，優先聚焦。
+        const missing = res.syllables.indexOf('');
+        state.focusChar = missing >= 0 ? missing : res.marks.findIndex(Boolean);
         editDialog.close('applied');
         renderCard();
         setMsg('已更新文字並重算注音（請確認後按 Enter 存檔）');
@@ -1100,13 +1136,13 @@
         verifyCurrent();
       } else if (e.key === 'Tab') {
         e.preventDefault();
-        moveFocus(e.shiftKey ? -1 : 1, true);
+        moveToMark(e.shiftKey ? -1 : 1);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        moveFocus(1, false);
+        moveFocus(1);
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        moveFocus(-1, false);
+        moveFocus(-1);
       } else if (e.key >= '1' && e.key <= '9') {
         const idx = Number(e.key) - 1;
         const opts = state.draft?.options[state.focusChar] || [];

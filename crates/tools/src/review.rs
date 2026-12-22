@@ -1,10 +1,12 @@
 //! 黃金集人工校對工具：本機 HTTP 服務與 TSV 持久化。
 //!
 //! 透過 `ime-tools review-gold` 啟動本機網頁介面，載入自動標註集與既有黃金集，
-//! 利用 [`G2p`] 提供每個字的候選讀音清單並標出破音字，每次確認或修改即時原子寫入
+//! 利用 [`G2p`] 提供每個字的候選讀音清單，並標出容易標錯的字（[`marks`]）；抽樣時優先抽
+//! 含標記的句子（ADR 0008 再補充）。每次確認或修改即時原子寫入
 //! `gold/verified.tsv`（嚴格符合 `ime_core::gold::parse` 格式）。
 
 use crate::g2p::{G2p, is_han};
+use crate::marks::{Mark, marks};
 use ime_core::Syllable;
 use ime_core::gold::{self, Sentence, Status};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -45,13 +47,13 @@ pub struct ReviewItem {
     pub note: String,
     /// 每個字在詞典中的所有候選讀音（不含空清單時至少包含目前讀音）。
     pub options: Vec<Vec<String>>,
-    /// 句子內有多少個字有多於一個候選讀音。
-    pub polyphone_count: usize,
+    /// 每個字需要人工留意的原因；沒有標記的字隨整句一次確認。
+    pub marks: Vec<Option<Mark>>,
 }
 
 impl ReviewItem {
     fn from_sentence(s: Sentence, status: ReviewStatus, g2p: &G2p) -> Self {
-        let (options, polyphone_count) = build_options(&s.text, &s.syllables, g2p);
+        let (options, marks) = annotate(&s.text, &s.syllables, g2p);
         Self {
             id: s.id,
             status,
@@ -60,7 +62,7 @@ impl ReviewItem {
             source: s.source,
             note: s.note,
             options,
-            polyphone_count,
+            marks,
         }
     }
 
@@ -81,9 +83,9 @@ impl ReviewItem {
     }
 }
 
-fn build_options(text: &str, current: &[Syllable], g2p: &G2p) -> (Vec<Vec<String>>, usize) {
+/// 每個字的候選讀音與標記；兩者都隨句子文字改變，一起重算。
+fn annotate(text: &str, current: &[Syllable], g2p: &G2p) -> (Vec<Vec<String>>, Vec<Option<Mark>>) {
     let mut options = Vec::with_capacity(current.len());
-    let mut polyphone_count = 0;
     for (c, &cur) in text.chars().zip(current) {
         let mut opts: Vec<String> = g2p
             .char_readings(c)
@@ -94,25 +96,24 @@ fn build_options(text: &str, current: &[Syllable], g2p: &G2p) -> (Vec<Vec<String
         if !opts.contains(&cur_s) {
             opts.insert(0, cur_s);
         }
-        if opts.len() > 1 {
-            polyphone_count += 1;
-        }
         options.push(opts);
     }
-    (options, polyphone_count)
+    (options, marks(g2p, text))
 }
 
-/// 從自動標註集依來源分層抽樣（決定性順序），保留小語料（口語／公文／教學）的多樣性。
-pub fn sample_stratified(pool: Vec<Sentence>, limit: usize) -> Vec<Sentence> {
-    if pool.len() <= limit {
-        return pool;
-    }
+/// 從自動標註集依來源分層抽樣（決定性順序），保留小語料（口語／公文／教學）的多樣性；
+/// 同一來源內先抽 `is_marked` 的句子，抽完才輪到其他句子。
+pub fn sample_stratified(
+    pool: Vec<Sentence>,
+    limit: usize,
+    is_marked: impl Fn(&Sentence) -> bool,
+) -> Vec<Sentence> {
     let mut by_source: BTreeMap<String, Vec<Sentence>> = BTreeMap::new();
     for s in pool {
         by_source.entry(s.source.clone()).or_default().push(s);
     }
     for list in by_source.values_mut() {
-        list.sort_by_key(|s| fnv1a(&s.id));
+        list.sort_by_cached_key(|s| (!is_marked(s), fnv1a(&s.id)));
     }
 
     // Round-robin 從各來源輪流抽取，確保小來源先完整納入，大來源均勻補足。
@@ -153,6 +154,8 @@ pub struct ReviewStore {
     pub target: usize,
     pub items: Vec<ReviewItem>,
     index: HashMap<String, usize>,
+    /// 略過清單中這次沒抽到的句子；存檔時要保留，否則以後抽到會再問一次。
+    unsampled_rejected: Vec<String>,
 }
 
 impl ReviewStore {
@@ -201,7 +204,9 @@ impl ReviewStore {
             .filter(|s| !seen_ids.contains(&s.id) && !seen_texts.contains(&s.text))
             .collect();
         let buffer = target.saturating_add(500).saturating_sub(items.len());
-        let sampled = sample_stratified(remaining_candidates, buffer.max(target));
+        let sampled = sample_stratified(remaining_candidates, buffer.max(target), |s| {
+            marks(&g2p, &s.text).iter().any(Option::is_some)
+        });
 
         for s in sampled {
             if seen_ids.insert(s.id.clone()) && seen_texts.insert(s.text.clone()) {
@@ -213,6 +218,12 @@ impl ReviewStore {
                 items.push(ReviewItem::from_sentence(s, st, &g2p));
             }
         }
+
+        let mut unsampled_rejected: Vec<String> = rejected_ids
+            .into_iter()
+            .filter(|id| !seen_ids.contains(id))
+            .collect();
+        unsampled_rejected.sort_unstable();
 
         let index = items
             .iter()
@@ -227,6 +238,7 @@ impl ReviewStore {
             target,
             items,
             index,
+            unsampled_rejected,
         })
     }
 
@@ -248,7 +260,7 @@ impl ReviewStore {
             return Err("source 欄位不可為空".into());
         }
         let clean_note = sanitize_tsv_field(note);
-        let (options, polyphone_count) = build_options(&clean_text, &syllables, &self.g2p);
+        let (options, marks) = annotate(&clean_text, &syllables, &self.g2p);
 
         let item = &mut self.items[idx];
         item.status = ReviewStatus::Verified;
@@ -257,7 +269,7 @@ impl ReviewStore {
         item.source = clean_source;
         item.note = clean_note;
         item.options = options;
-        item.polyphone_count = polyphone_count;
+        item.marks = marks;
 
         self.persist()?;
         Ok(idx)
@@ -305,7 +317,7 @@ impl ReviewStore {
             suffix += 1;
         }
 
-        let (options, polyphone_count) = build_options(&clean_text, &syllables, &self.g2p);
+        let (options, marks) = annotate(&clean_text, &syllables, &self.g2p);
         let item = ReviewItem {
             id: id.clone(),
             status: ReviewStatus::Verified,
@@ -314,7 +326,7 @@ impl ReviewStore {
             source: clean_source,
             note: clean_note,
             options,
-            polyphone_count,
+            marks,
         };
         let idx = self.items.len();
         self.items.push(item);
@@ -361,6 +373,9 @@ impl ReviewStore {
             if it.status == ReviewStatus::Rejected {
                 let _ = writeln!(rejected, "{}", it.id);
             }
+        }
+        for id in &self.unsampled_rejected {
+            let _ = writeln!(rejected, "{id}");
         }
         write_atomic(&self.rejected_path, rejected.as_bytes())?;
         Ok(())
@@ -726,7 +741,9 @@ fn handle_g2p(
         }
         out.push(']');
     }
-    out.push_str("]}");
+    out.push_str("],");
+    push_marks_json(&mut out, &marks(&guard.g2p, text));
+    out.push('}');
     write_response(
         stream,
         200,
@@ -794,11 +811,9 @@ fn push_item_json(out: &mut String, it: &ReviewItem) {
     push_kv_str(out, "source", &it.source);
     out.push(',');
     push_kv_str(out, "note", &it.note);
-    let _ = write!(
-        out,
-        ",\"polyphone_count\":{},\"syllables\":[",
-        it.polyphone_count
-    );
+    out.push(',');
+    push_marks_json(out, &it.marks);
+    out.push_str(",\"syllables\":[");
     for (i, s) in it.syllables.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -820,6 +835,18 @@ fn push_item_json(out: &mut String, it: &ReviewItem) {
         out.push(']');
     }
     out.push_str("]}");
+}
+
+/// 與字數等長的字串陣列；沒有標記的字為空字串。
+fn push_marks_json(out: &mut String, marks: &[Option<Mark>]) {
+    out.push_str("\"marks\":[");
+    for (i, m) in marks.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_str(out, m.map_or("", Mark::as_str));
+    }
+    out.push(']');
 }
 
 fn push_kv_str(out: &mut String, k: &str, v: &str) {
@@ -1115,10 +1142,66 @@ mod tests {
         for i in 0..2 {
             pool.push(sentence(&format!("b-{i}"), "銀行", "ㄧㄣˊ ㄏㄤˊ", "small"));
         }
-        let sampled = sample_stratified(pool, 5);
+        let sampled = sample_stratified(pool, 5, |_| false);
         assert_eq!(sampled.len(), 5);
         let small_count = sampled.iter().filter(|s| s.source == "small").count();
         assert_eq!(small_count, 2, "small source should be fully included");
+    }
+
+    #[test]
+    fn sampling_takes_marked_sentences_first_within_each_source() {
+        let mut pool = Vec::new();
+        for source in ["a", "b"] {
+            for i in 0..10 {
+                pool.push(sentence(&format!("{source}-m{i}"), "銀", "ㄧㄣˊ", source));
+            }
+            for i in 0..2 {
+                pool.push(sentence(&format!("{source}-{i}"), "行", "ㄏㄤˊ", source));
+            }
+        }
+        let sampled = sample_stratified(pool, 6, |s| s.text == "行");
+        for source in ["a", "b"] {
+            let texts: Vec<&str> = sampled
+                .iter()
+                .filter(|s| s.source == source)
+                .map(|s| s.text.as_str())
+                .collect();
+            assert_eq!(texts, ["行", "行", "銀"], "{source}");
+        }
+    }
+
+    #[test]
+    fn store_samples_sentences_with_marks_before_the_rest() {
+        let dir = std::env::temp_dir().join(format!("typin-marks-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // 目標 0 句：候選池只留 500 句備用，標記句必須排在最前面。
+        let mut pool: Vec<Sentence> = (0..600)
+            .map(|i| {
+                let text: String = format!("{i:010b}")
+                    .chars()
+                    .map(|b| if b == '0' { '版' } else { '本' })
+                    .collect();
+                let zhuyin = text.replace('版', "ㄅㄢˇ ").replace('本', "ㄅㄣˇ ");
+                sentence(&format!("cv-{i}"), &text, &zhuyin, "a")
+            })
+            .collect();
+        for (i, text) in [(100, "銀版行"), (300, "版銀行版行"), (500, "版行")] {
+            let labeled = sample_g2p().label(text).unwrap();
+            pool[i].text = text.into();
+            pool[i].syllables = labeled.syllables;
+        }
+        let store = ReviewStore::load(
+            sample_g2p(),
+            pool,
+            dir.join("verified.tsv"),
+            dir.join("rejected.txt"),
+            0,
+        )
+        .unwrap();
+        assert_eq!(store.items.len(), 500);
+        let mut first: Vec<&str> = store.items[..3].iter().map(|i| i.id.as_str()).collect();
+        first.sort_unstable();
+        assert_eq!(first, ["cv-100", "cv-300", "cv-500"]);
     }
 
     #[test]
@@ -1141,7 +1224,11 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(store.items[0].polyphone_count, 1, "「行」有多個讀音");
+        assert_eq!(
+            store.items[0].marks,
+            [None, None],
+            "「銀行」只有一種讀音，「行」不需要標記"
+        );
 
         // 修正「行」的讀音並確認。
         store
@@ -1217,6 +1304,28 @@ mod tests {
     }
 
     #[test]
+    fn skipped_sentences_outside_the_sample_stay_skipped() {
+        let dir = std::env::temp_dir().join(format!("typin-skip-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rejected_path = dir.join("rejected.txt");
+        std::fs::write(&rejected_path, "cv-old\n").unwrap();
+        let mut store = ReviewStore::load(
+            sample_g2p(),
+            vec![sentence("cv-1", "銀行", "ㄧㄣˊ ㄏㄤˊ", "a")],
+            dir.join("verified.tsv"),
+            rejected_path.clone(),
+            10,
+        )
+        .unwrap();
+        store.reject("cv-1").unwrap();
+        let saved = std::fs::read_to_string(&rejected_path).unwrap();
+        assert!(saved.lines().any(|l| l == "cv-1"), "{saved}");
+        assert!(saved.lines().any(|l| l == "cv-old"), "{saved}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn json_parser_handles_escapes_and_arrays() {
         let raw = r#"{"id":"cv-1","text":"\u9280\u884c","syllables":["ㄧㄣˊ","ㄏㄤˊ"],"note":"line1\n\"quote\""}"#.as_bytes();
         let obj = parse_json_object(raw).unwrap();
@@ -1252,11 +1361,14 @@ mod tests {
         let resp = http_req(addr, "GET", "/api/state", "");
         assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
         assert!(resp.contains("\"id\":\"cv-1\""));
+        assert!(resp.contains("\"marks\":[\"\",\"\"]"), "{resp}");
 
         // POST /api/g2p
         let resp = http_req(addr, "POST", "/api/g2p", r#"{"text":"銀行"}"#);
         assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
         assert!(resp.contains("ㄏㄤˊ"));
+        let resp = http_req(addr, "POST", "/api/g2p", r#"{"text":"版行"}"#);
+        assert!(resp.contains("\"marks\":[\"\",\"polyphone\"]"), "{resp}");
 
         // POST /api/verify
         let resp = http_req(

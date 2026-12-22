@@ -19,7 +19,8 @@ use std::collections::HashMap;
 struct Word {
     reading: Vec<Syllable>,
     log_prob: f32,
-    ambiguous: bool,
+    /// 最常用類別中的所有讀音（含 `reading`）；多於一個就是讀音有歧義。
+    candidates: Vec<Vec<Syllable>>,
 }
 
 pub struct G2p {
@@ -35,6 +36,8 @@ pub struct Labeled {
     pub syllables: Vec<Syllable>,
     /// 選中的詞裡有幾個讀音有歧義。
     pub ambiguous_words: usize,
+    /// 每個字在選中的詞裡可能的常用讀音（不重複，至少含 `syllables` 中的那一個）。
+    pub readings: Vec<Vec<Syllable>>,
 }
 
 const fn rank(v: Variant) -> u8 {
@@ -102,7 +105,7 @@ impl G2p {
                 Word {
                     reading: reading.to_vec(),
                     log_prob: log_prob(text),
-                    ambiguous: candidates.len() > 1,
+                    candidates: candidates.iter().map(|c| c.to_vec()).collect(),
                 },
             );
         }
@@ -162,15 +165,23 @@ impl G2p {
         cuts.reverse();
         let mut syllables = Vec::with_capacity(n);
         let mut ambiguous_words = 0;
+        let mut readings = Vec::with_capacity(n);
         for pair in cuts.windows(2) {
             let piece: String = chars[pair[0]..pair[1]].iter().collect();
             let word = &self.words[&piece];
             syllables.extend_from_slice(&word.reading);
-            ambiguous_words += usize::from(word.ambiguous);
+            ambiguous_words += usize::from(word.candidates.len() > 1);
+            for i in 0..word.reading.len() {
+                let mut at: Vec<Syllable> = word.candidates.iter().map(|c| c[i]).collect();
+                at.sort_unstable();
+                at.dedup();
+                readings.push(at);
+            }
         }
         Some(Labeled {
             syllables,
             ambiguous_words,
+            readings,
         })
     }
 }

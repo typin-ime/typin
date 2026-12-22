@@ -26,7 +26,7 @@ use crate::dict::Dictionary;
 use crate::keyboard::{KeyResult, SyllableEditor};
 use crate::syllable::Syllable;
 use crate::symbols::SymbolTable;
-use crate::user_dict::{LayeredDict, NoopUserDict, UserDict, UserDictData};
+use crate::user_dict::{DictLayers, LayeredDict, NoopUserDict, UserDict, UserDictData};
 
 /// 組字區最多容納的音節數；超過時自動送出最前面的一段。
 pub const MAX_SYLLABLES: usize = 40;
@@ -258,9 +258,9 @@ enum Picker {
 pub struct Composer<D> {
     dict: D,
     symbols: Arc<SymbolTable>,
-    /// 詞包層，由下而上疊在基礎模型之上（ADR 0012）。
+    /// 主題詞庫層，由下而上疊在基礎模型之上（ADR 0012）。
     packs: Vec<Arc<UserDictData>>,
-    /// 使用者層，疊在所有詞包之上（ADR 0006）。
+    /// 使用者層，疊在所有主題詞庫之上（ADR 0006）。
     user_dict: Arc<dyn UserDict>,
     editor: SyllableEditor,
     lattice: Lattice,
@@ -307,17 +307,18 @@ impl<D: Dictionary> Composer<D> {
         self
     }
 
-    /// 在目前最上面的詞包之上再掛一層詞包；使用者層永遠在所有詞包之上。
+    /// 在目前最上面的主題詞庫之上再掛一層主題詞庫；使用者層永遠在所有主題詞庫之上。
     pub fn with_phrase_pack(mut self, pack: Arc<UserDictData>) -> Self {
         self.packs.push(pack);
         self
     }
 
-    /// 這一刻的詞庫層（由下而上：詞包、使用者層快照），供 [`LayeredDict::stacked`] 疊在基礎模型上。
-    fn layers(&self) -> Vec<Arc<UserDictData>> {
-        let mut layers = self.packs.clone();
-        layers.push(self.user_dict.snapshot());
-        layers
+    /// 這一刻要疊在基礎模型上的各層（主題詞庫與使用者層快照），供 [`LayeredDict::stacked`] 使用。
+    fn layers(&self) -> DictLayers {
+        DictLayers {
+            packs: self.packs.clone(),
+            user: self.user_dict.snapshot(),
+        }
     }
 
     pub fn dictionary(&self) -> &D {
@@ -2219,7 +2220,7 @@ mod tests {
         assert_eq!(preedit(&eff).text(), "坂本");
     }
 
-    /// 測試用詞包：格式沿用使用者詞庫（ADR 0012），唯讀。
+    /// 測試用主題詞庫：格式沿用使用者詞庫（ADR 0012），唯讀。
     fn test_pack(words: &[(&str, &str)]) -> Arc<crate::user_dict::UserDictData> {
         let mut data = crate::user_dict::UserDictData::new();
         for (zhuyin, text) in words {
@@ -2228,84 +2229,180 @@ mod tests {
         Arc::new(data)
     }
 
+    /// 打一串大千按鍵（空白是第一聲），回傳組字區文字並清空。
+    fn type_text(c: &mut Composer<BaseDict<'_>>, keys: &str) -> String {
+        let mut last = Vec::new();
+        for ch in keys.chars() {
+            last = if ch == ' ' {
+                c.key(Key::Space)
+            } else {
+                c.key(Key::Char(ch))
+            };
+        }
+        let text = preedit(&last).text();
+        c.reset();
+        text
+    }
+
+    #[test]
+    fn phrase_pack_words_type_out_only_while_the_pack_is_on() {
+        // 「欣酷音」與「坂今」在基礎模型裡沒有同音詞：開啟主題詞庫後直接是首選，關閉後恢復原狀。
+        let bytes = user_dict_fixture_bytes();
+        let pack = test_pack(&[("ㄒㄧㄣ ㄎㄨˋ ㄧㄣ", "欣酷音"), ("ㄅㄢˇ ㄐㄧㄣ", "坂今")]);
+        let off = || Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+
+        let mut on = off().with_phrase_pack(pack);
+        assert_eq!(type_text(&mut on, "vup dj4up "), "欣酷音");
+        assert_eq!(type_text(&mut on, "103rup "), "坂今");
+
+        assert_eq!(type_text(&mut off(), "vup dj4up "), "心庫因");
+        assert_eq!(type_text(&mut off(), "103rup "), "版今");
+    }
+
+    #[test]
+    fn phrase_pack_word_yields_to_a_clearly_more_common_homophone() {
+        let bytes = user_dict_fixture_bytes();
+        // 「坂本」在基礎模型裡有但罕用，「阪本」基礎模型沒有；兩者都不能搶走常用的「版本」。
+        let pack = test_pack(&[("ㄅㄢˇ ㄅㄣˇ", "坂本"), ("ㄅㄢˇ ㄅㄣˇ", "阪本")]);
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap()).with_phrase_pack(pack);
+
+        let eff = press(&mut c, "1031p3");
+        assert_eq!(preedit(&eff).text(), "版本");
+        let eff = c.key(Key::Down);
+        let list = texts(candidates(&eff).unwrap());
+        assert_eq!(list[0], "版本");
+        assert!(list.contains(&"坂本") && list.contains(&"阪本"), "{list:?}");
+    }
+
+    #[test]
+    fn phrase_pack_word_beats_a_homophone_of_similar_frequency() {
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        b.add_phrase("版", &syl("ㄅㄢˇ"), -3.5, p);
+        b.add_phrase("本", &syl("ㄅㄣˇ"), -3.0, p);
+        b.add_phrase("板本", &syl("ㄅㄢˇ ㄅㄣˇ"), -7.2, p);
+        b.add_phrase("坂本", &syl("ㄅㄢˇ ㄅㄣˇ"), -7.3, p);
+        let bytes = b.build();
+        let mut plain = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        assert_eq!(type_text(&mut plain, "1031p3"), "板本");
+
+        // 基礎模型收錄的「坂本」與沒收錄的「阪本」，都勝過同樣少用的「板本」。
+        for word in ["坂本", "阪本"] {
+            let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap())
+                .with_phrase_pack(test_pack(&[("ㄅㄢˇ ㄅㄣˇ", word)]));
+            assert_eq!(type_text(&mut c, "1031p3"), word);
+        }
+    }
+
+    #[test]
+    fn phrase_pack_word_already_first_in_the_base_model_gets_no_bonus() {
+        // 「雨水」本來就是這段讀音最常用的詞，但「與水」的單字組合更合理：
+        // 主題詞庫剛好也收了「雨水」時，不能因為加分改掉原本的斷詞。
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        b.add_phrase("與", &syl("ㄩˇ"), -2.3, p);
+        b.add_phrase("水", &syl("ㄕㄨㄟˇ"), -2.4, p);
+        b.add_phrase("雨水", &syl("ㄩˇ ㄕㄨㄟˇ"), -5.9, p);
+        let bytes = b.build();
+        let mut plain = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        assert_eq!(type_text(&mut plain, "m3gjo3"), "與水");
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap())
+            .with_phrase_pack(test_pack(&[("ㄩˇ ㄕㄨㄟˇ", "雨水")]));
+        assert_eq!(type_text(&mut c, "m3gjo3"), "與水");
+    }
+
+    #[test]
+    fn phrase_pack_word_yields_to_a_clearly_more_common_combination_of_words() {
+        // ㄨㄛˇ ㄧㄠˋ ㄔ 沒有同音的基礎「詞」，但「我要吃」是極常見的組合，不能變成「沃耀蚩」。
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        b.add_phrase("我", &syl("ㄨㄛˇ"), -2.0, p);
+        b.add_phrase("要", &syl("ㄧㄠˋ"), -2.4, p);
+        b.add_phrase("吃", &syl("ㄔ"), -3.2, p);
+        b.add_bigram("我", "要", -1.3);
+        b.add_bigram("要", "吃", -1.8);
+        let bytes = b.build();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap())
+            .with_phrase_pack(test_pack(&[("ㄨㄛˇ ㄧㄠˋ ㄔ", "沃耀蚩")]));
+        for k in ['j', 'i', '3', 'u', 'l', '4', 't'] {
+            c.key(Key::Char(k));
+        }
+        let eff = c.key(Key::Space);
+        assert_eq!(preedit(&eff).text(), "我要吃");
+        let eff = c.key(Key::Down);
+        assert!(texts(candidates(&eff).unwrap()).contains(&"沃耀蚩"));
+    }
+
+    #[test]
+    fn context_can_still_promote_a_phrase_pack_word() {
+        // 基礎模型的 bigram「市→坂本」支持「坂本」：掛上主題詞庫後這個上下文不能失效。
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        b.add_phrase("市", &syl("ㄕˋ"), -3.5, p);
+        b.add_phrase("版本", &syl("ㄅㄢˇ ㄅㄣˇ"), -3.8, p);
+        b.add_phrase("坂本", &syl("ㄅㄢˇ ㄅㄣˇ"), -6.5, p);
+        b.add_bigram("市", "坂本", -0.5);
+        let bytes = b.build();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap())
+            .with_phrase_pack(test_pack(&[("ㄅㄢˇ ㄅㄣˇ", "坂本")]));
+        assert_eq!(type_text(&mut c, "g41031p3"), "市坂本");
+        assert_eq!(type_text(&mut c, "1031p3"), "版本");
+    }
+
     #[test]
     fn phrase_pack_sits_between_base_model_and_user_layer() {
         let bytes = user_dict_fixture_bytes();
         let dict = BaseDict::from_bytes(&bytes).unwrap();
         let user = Arc::new(crate::user_dict::MemoryUserDict::new());
+        // ㄅㄢˇ ㄐㄧㄣ 在基礎模型沒有詞。兩個主題詞庫都有，後掛的在上面。
         let mut c = Composer::new(dict)
-            .with_phrase_pack(test_pack(&[("ㄅㄢˇ ㄅㄣˇ", "坂本")]))
+            .with_phrase_pack(test_pack(&[("ㄅㄢˇ ㄐㄧㄣ", "坂今")]))
+            .with_phrase_pack(test_pack(&[("ㄅㄢˇ ㄐㄧㄣ", "版金")]))
             .with_user_dict(Arc::clone(&user) as Arc<dyn UserDict>);
-
-        // 詞包疊在基礎模型之上：同音的「坂本」勝過基礎首選「版本」。
-        let eff = press(&mut c, "1031p3");
-        assert_eq!(preedit(&eff).text(), "坂本");
-        let eff = c.key(Key::Down);
-        assert_eq!(texts(candidates(&eff).unwrap())[..2], ["坂本", "版本"]);
+        let open = |c: &mut Composer<BaseDict<'_>>| {
+            for k in ['1', '0', '3', 'r', 'u', 'p'] {
+                c.key(Key::Char(k));
+            }
+            c.key(Key::Space);
+            c.key(Key::Down)
+        };
+        let eff = open(&mut c);
+        assert_eq!(texts(candidates(&eff).unwrap())[..2], ["版金", "坂今"]);
         c.reset();
 
-        // 使用者層在最上面：使用者加的「阪本」再勝過詞包的「坂本」。
-        user.add_phrase(&syl("ㄅㄢˇ ㄅㄣˇ"), "阪本");
-        let eff = press(&mut c, "1031p3");
-        assert_eq!(preedit(&eff).text(), "阪本");
-        let eff = c.key(Key::Down);
+        // 使用者層在最上面，而且不受主題詞庫的相對上限限制：同音的常用詞也壓得過。
+        user.add_phrase(&syl("ㄅㄢˇ ㄐㄧㄣ"), "板今");
+        let eff = open(&mut c);
         assert_eq!(
             texts(candidates(&eff).unwrap())[..3],
-            ["阪本", "坂本", "版本"]
+            ["板今", "版金", "坂今"]
         );
         c.reset();
+        user.add_phrase(&syl("ㄅㄢˇ ㄅㄣˇ"), "坂本");
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本");
 
-        // 使用者層也能隱藏詞包的詞：刪掉自己的「阪本」、再隱藏「坂本」，回到基礎首選。
-        press(&mut c, "1031p3");
-        c.key(Key::Down);
-        let eff = c.key(shift_delete());
-        assert_eq!(preedit(&eff).text(), "坂本");
-        let eff = c.key(shift_delete());
-        assert_eq!(preedit(&eff).text(), "版本");
-        assert!(!texts(candidates(&eff).unwrap()).contains(&"坂本"));
+        // 使用者層也能隱藏主題詞庫的詞。
+        open(&mut c);
+        c.key(shift_delete()); // 刪掉自己的「板今」
+        c.key(shift_delete()); // 隱藏「版金」
+        let eff = c.key(shift_delete()); // 隱藏「坂今」
+        assert_eq!(preedit(&eff).text(), "版今");
     }
 
     #[test]
     fn phrase_pack_bonus_is_capped() {
         let bytes = user_dict_fixture_bytes();
-        let dict = BaseDict::from_bytes(&bytes).unwrap();
-        let plain = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
         // 同音詞「坂本」、跨詞界重疊音節詞「天版」與基礎詞庫沒有的「欣酷音」。
         let pack = test_pack(&[
             ("ㄅㄢˇ ㄅㄣˇ", "坂本"),
             ("ㄊㄧㄢ ㄅㄢˇ", "天版"),
             ("ㄒㄧㄣ ㄎㄨˋ ㄧㄣ", "欣酷音"),
         ]);
-        let with_pack = Composer::new(dict).with_phrase_pack(pack);
-
-        let decode = |mut c: Composer<BaseDict<'_>>| -> Vec<String> {
-            ["rup wu0 1031p3", "su3cl3", "g4t;3", "1031p3", "vup dj4up "]
-                .iter()
-                .map(|keys| {
-                    let mut last = Vec::new();
-                    for ch in keys.chars() {
-                        last = if ch == ' ' {
-                            c.key(Key::Space)
-                        } else {
-                            c.key(Key::Char(ch))
-                        };
-                    }
-                    let text = preedit(&last).text();
-                    c.reset();
-                    text
-                })
-                .collect()
-        };
-        assert_eq!(
-            decode(plain),
-            ["今天版本", "你好", "市場", "版本", "心庫因"]
-        );
-        // 單獨打時詞包的詞出得來，但加分有上限：強 bigram 脈絡「今天版本」不被改成
-        // 「今天坂本」或「今／天版／本」，無關的句子也不變（ADR 0006、0012）。
-        assert_eq!(
-            decode(with_pack),
-            ["今天版本", "你好", "市場", "坂本", "欣酷音"]
-        );
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap()).with_phrase_pack(pack);
+        // 「今天版本」不被改成「今天坂本」或「今／天版／本」，無關的句子也不變（ADR 0006、0012）。
+        let typed =
+            ["rup wu0 1031p3", "su3cl3", "g4t;3", "vup dj4up "].map(|k| type_text(&mut c, k));
+        assert_eq!(typed, ["今天版本", "你好", "市場", "欣酷音"]);
     }
 
     #[test]

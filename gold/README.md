@@ -124,11 +124,11 @@ cargo run --release -p ime-bench -- run --config data/bench/user-layer.json
 |---|---|
 | `name` | 顯示用名稱；省略時用組態檔路徑 |
 | `dict` | 基礎詞庫檔；省略時用 `--dict`（預設 `data/base.dict`） |
-| `packs` | 要掛上的主題詞庫檔，依序疊在基礎模型之上、使用者層之下：先列的在下面，後列的同音詞排在前面。格式目前沿用使用者詞庫檔（見下）。檔案不存在或格式錯誤時報錯 |
+| `packs` | 要掛上的主題詞庫檔，依序疊在基礎模型之上、使用者層之下：先列的在下面，後列的同音詞排在前面。格式見 [主題詞庫說明](../docs/phrase-packs.md)。檔案不存在或格式錯誤時報錯 |
 | `user_dict` | 使用者層的狀態，格式同引擎的使用者詞庫檔（`ime-learn`）。評測期間唯讀，每一句都從同一個狀態開始 |
 
 - 主題詞庫與使用者層檔都是 UTF-8 純文字，一行一詞：`詞彙 音節1 音節2 ...`（例：`坂本 ㄅㄢˇ ㄅㄣˇ`），`#` 開頭為註解，`-詞彙 音節...` 表示隱藏下層的詞。評測期間都是唯讀的。
-- 主題詞庫的加分有上限（ADR 0012）：主題詞庫的「坂本」單獨打時會勝過「版本」，但在「版本更新了」這種有強 bigram 脈絡的句子裡不會。
+- 主題詞庫的加分相對於同讀音的基礎詞（ADR 0012 補充）：「版本」明顯比「坂本」常用，所以單獨打也不會被搶走首選；沒有常用同音詞的「伊拉橋」則會成為首選。
 - 所有欄位都可省略；`{}` 等於不指定組態。未知的欄位會報錯，避免打錯字卻默默跑了預設組態。
 - 路徑相對於執行 `ime-bench` 的目錄。
 - 容錯開關等選項在功能完成時加入新欄位；每句的周邊文字屬於評測句本身（上下文評測集），不放在組態裡。
@@ -143,6 +143,12 @@ ADR 0008 再補充的三道閘門（學習一個月後、開啟容錯後、開�
 cargo run --release -p ime-bench -- compare --after data/bench/all-packs.json
 # 兩邊都指定組態，並把兩次結果存起來
 cargo run --release -p ime-bench -- compare --before a.json --after b.json --out-before data/bench/a.json --out-after data/bench/b.json
+```
+
+`gold/packs/gate-test.json` 是主題詞庫的閘門測試組態：掛上一個刻意含同音衝突（坂本、沃耀蚩、曲麥）的小主題詞庫。改動主題詞庫的加分時一定要跑：
+
+```powershell
+cargo run --release -p ime-bench -- compare --after gold/packs/gate-test.json
 ```
 
 - `--before`／`--after` 至少指定一個，省略的那一邊是預設組態。

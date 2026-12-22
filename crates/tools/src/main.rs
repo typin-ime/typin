@@ -1,6 +1,7 @@
 //! ime-tools：資料管線 CLI。
 
-use ime_tools::{autogold, g2p::G2p, libchewing, review};
+use ime_learn::{PackMeta, PackStore, PhrasePack, default_user_dict_path, packs_dir_beside};
+use ime_tools::{autogold, g2p::G2p, import_pack, libchewing, review};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,12 @@ use std::time::Instant;
 const USAGE: &str = "usage:
   ime-tools build-dict [--source <dict/chewing_v4 資料夾>] [--out <詞庫檔>] [--rev <來源 commit>]
   ime-tools build-gold [--lexicon <dict/chewing_v4 資料夾>] [--corpus <Common Voice zh-TW 資料夾>] [--out <評測句檔>] [--rev <語料 commit>]
-  ime-tools review-gold [--lexicon <dict/chewing_v4 資料夾>] [--input <自動標註集 TSV>] [--out <黃金集 TSV>] [--rejected <略過清單>] [--sample <目標句數>] [--port <埠號>]";
+  ime-tools review-gold [--lexicon <dict/chewing_v4 資料夾>] [--input <自動標註集 TSV>] [--out <黃金集 TSV>] [--rejected <略過清單>] [--sample <目標句數>] [--port <埠號>]
+  ime-tools import-pack --input <文字檔、CSV 或 TSV> [--name <名稱>] [--column <欄名或第幾欄>] [--version <版本>] [--source <來源>] [--license <授權>] [--dict <基礎詞庫檔>] [--dir <主題詞庫資料夾>]
+  ime-tools packs [--dir <主題詞庫資料夾>]
+  ime-tools enable-pack --name <主題詞庫> [--dir <主題詞庫資料夾>]
+  ime-tools disable-pack --name <主題詞庫> [--dir <主題詞庫資料夾>]
+主題詞庫資料夾預設是 %APPDATA%\\Typin\\packs（引擎讀取的位置）。";
 
 type Error = Box<dyn std::error::Error>;
 
@@ -21,6 +27,10 @@ fn main() -> ExitCode {
         Some("build-dict") => build_dict(&args[1..]),
         Some("build-gold") => build_gold(&args[1..]),
         Some("review-gold") => review_gold(&args[1..]),
+        Some("import-pack") => import_personal_pack(&args[1..]),
+        Some("packs") => list_packs(&args[1..]),
+        Some("enable-pack") => switch_pack(&args[1..], true),
+        Some("disable-pack") => switch_pack(&args[1..], false),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -250,5 +260,145 @@ fn review_gold(args: &[String]) -> Result<(), Error> {
     println!("按 Ctrl+C 結束（每次確認皆已即時寫入磁碟）");
 
     review::serve(listener, Arc::new(Mutex::new(store)));
+    Ok(())
+}
+
+/// 主題詞庫資料夾：`--dir`，省略時是引擎預設讀取的那個。
+fn pack_store(dir: &str) -> Result<PackStore, Error> {
+    if !dir.is_empty() {
+        return Ok(PackStore::open(dir));
+    }
+    let user_dict = default_user_dict_path().ok_or("找不到 %APPDATA%，請用 --dir 指定資料夾")?;
+    Ok(PackStore::open(packs_dir_beside(&user_dict)))
+}
+
+fn import_personal_pack(args: &[String]) -> Result<(), Error> {
+    let f = flags(
+        args,
+        &[
+            ("input", ""),
+            ("name", ""),
+            ("column", ""),
+            ("version", "1"),
+            ("source", ""),
+            ("license", "僅供個人使用"),
+            ("dict", "data/base.dict"),
+            ("dir", ""),
+        ],
+    )?;
+    if f["input"].is_empty() {
+        return Err(format!("import-pack 需要 --input\n{USAGE}").into());
+    }
+    let input = Path::new(&f["input"]);
+    let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+    let name = match f["name"].trim() {
+        "" => stem.trim(),
+        name => name,
+    };
+    // 名稱就是檔名；Windows 檔名不能用的字元換成底線。
+    let id: String = name
+        .chars()
+        .map(|c| match c {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let id = id.trim_matches(['.', ' ']);
+    if id.is_empty() {
+        return Err("主題詞庫需要名稱，請用 --name 指定".into());
+    }
+    let store = pack_store(&f["dir"])?;
+    let path = store.path(id);
+    if path.exists() {
+        // 使用者可能已經在裡面改過讀音，不能覆寫。
+        return Err(format!(
+            "已經有主題詞庫 {}；請用 --name 換一個名稱，或先移走這個檔案",
+            path.display()
+        )
+        .into());
+    }
+
+    let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
+    let text = import_pack::decode(&bytes).map_err(|e| format!("{}: {e}", input.display()))?;
+    let column = Some(f["column"].as_str()).filter(|c| !c.is_empty());
+    let extension = input.extension().unwrap_or_default().to_ascii_lowercase();
+    let source = match extension.to_str() {
+        Some("csv") => import_pack::read_csv(&text, ',', column)?,
+        Some("tsv") => import_pack::read_csv(&text, '\t', column)?,
+        _ if column.is_some() => return Err("--column 只能用在 .csv 或 .tsv".into()),
+        _ => import_pack::read_text(&text),
+    };
+
+    let dict_bytes = std::fs::read(&f["dict"]).map_err(|e| format!("{}: {e}", f["dict"]))?;
+    let g2p = G2p::from_base(&ime_core::BaseDict::from_bytes(&dict_bytes)?);
+    let import = import_pack::import(&g2p, &source);
+    print!("{}", import_pack::report(&import));
+    if import.words == 0 {
+        return Err("沒有可以匯入的詞".into());
+    }
+
+    let file_name = input.file_name().unwrap_or_default().to_string_lossy();
+    let pack = PhrasePack {
+        meta: PackMeta {
+            name: name.to_owned(),
+            version: f["version"].clone(),
+            source: match f["source"].as_str() {
+                "" => format!("個人匯入（{file_name}）"),
+                source => source.to_owned(),
+            },
+            license: f["license"].clone(),
+        },
+        data: Arc::new(import.data),
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(
+        &path,
+        pack.to_text() + &import_pack::pending_comments(&import.pending),
+    )?;
+    store.set_enabled(id, true)?;
+    println!("主題詞庫     {}（已開啟）", path.display());
+    if !import.pending.is_empty() {
+        println!("要更正注音，直接編輯這個檔案；待確認的詞也列在檔案最後");
+    }
+    Ok(())
+}
+
+fn list_packs(args: &[String]) -> Result<(), Error> {
+    let f = flags(args, &[("dir", "")])?;
+    let packs = pack_store(&f["dir"])?.list();
+    if packs.is_empty() {
+        println!("沒有主題詞庫");
+    }
+    for entry in packs {
+        println!("[{}] {}", if entry.enabled { "開" } else { "關" }, entry.id);
+        match entry.pack {
+            Ok(pack) => {
+                let words: usize = pack.data.added().values().map(Vec::len).sum();
+                println!("     {words} 個詞");
+                for (label, value) in pack.meta.fields() {
+                    let value = if value.is_empty() {
+                        "（沒有寫）"
+                    } else {
+                        value
+                    };
+                    println!("     {label} {value}");
+                }
+            }
+            Err(e) => println!("     讀不進來：{e}"),
+        }
+    }
+    Ok(())
+}
+
+fn switch_pack(args: &[String], on: bool) -> Result<(), Error> {
+    let f = flags(args, &[("name", ""), ("dir", "")])?;
+    if f["name"].is_empty() {
+        return Err(format!("需要 --name\n{USAGE}").into());
+    }
+    pack_store(&f["dir"])?.set_enabled(&f["name"], on)?;
+    println!("已{} {}", if on { "開啟" } else { "關閉" }, f["name"]);
     Ok(())
 }

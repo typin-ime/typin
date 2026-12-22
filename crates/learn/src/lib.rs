@@ -1,4 +1,4 @@
-//! 使用者層（M1 先做使用者詞庫，M2 做分層學習）。
+//! 使用者層（M1 先做使用者詞庫，M2 做分層學習），以及同一格式的主題詞庫檔（[`PackStore`]）。
 //!
 //! 設計約束見 `docs/adr/0006-layered-capped-user-learning.md`：基礎模型永不修改；
 //! 只從明確信號學習；權重有上限並隨時間衰減。
@@ -13,6 +13,8 @@
 //! -坂本 ㄅㄢˇ ㄅㄣˇ
 //! ```
 
+mod pack;
+
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,8 @@ use std::time::SystemTime;
 
 use ime_core::decoder::MAX_WORD_SYLLABLES;
 use ime_core::{Syllable, UserDict, UserDictData};
+
+pub use pack::{PackEntry, PackMeta, PackStore, PhrasePack, packs_dir_beside};
 
 const FILE_HEADER: &str = "\
 # Typin 使用者詞庫（UTF-8 純文字，可直接編輯與備份）\n\
@@ -112,7 +116,12 @@ pub fn parse_user_dict(input: &str) -> Result<UserDictData, UserDictError> {
 
 /// 將使用者詞庫序列化成人可讀的 UTF-8 文字格式。
 pub fn format_user_dict(data: &UserDictData) -> String {
-    let mut out = String::from(FILE_HEADER);
+    String::from(FILE_HEADER) + &format_entries(data)
+}
+
+/// 詞條部分（不含檔頭），使用者詞庫與主題詞庫共用。
+fn format_entries(data: &UserDictData) -> String {
+    let mut out = String::new();
     for (syllables, words) in data.added() {
         let reading = format_syllables(syllables);
         for word in words {
@@ -327,7 +336,7 @@ mod tests {
 
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-    fn temp_dir(label: &str) -> PathBuf {
+    pub(crate) fn temp_dir(label: &str) -> PathBuf {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("typin-learn-{label}-{}-{id}", std::process::id()));
@@ -336,7 +345,7 @@ mod tests {
         dir
     }
 
-    fn syl(s: &str) -> Vec<Syllable> {
+    pub(crate) fn syl(s: &str) -> Vec<Syllable> {
         s.split_whitespace().map(|x| x.parse().unwrap()).collect()
     }
 

@@ -32,8 +32,8 @@ pub struct EngineConfig {
     /// 基礎詞庫檔；省略時用命令列的 `--dict`（預設 `data/base.dict`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dict: Option<String>,
-    /// 詞包檔，依序疊在基礎模型之上、使用者層之下（GLOSSARY「詞包」）：先列的在下面，
-    /// 後列的同音詞排在前面。格式目前沿用使用者詞庫（`ime-learn`），評測期間唯讀。
+    /// 主題詞庫檔，依序疊在基礎模型之上、使用者層之下（GLOSSARY「主題詞庫」）：先列的在下面，
+    /// 後列的同音詞排在前面。格式見 `docs/phrase-packs.md`，評測期間唯讀。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packs: Vec<String>,
     /// 使用者層的狀態：`ime-learn` 格式的使用者詞庫檔。評測期間唯讀，每一句都從同一個狀態開始。
@@ -67,7 +67,7 @@ impl EngineConfig {
         let max_packs = ime_core::user_dict::MAX_LAYERS - 1;
         if self.packs.len() > max_packs {
             return Err(format!(
-                "組態 {}：最多 {max_packs} 個詞包，指定了 {} 個",
+                "組態 {}：最多 {max_packs} 個主題詞庫，指定了 {} 個",
                 self.name,
                 self.packs.len()
             ));
@@ -82,7 +82,7 @@ impl EngineConfig {
     }
 }
 
-/// 讀一個詞包或使用者層檔（兩者目前都用 `ime-learn` 的使用者詞庫格式，ADR 0012）。
+/// 讀一個主題詞庫或使用者層檔（兩者目前都用 `ime-learn` 的使用者詞庫格式，ADR 0012）。
 fn load_layer_file(path: &str) -> Result<Arc<UserDictData>, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let data = ime_learn::parse_user_dict_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
@@ -91,10 +91,10 @@ fn load_layer_file(path: &str) -> Result<Arc<UserDictData>, String> {
 
 /// 組態載入後、基礎詞庫以外要掛上組字狀態機的東西。預設值什麼都不掛。
 ///
-/// 由 [`crate::run::type_sentence`] 依序交給組字狀態機：基礎模型 → 詞包 → 使用者層。
+/// 由 [`crate::run::type_sentence`] 依序交給組字狀態機：基礎模型 → 主題詞庫 → 使用者層。
 #[derive(Debug, Clone, Default)]
 pub struct Layers {
-    /// 詞包，由下而上（組態裡先列的在下面）。
+    /// 主題詞庫，由下而上（組態裡先列的在下面）。
     pub packs: Vec<Arc<UserDictData>>,
     /// 使用者層的快照；`None` 等於空的使用者層（`Composer::new` 的預設）。
     pub user: Option<Arc<UserDictData>>,

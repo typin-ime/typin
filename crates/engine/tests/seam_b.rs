@@ -456,3 +456,28 @@ fn corrupt_user_dict_is_quarantined_and_engine_keeps_working() {
     let _ = std::fs::remove_file(dict);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn phrase_pack_applies_to_new_contexts_while_enabled() {
+    let dict = test_dict();
+    let dir = std::env::temp_dir().join(unique("packs"));
+    let packs = dir.join("packs");
+    std::fs::create_dir_all(&packs).unwrap();
+    std::fs::write(packs.join("test.txt"), "郝橋 ㄏㄠˇ ㄑㄧㄠˊ\n").unwrap();
+    let store = ime_learn::PackStore::open(&packs);
+
+    // 主題詞庫資料夾預設在使用者詞庫旁邊；還沒開啟時沒有作用。
+    let engine = Engine::start_with_user_dict(&dict, &dir.join("user_dict.txt"));
+    let mut c = engine.session();
+    assert_eq!(type_sentence(&mut c, "cl3ful6"), "好ㄑㄧㄠˊ");
+
+    // 開關不必重啟引擎，下一個輸入情境就生效。
+    store.set_enabled("test", true).unwrap();
+    assert_eq!(type_sentence(&mut engine.session(), "cl3ful6"), "郝橋");
+    store.set_enabled("test", false).unwrap();
+    assert_eq!(type_sentence(&mut engine.session(), "cl3ful6"), "好ㄑㄧㄠˊ");
+
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+    let _ = std::fs::remove_dir_all(dir);
+}

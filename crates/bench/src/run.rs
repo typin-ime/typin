@@ -746,21 +746,33 @@ mod tests {
         let dict = BaseDict::from_bytes(&bytes).unwrap();
         let s = sentence("b", Status::Verified, "市", "ㄕˋ");
 
-        // 詞包疊在基礎模型之上：詞包的「市」勝過基礎首選「是」。
+        // 主題詞庫的詞在基礎模型沒有同音詞時是首選（ㄏㄠˇ ㄑㄧㄠˊ 沒有基礎詞）。
+        let good = sentence("g", Status::Verified, "郝橋", "ㄏㄠˇ ㄑㄧㄠˊ");
+        assert_ne!(type_sentence(dict, &Layers::default(), &good).got, "郝橋");
         let with_pack = Layers {
+            packs: vec![layer(&[("ㄏㄠˇ ㄑㄧㄠˊ", "郝橋")])],
+            ..Default::default()
+        };
+        assert_eq!(type_sentence(dict, &with_pack, &good).got, "郝橋");
+
+        // 後列的主題詞庫在上面：第二個的「郝僑」勝過第一個的「郝橋」。
+        let two_packs = Layers {
+            packs: vec![
+                layer(&[("ㄏㄠˇ ㄑㄧㄠˊ", "郝橋")]),
+                layer(&[("ㄏㄠˇ ㄑㄧㄠˊ", "郝僑")]),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(type_sentence(dict, &two_packs, &good).got, "郝僑");
+
+        // 同音的基礎詞「是」明顯更常用時，主題詞庫的「市」不搶首選。
+        let common = Layers {
             packs: vec![layer(&[("ㄕˋ", "市")])],
             ..Default::default()
         };
-        assert_eq!(type_sentence(dict, &with_pack, &s).got, "市");
+        assert_eq!(type_sentence(dict, &common, &s).got, "是");
 
-        // 後列的詞包在上面：第二個詞包的「示」勝過第一個詞包的「市」。
-        let two_packs = Layers {
-            packs: vec![layer(&[("ㄕˋ", "市")]), layer(&[("ㄕˋ", "示")])],
-            ..Default::default()
-        };
-        assert_eq!(type_sentence(dict, &two_packs, &s).got, "示");
-
-        // 使用者層永遠在所有詞包之上。
+        // 使用者層永遠在所有主題詞庫之上。
         let with_user = Layers {
             user: Some(layer(&[("ㄕˋ", "士")])),
             ..two_packs

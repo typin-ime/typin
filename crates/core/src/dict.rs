@@ -190,6 +190,17 @@ impl<'a> BaseDict<'a> {
         self.bigrams.len() / BIGRAM_LEN
     }
 
+    /// 所有詞條（音節序列與詞），依音節序列排序。
+    pub fn entries(&self) -> impl Iterator<Item = (Vec<Syllable>, Phrase<'a>)> + '_ {
+        (0..self.entry_count()).map(|i| {
+            let syllables = self
+                .entry_syllables(i)
+                .filter_map(Syllable::from_code)
+                .collect();
+            (syllables, self.entry(i))
+        })
+    }
+
     fn word_span(&self, i: usize) -> (usize, usize) {
         let base = i * WORD_LEN;
         (

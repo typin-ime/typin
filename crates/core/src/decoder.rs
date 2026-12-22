@@ -124,6 +124,17 @@ pub fn decode(dict: &impl Dictionary, syllables: &[Syllable]) -> Vec<Segment> {
     lattice.best()
 }
 
+/// 這串音節最佳轉換的分數，換算成「一個詞」的尺度，可以直接和 [`phrase_score`] 比較。
+pub fn best_as_phrase_score(dict: &impl Dictionary, syllables: &[Syllable]) -> f64 {
+    let mut lattice = Lattice::new();
+    for &s in syllables {
+        lattice.push(dict, s);
+    }
+    let last = &lattice.nodes[syllables.len()];
+    let best = argmax(last).map_or(f64::NEG_INFINITY, |i| last[i].best);
+    best - WORD_PENALTY
+}
+
 /// 可以逐音節增長的詞網格。
 ///
 /// Viterbi 由前往後計算，以第 j 個音節結尾的節點只依賴前 j 個音節，所以在尾端加一個音節

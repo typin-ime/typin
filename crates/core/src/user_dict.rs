@@ -1,13 +1,13 @@
 //! 使用者詞庫介面與疊加詞庫（ADR 0006、0012）。
 //!
-//! 基礎詞庫永不修改；詞包與使用者加的詞依序以有上限的加分疊加在基礎模型之上
-//! （基礎模型 → 詞包 → 使用者層），被隱藏的詞則不再作為候選或首選。
+//! 基礎詞庫永不修改；主題詞庫與使用者加的詞依序以有上限的加分疊加在基礎模型之上
+//! （基礎模型 → 主題詞庫 → 使用者層），被隱藏的詞則不再作為候選或首選。
 //! 檔案格式與持久化在 `ime-learn`。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 
-use crate::decoder::phrase_score;
+use crate::decoder::{best_as_phrase_score, phrase_score};
 use crate::dict::{Dictionary, Phrase, Variant, WordId};
 use crate::syllable::Syllable;
 
@@ -24,6 +24,22 @@ pub const NOVEL_USER_SCORE: f32 = -4.5;
 /// 使用者詞疊加後的分數天花板（log10）；若同音基礎詞本身已高於天花板，
 /// 僅多給極小幅度以確保同音時排在前面，同時避免壓過相鄰詞界。
 pub const USER_SCORE_CAP: f32 = -1.0;
+
+/// 基礎模型沒收錄的主題詞庫詞，和同音基礎詞比較時假定的常用程度（log10）。
+/// 十五萬詞的基礎模型都沒收，所以當作和其中的罕用詞相當。
+///
+/// 這個值與 [`PACK_YIELD_GAP`] 以黃金集調整：把所有多音節讀音各放一個假的同音詞，
+/// 首選仍沒有一句變錯（-7.0 會錯 1 句、-6.5 會錯 3 句）。
+const UNLISTED_PACK_SCORE: f32 = -7.5;
+
+/// 同音的基礎詞或基礎詞組合比主題詞庫詞常用超過這個差距（log10），就算「明顯更常用」，
+/// 主題詞庫詞只進候選窗、不搶首選（ADR 0012 補充）。0.5 約 3 倍。
+///
+/// 把每個讀音第二常用的同音詞都放進主題詞庫時，0.5 以下黃金集沒有一句變錯，1.0 會錯 4 句。
+const PACK_YIELD_GAP: f32 = 0.5;
+
+/// 同音的主題詞庫詞之間的分差（log10）：只用來分出先後（上層的在前），小到不影響其他比較。
+const PACK_RANK_STEP: f32 = 1e-4;
 
 /// 僅剩唯一單音節且被隱藏時的降分，避免罕見單音節完全無字可出。
 const HIDDEN_FALLBACK_PENALTY: f32 = -10.0;
@@ -215,91 +231,185 @@ impl UserDict for MemoryUserDict {
 /// `USER_WORD_ID_BASE + k * LAYER_ID_SPAN + 層內編號`。只有使用者層時與原本的編號相同。
 const LAYER_ID_SPAN: u32 = 1 << 24;
 
-/// 疊加詞庫最多可掛的層數（詞包加上使用者層）。
+/// 疊加詞庫最多可掛的層數（主題詞庫加上使用者層）。
 pub const MAX_LAYERS: usize = ((u32::MAX - USER_WORD_ID_BASE) / LAYER_ID_SPAN + 1) as usize;
 
+/// 疊在基礎模型之上的各層詞庫。
+#[derive(Debug, Clone, Default)]
+pub struct DictLayers {
+    /// 主題詞庫，由下而上。
+    pub packs: Vec<Arc<UserDictData>>,
+    /// 使用者層，在所有主題詞庫之上。
+    pub user: Arc<UserDictData>,
+}
+
 /// 依序把各層詞庫以有上限的加分疊加在唯讀基礎模型之上（ADR 0006、0012）：
-/// 基礎模型 → 詞包（任意多層）→ 使用者層。每一層都把下面各層疊好的結果當成「基礎」，
-/// 以同一套上限加分、隱藏規則疊上去，所以上層的詞排在同音的下層詞之前，
-/// 上層也能隱藏下層（含詞包）的詞。詞包格式沿用使用者詞庫，因此每層都是 [`UserDictData`]。
+/// 基礎模型 → 主題詞庫（任意多個）→ 使用者層。上層的詞排在同音的下層詞之前，
+/// 上層也能隱藏下層的詞。主題詞庫格式沿用使用者詞庫，因此每層都是 [`UserDictData`]。
+///
+/// 兩種層的加分規則不同：使用者層一定壓過同音的下層詞；主題詞庫則相對於同音的**基礎詞**
+/// 計算，基礎詞明顯更常用時讓出首選（見 [`apply_packs`]）。
 pub struct LayeredDict<'a, D> {
     base: &'a D,
-    /// 由下而上：詞包在前，使用者層在最後。
-    layers: Vec<Arc<UserDictData>>,
+    layers: DictLayers,
 }
 
 impl<'a, D> LayeredDict<'a, D> {
     /// 只有使用者層。
     pub fn new(base: &'a D, user: Arc<UserDictData>) -> Self {
-        Self::stacked(base, vec![user])
+        let packs = Vec::new();
+        Self::stacked(base, DictLayers { packs, user })
     }
 
-    /// 由下而上疊加多層（最後一層為使用者層）。
-    pub fn stacked(base: &'a D, layers: Vec<Arc<UserDictData>>) -> Self {
+    /// 疊上主題詞庫與使用者層。
+    pub fn stacked(base: &'a D, layers: DictLayers) -> Self {
         assert!(
-            layers.len() <= MAX_LAYERS,
-            "too many dictionary layers: {}",
-            layers.len()
+            layers.packs.len() < MAX_LAYERS,
+            "too many phrase packs: {}",
+            layers.packs.len()
         );
         Self { base, layers }
     }
 
-    fn layer_word_id(&self, layer: usize, local: WordId) -> WordId {
-        let idx = local.0 - USER_WORD_ID_BASE;
+    /// 第 `layer` 層（主題詞庫由下而上，最後是使用者層）的詞在整個疊加詞庫中的編號。
+    fn layer_word_id(layer: usize, data: &UserDictData, text: &str) -> WordId {
+        let idx = data.word_id(text).0 - USER_WORD_ID_BASE;
         debug_assert!(idx < LAYER_ID_SPAN, "layer word index overflow");
         WordId(USER_WORD_ID_BASE + layer as u32 * LAYER_ID_SPAN + idx)
     }
 }
 
-/// 把一層疊在下面各層的結果 `below` 之上。
-fn apply_layer<'s>(
-    layer: &'s UserDictData,
+fn top_score(phrases: &[Phrase<'_>]) -> Option<f32> {
+    phrases
+        .iter()
+        .map(phrase_score)
+        .max_by(f64::total_cmp)
+        .map(|s| s as f32)
+}
+
+/// 去掉被 `layer` 隱藏的詞。唯一單音節全被隱藏、`layer` 又沒有替代詞時只降分，以免無字可出。
+fn without_hidden<'s>(
+    layer: &UserDictData,
+    syllables: &[Syllable],
+    mut phrases: Vec<Phrase<'s>>,
+) -> Vec<Phrase<'s>> {
+    let hidden = |p: &Phrase<'_>| layer.is_hidden(syllables, p.text);
+    if syllables.len() == 1
+        && !phrases.is_empty()
+        && layer.phrases(syllables).is_empty()
+        && phrases.iter().all(hidden)
+    {
+        for p in &mut phrases {
+            p.log_prob += HIDDEN_FALLBACK_PENALTY;
+        }
+        return phrases;
+    }
+    phrases.retain(|p| !hidden(p));
+    phrases
+}
+
+/// 把所有主題詞庫疊在基礎模型的詞 `base` 之上。
+///
+/// 每個詞的加分只和基礎模型在這段讀音上的結果比較（同音的詞，以及較短的詞組合起來的
+/// 結果，例如「我要吃」），不和其他主題詞庫比較，所以同一個詞出現在好幾個
+/// 主題詞庫也只加一次：
+///
+/// - 基礎模型本來就排第一的詞：不加分。
+/// - 基礎模型的結果明顯更常用（差距超過 [`PACK_YIELD_GAP`]）：只比原本多 [`USER_BOOST`]，搶不走首選。
+/// - 沒有同音基礎詞：[`NOVEL_USER_SCORE`]。
+/// - 其他：比最常用的同音基礎詞高 [`USER_BOOST`]，或和沒有同音詞時一樣，取較高者。
+///
+/// 基礎模型已收錄的詞保留原本的編號，bigram 照常作用，上下文仍能把它推成首選。
+fn apply_packs<'s>(
+    dict: &impl Dictionary,
+    packs: &'s [Arc<UserDictData>],
+    syllables: &[Syllable],
+    base: Vec<Phrase<'s>>,
+    word_id: impl Fn(usize, &str) -> WordId,
+) -> Vec<Phrase<'s>> {
+    let mut below = base;
+    // 由上而下的主題詞庫詞：（文字、編號）。
+    let mut words: Vec<(&'s str, WordId)> = Vec::new();
+    let mut touched = false;
+    for (k, pack) in packs.iter().enumerate() {
+        if pack.is_empty() {
+            continue;
+        }
+        words.retain(|(text, _)| !pack.is_hidden(syllables, text));
+        below = without_hidden(pack, syllables, below);
+        let texts = pack.phrases(syllables);
+        words.retain(|(text, _)| !texts.iter().any(|t| t == text));
+        words.splice(0..0, texts.iter().map(|t| (t.as_str(), word_id(k, t))));
+        touched |= !texts.is_empty();
+    }
+    if !touched {
+        return below;
+    }
+
+    let top = top_score(&below);
+    let combined = best_as_phrase_score(dict, syllables) as f32;
+    let rival = top.map_or(combined, |top| top.max(combined));
+    let mut out: Vec<Phrase<'s>> = words
+        .iter()
+        .enumerate()
+        .map(|(rank, &(text, id))| {
+            let listed = below.iter().find(|p| p.text == text);
+            let own = listed.map(|p| phrase_score(p) as f32);
+            let usual = own.map_or(UNLISTED_PACK_SCORE, |own| own.max(UNLISTED_PACK_SCORE));
+            let score = match (own, top) {
+                // 基礎模型本來就排第一，不需要加分；多加只會改掉鄰近的斷詞。
+                (Some(own), Some(top)) if own == top => own,
+                _ if rival - usual > PACK_YIELD_GAP => usual + USER_BOOST,
+                (_, Some(top)) => (top + USER_BOOST)
+                    .clamp(NOVEL_USER_SCORE, USER_SCORE_CAP)
+                    .max(usual),
+                (_, None) => NOVEL_USER_SCORE,
+            };
+            Phrase {
+                word: listed.map_or(id, |p| p.word),
+                text,
+                log_prob: score - rank as f32 * PACK_RANK_STEP,
+                variant: Variant::Primary,
+            }
+        })
+        .collect();
+    out.extend(
+        below
+            .iter()
+            .filter(|p| !words.iter().any(|(text, _)| *text == p.text)),
+    );
+    out.sort_by(|a, b| phrase_score(b).total_cmp(&phrase_score(a)));
+    out
+}
+
+/// 把使用者層疊在基礎模型與主題詞庫的結果 `below` 之上。
+fn apply_user<'s>(
+    user: &'s UserDictData,
     syllables: &[Syllable],
     below: Vec<Phrase<'s>>,
     word_id: impl Fn(&str) -> WordId,
 ) -> Vec<Phrase<'s>> {
-    if layer.is_empty() {
+    if user.is_empty() {
         return below;
     }
-    let layer_texts = layer.phrases(syllables);
-    let mut out: Vec<Phrase<'s>> = below
-        .iter()
-        .copied()
-        .filter(|p| !layer.is_hidden(syllables, p.text))
-        .collect();
-
-    if syllables.len() == 1 && out.is_empty() && layer_texts.is_empty() && !below.is_empty() {
-        return below
-            .into_iter()
-            .map(|mut p| {
-                p.log_prob += HIDDEN_FALLBACK_PENALTY;
-                p
-            })
-            .collect();
-    }
-
-    if layer_texts.is_empty() {
+    let user_texts = user.phrases(syllables);
+    let mut out = without_hidden(user, syllables, below);
+    if user_texts.is_empty() {
         return out;
     }
 
-    let top_below = out
-        .iter()
-        .map(phrase_score)
-        .max_by(|a, b| a.total_cmp(b))
-        .map(|s| s as f32);
-
-    let layer_score = match top_below {
+    let user_score = match top_score(&out) {
         Some(top) if top >= USER_SCORE_CAP => top + 0.05,
         Some(top) => (top + USER_BOOST).min(USER_SCORE_CAP),
         None => NOVEL_USER_SCORE,
     };
 
-    out.retain(|p| !layer_texts.iter().any(|u| u == p.text));
-    for text in layer_texts {
+    out.retain(|p| !user_texts.iter().any(|u| u == p.text));
+    for text in user_texts {
         out.push(Phrase {
             word: word_id(text),
             text: text.as_str(),
-            log_prob: layer_score,
+            log_prob: user_score,
             variant: Variant::Primary,
         });
     }
@@ -309,13 +419,17 @@ fn apply_layer<'s>(
 
 impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
     fn phrases(&self, syllables: &[Syllable]) -> Vec<Phrase<'_>> {
-        let mut out = self.base.phrases(syllables);
-        for (k, layer) in self.layers.iter().enumerate() {
-            out = apply_layer(layer, syllables, out, |text| {
-                self.layer_word_id(k, layer.word_id(text))
-            });
-        }
-        out
+        let DictLayers { packs, user } = &self.layers;
+        let below = apply_packs(
+            self.base,
+            packs,
+            syllables,
+            self.base.phrases(syllables),
+            |k, text| Self::layer_word_id(k, &packs[k], text),
+        );
+        apply_user(user, syllables, below, |text| {
+            Self::layer_word_id(packs.len(), user, text)
+        })
     }
 
     fn bigram(&self, prev: WordId, next: WordId) -> Option<f32> {
@@ -330,7 +444,11 @@ impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
             let offset = id.0 - USER_WORD_ID_BASE;
             let layer = (offset / LAYER_ID_SPAN) as usize;
             let local = WordId(USER_WORD_ID_BASE + offset % LAYER_ID_SPAN);
-            self.layers[layer].word(local)
+            self.layers
+                .packs
+                .get(layer)
+                .unwrap_or(&self.layers.user)
+                .word(local)
         } else {
             self.base.word(id)
         }

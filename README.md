@@ -42,6 +42,16 @@ cargo run --release -p ime-bench -- type "su3cl3"
 
 `build-dict` 會同時寫出 `data/base.dict.NOTICE.txt`（授權與出處），詞庫檔散佈時必須附上。
 
+### 主題詞庫
+
+把自己的詞清單（文字檔或 CSV）匯入成可開關的主題詞庫，注音自動標好：
+
+```powershell
+cargo run --release -p ime-tools -- import-pack --input 我的清單.txt
+```
+
+格式、開關與選字規則見 [docs/phrase-packs.md](docs/phrase-packs.md)。
+
 ### 在 Windows 上試打（開發用安裝）
 
 先照上面建好 `data/base.dict`，然後：

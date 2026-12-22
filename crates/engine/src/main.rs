@@ -1,7 +1,8 @@
 //! 常駐引擎程序（ADR 0003）：每個使用者工作階段一個，經 named pipe 服務所有 TSF 薄殼。
 //!
-//! 用法：`ime-engine [--dict PATH] [--symbols PATH] [--user-dict PATH] [--pipe NAME]`。
+//! 用法：`ime-engine [--dict PATH] [--symbols PATH] [--user-dict PATH] [--packs-dir PATH] [--pipe NAME]`。
 //! 預設詞庫是執行檔旁的 `base.dict`，預設使用者詞庫是 `%APPDATA%\Typin\user_dict.txt`，
+//! 主題詞庫資料夾預設是使用者詞庫旁的 `packs`，
 //! 預設 pipe 是 [`ime_protocol::client::pipe_name`]。同一個 pipe 已經有引擎在跑時直接結束。
 
 mod session;
@@ -33,6 +34,7 @@ struct Args {
     dict: PathBuf,
     symbols: PathBuf,
     user_dict: PathBuf,
+    packs_dir: PathBuf,
     pipe: String,
 }
 
@@ -40,6 +42,7 @@ fn parse_args() -> Result<Args, String> {
     let mut dict = None;
     let mut symbols = None;
     let mut user_dict = None;
+    let mut packs_dir = None;
     let mut pipe = None;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -48,6 +51,7 @@ fn parse_args() -> Result<Args, String> {
             "--dict" => dict = Some(PathBuf::from(value()?)),
             "--symbols" => symbols = Some(PathBuf::from(value()?)),
             "--user-dict" => user_dict = Some(PathBuf::from(value()?)),
+            "--packs-dir" => packs_dir = Some(PathBuf::from(value()?)),
             "--pipe" => pipe = Some(value()?),
             _ => return Err(format!("unknown argument {flag}")),
         }
@@ -63,6 +67,7 @@ fn parse_args() -> Result<Args, String> {
     let user_dict = user_dict.unwrap_or_else(|| {
         ime_learn::default_user_dict_path().unwrap_or_else(|| dict.with_file_name("user_dict.txt"))
     });
+    let packs_dir = packs_dir.unwrap_or_else(|| ime_learn::packs_dir_beside(&user_dict));
     #[cfg(windows)]
     let pipe = pipe.unwrap_or_else(ime_protocol::client::pipe_name);
     #[cfg(not(windows))]
@@ -71,6 +76,7 @@ fn parse_args() -> Result<Args, String> {
         dict,
         symbols,
         user_dict,
+        packs_dir,
         pipe,
     })
 }
@@ -96,13 +102,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let symbols = Arc::new(load_symbols(&args.symbols));
     let user_dict: Arc<dyn ime_core::UserDict> =
         Arc::new(ime_learn::UserDictFile::open(&args.user_dict));
+    let packs = Arc::new(ime_learn::PackStore::open(&args.packs_dir));
 
     loop {
         match server.accept() {
             Ok(conn) => {
                 let symbols = Arc::clone(&symbols);
                 let user_dict = Arc::clone(&user_dict);
-                std::thread::spawn(move || serve(conn, dict, symbols, user_dict));
+                let packs = Arc::clone(&packs);
+                std::thread::spawn(move || serve(conn, dict, symbols, user_dict, packs));
             }
             Err(e) => {
                 eprintln!("ime-engine: accept failed: {e}");
@@ -132,12 +140,13 @@ fn serve(
     dict: ime_core::BaseDict<'static>,
     symbols: std::sync::Arc<ime_core::SymbolTable>,
     user_dict: std::sync::Arc<dyn ime_core::UserDict>,
+    packs: std::sync::Arc<ime_learn::PackStore>,
 ) {
     use ime_protocol::{Response, recv_request, send_response};
     use session::{Flow, Session};
     use std::io::ErrorKind;
 
-    let mut session = Session::with_resources(dict, symbols, user_dict);
+    let mut session = Session::with_resources(dict, symbols, user_dict, packs);
     loop {
         let (resp, flow) = match recv_request(&mut conn) {
             Ok(req) => session.handle(req),

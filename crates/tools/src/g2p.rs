@@ -13,7 +13,7 @@
 //! 這些錯誤只影響自動標註集，對外成績只看人工校對的黃金集（ADR 0008）。
 
 use crate::libchewing::RawEntry;
-use ime_core::{Syllable, Variant};
+use ime_core::{BaseDict, Syllable, Tone, Variant};
 use std::collections::HashMap;
 
 struct Word {
@@ -23,10 +23,61 @@ struct Word {
     candidates: Vec<Vec<Syllable>>,
 }
 
+/// 另一個讀音至少要占一個字（罕用讀音以外）加權詞頻的這個比例，才值得請人確認。
+const COMMON_READING_SHARE: f64 = 0.01;
+
+/// 單字的 unigram（log10）低於這個值就算罕用字，約是最常用的四千多字以外。
+const RARE_CHAR_LOG_PROB: f32 = -6.0;
+
+/// 當姓氏時另有讀音的字。詞典把這些讀音標成罕用，但匯入的多半是人名，放在詞首就要問。
+const SURNAME_READINGS: &[(char, &str)] = &[
+    ('仇', "ㄑㄧㄡˊ"),
+    ('任', "ㄖㄣˊ"),
+    ('查', "ㄓㄚ"),
+    ('單', "ㄕㄢˋ"),
+    ('翟', "ㄓㄞˊ"),
+    ('區', "ㄡ"),
+    ('解', "ㄒㄧㄝˋ"),
+    ('朴', "ㄆㄧㄠˊ"),
+    ('蓋', "ㄍㄜˇ"),
+    ('華', "ㄏㄨㄚˋ"),
+    ('燕', "ㄧㄢ"),
+    ('紀', "ㄐㄧˇ"),
+    ('應', "ㄧㄥ"),
+    ('寧', "ㄋㄧㄥˋ"),
+    ('樂', "ㄩㄝˋ"),
+    ('洗', "ㄒㄧㄢˇ"),
+    ('召', "ㄕㄠˋ"),
+    ('繆', "ㄇㄧㄠˋ"),
+    ('覃', "ㄑㄧㄣˊ"),
+    ('曾', "ㄗㄥ"),
+];
+
+/// 請使用者確認某個字的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// 破音字：詞典裡沒有這個詞可以決定讀音。
+    Polyphone,
+    /// 罕用字。
+    Rare,
+}
+
+/// 一個讀音沒有把握的字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Doubt {
+    /// 第幾個字（0 起算）。
+    pub index: usize,
+    pub reason: Reason,
+    /// 可能的讀音，採用的排第一。
+    pub readings: Vec<Syllable>,
+}
+
 pub struct G2p {
     words: HashMap<String, Word>,
     /// 每個字在詞典中出現過的所有讀音，依加權詞頻由高到低排序。
     char_readings: HashMap<char, Vec<Syllable>>,
+    /// 每個字的常用讀音（見 [`COMMON_READING_SHARE`]），依加權詞頻由高到低排序。
+    common_readings: HashMap<char, Vec<Syllable>>,
     max_chars: usize,
 }
 
@@ -57,11 +108,16 @@ impl G2p {
         // 每個字各讀音的加權次數：含這個字的詞，以詞的 unigram 機率加權。
         let mut char_reading: HashMap<(char, Syllable), f64> = HashMap::new();
         let mut char_total: HashMap<char, f64> = HashMap::new();
+        // 同上，但不計罕用讀音的詞條：unigram 不分讀音，罕用讀音會借到常用讀音的詞頻。
+        let mut common: HashMap<char, HashMap<Syllable, f64>> = HashMap::new();
         for e in entries.iter().filter(usable) {
             let weight = 10f64.powf(f64::from(log_prob(&e.text)));
             for (c, &s) in e.text.chars().zip(&e.syllables) {
                 *char_reading.entry((c, s)).or_default() += weight;
                 *char_total.entry(c).or_default() += weight;
+                if e.variant != Variant::Uncommon {
+                    *common.entry(c).or_default().entry(s).or_default() += weight;
+                }
             }
         }
         let reading_score = |text: &str, reading: &[Syllable]| -> f64 {
@@ -113,6 +169,18 @@ impl G2p {
         for (&(c, s), &weight) in &char_reading {
             char_readings_map.entry(c).or_default().push((s, weight));
         }
+        let common_readings = common
+            .into_iter()
+            .map(|(c, weights)| {
+                let total: f64 = weights.values().sum();
+                let mut list: Vec<_> = weights
+                    .into_iter()
+                    .filter(|&(_, w)| w >= total * COMMON_READING_SHARE)
+                    .collect();
+                list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                (c, list.into_iter().map(|(s, _)| s).collect())
+            })
+            .collect();
         let mut char_readings: HashMap<char, Vec<Syllable>> =
             HashMap::with_capacity(char_readings_map.len());
         for (c, mut list) in char_readings_map {
@@ -123,8 +191,24 @@ impl G2p {
         Self {
             words,
             char_readings,
+            common_readings,
             max_chars,
         }
+    }
+
+    /// 用基礎詞庫檔本身的詞條與分數標註，不需要新酷音的原始資料。
+    pub fn from_base(dict: &BaseDict<'_>) -> Self {
+        let mut unigrams = HashMap::new();
+        let mut entries = Vec::with_capacity(dict.entry_count());
+        for (syllables, phrase) in dict.entries() {
+            unigrams.insert(phrase.text.to_owned(), phrase.log_prob);
+            entries.push(RawEntry {
+                text: phrase.text.to_owned(),
+                syllables,
+                variant: phrase.variant,
+            });
+        }
+        Self::new(&entries, &unigrams, f32::MIN)
     }
 
     /// 查詢單一漢字在詞典中的所有讀音（依常見度由高到低）。
@@ -132,9 +216,8 @@ impl G2p {
         self.char_readings.get(&c).map_or(&[], Vec::as_slice)
     }
 
-    /// 標註一段只含漢字的文字；有字不在詞典中時回傳 `None`。
-    pub fn label(&self, text: &str) -> Option<Labeled> {
-        let chars: Vec<char> = text.chars().collect();
+    /// 斷詞：每個詞的起點與內容；有字不在詞典中時回傳 `None`。
+    fn segment(&self, chars: &[char]) -> Option<Vec<(usize, &Word)>> {
         let n = chars.len();
         // best[i]：前 i 個字的最佳（分數, 上一個切點）。
         let mut best: Vec<Option<(f64, usize)>> = vec![None; n + 1];
@@ -163,12 +246,23 @@ impl G2p {
             cuts.push(end);
         }
         cuts.reverse();
-        let mut syllables = Vec::with_capacity(n);
+        Some(
+            cuts.windows(2)
+                .map(|pair| {
+                    let piece: String = chars[pair[0]..pair[1]].iter().collect();
+                    (pair[0], &self.words[&piece])
+                })
+                .collect(),
+        )
+    }
+
+    /// 標註一段只含漢字的文字；有字不在詞典中時回傳 `None`。
+    pub fn label(&self, text: &str) -> Option<Labeled> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut syllables = Vec::with_capacity(chars.len());
         let mut ambiguous_words = 0;
-        let mut readings = Vec::with_capacity(n);
-        for pair in cuts.windows(2) {
-            let piece: String = chars[pair[0]..pair[1]].iter().collect();
-            let word = &self.words[&piece];
+        let mut readings = Vec::with_capacity(chars.len());
+        for (_, word) in self.segment(&chars)? {
             syllables.extend_from_slice(&word.reading);
             ambiguous_words += usize::from(word.candidates.len() > 1);
             for i in 0..word.reading.len() {
@@ -184,6 +278,63 @@ impl G2p {
             readings,
         })
     }
+
+    /// 標註一個詞，並指出讀音沒有把握、該請使用者確認的字；有字不在詞典中時回傳 `None`。
+    ///
+    /// 詞典裡的多字詞讀音可信（「重要」的「重」不必問），只有落單的字才看它是不是
+    /// 破音字或罕用字；詞首另外看姓氏的讀音。落單的字不問輕聲（「子」在詞尾才念輕聲），
+    /// 反過來，拼在人名裡的詞典詞若念輕聲（「禰豆子」的「豆子」）就要問本調。
+    pub fn annotate(&self, text: &str) -> Option<(Vec<Syllable>, Vec<Doubt>)> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut syllables = Vec::with_capacity(chars.len());
+        let mut doubts = Vec::new();
+        for (start, word) in self.segment(&chars)? {
+            for (i, &chosen) in word.reading.iter().enumerate() {
+                let index = start + i;
+                let mut readings = vec![chosen];
+                let others = word.candidates.iter().map(|r| r[i]);
+                let common = self.common_readings.get(&chars[index]);
+                let common = common.into_iter().flatten().copied();
+                let lone = word.reading.len() == 1;
+                let neutral_in_part =
+                    chosen.tone == Some(Tone::Neutral) && word.reading.len() < chars.len();
+                let surname = SURNAME_READINGS
+                    .iter()
+                    .filter(|(c, _)| index == 0 && lone && *c == chars[0])
+                    .map(|(_, s)| s.parse().expect("valid zhuyin"));
+                let common = common.filter(|&s| {
+                    lone || (neutral_in_part && s != chosen && same_but_neutral(s, chosen))
+                });
+                for s in others.chain(common).chain(surname) {
+                    let known =
+                        |&r: &Syllable| r == s || (!neutral_in_part && same_but_neutral(r, s));
+                    if !readings.iter().any(known) {
+                        readings.push(s);
+                    }
+                }
+                let reason = if readings.len() > 1 {
+                    Reason::Polyphone
+                } else if lone && word.log_prob < RARE_CHAR_LOG_PROB {
+                    Reason::Rare
+                } else {
+                    continue;
+                };
+                doubts.push(Doubt {
+                    index,
+                    reason,
+                    readings,
+                });
+            }
+            syllables.extend_from_slice(&word.reading);
+        }
+        Some((syllables, doubts))
+    }
+}
+
+/// 兩個讀音相同，或只差在其中一個是輕聲。
+fn same_but_neutral(a: Syllable, b: Syllable) -> bool {
+    let toneless = |s: Syllable| Syllable { tone: None, ..s };
+    a == b || (toneless(a) == toneless(b) && [a.tone, b.tone].contains(&Some(Tone::Neutral)))
 }
 
 /// 漢字（含擴充區與相容區）與「〇」。

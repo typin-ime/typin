@@ -1,0 +1,4 @@
+{
+  "name": "閘門測試主題詞庫",
+  "packs": ["gold/packs/gate-test.txt"]
+}

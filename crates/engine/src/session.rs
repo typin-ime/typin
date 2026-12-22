@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ime_core::{Composer, Dictionary, SymbolTable, UserDict};
+use ime_learn::PackStore;
 use ime_protocol::{self as proto, ContextId, Request, Response, VERSION};
 
 pub const ENGINE_NAME: &str = concat!("ime-engine ", env!("CARGO_PKG_VERSION"));
@@ -21,6 +22,8 @@ pub struct Session<D> {
     dict: D,
     symbols: Arc<SymbolTable>,
     user_dict: Arc<dyn UserDict>,
+    /// 主題詞庫；每個輸入情境建立時掛上當下開啟的那些。
+    packs: Arc<PackStore>,
     greeted: bool,
     contexts: HashMap<ContextId, Composer<D>>,
 }
@@ -32,6 +35,7 @@ impl<D: Dictionary + Copy> Session<D> {
             dict,
             Arc::new(SymbolTable::default()),
             Arc::new(ime_core::NoopUserDict::default()),
+            Arc::new(PackStore::open("no-packs-in-tests")),
         )
     }
 
@@ -39,11 +43,13 @@ impl<D: Dictionary + Copy> Session<D> {
         dict: D,
         symbols: Arc<SymbolTable>,
         user_dict: Arc<dyn UserDict>,
+        packs: Arc<PackStore>,
     ) -> Self {
         Self {
             dict,
             symbols,
             user_dict,
+            packs,
             greeted: false,
             contexts: HashMap::new(),
         }
@@ -71,14 +77,15 @@ impl<D: Dictionary + Copy> Session<D> {
         let resp = match req {
             Request::Hello { .. } => Response::Error("already greeted".into()),
             Request::CreateContext { context } => {
-                self.contexts.insert(
-                    context,
-                    Composer::with_resources(
-                        self.dict,
-                        Arc::clone(&self.symbols),
-                        Arc::clone(&self.user_dict),
-                    ),
+                let mut composer = Composer::with_resources(
+                    self.dict,
+                    Arc::clone(&self.symbols),
+                    Arc::clone(&self.user_dict),
                 );
+                for pack in self.packs.enabled() {
+                    composer = composer.with_phrase_pack(pack);
+                }
+                self.contexts.insert(context, composer);
                 Response::Ok
             }
             Request::DestroyContext { context } => {

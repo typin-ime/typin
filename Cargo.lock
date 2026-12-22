@@ -99,6 +99,7 @@ name = "ime-tools"
 version = "0.0.1"
 dependencies = [
  "ime-core",
+ "ime-learn",
 ]
 
 [[package]]

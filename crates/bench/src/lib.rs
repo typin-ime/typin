@@ -4,6 +4,7 @@
 
 pub mod config;
 pub mod oracle;
+pub mod paired;
 pub mod run;
 
 /// 預設的評測句位置：人工校對的黃金集放在 repo 裡，自動標註集由 ime-tools 產生在 data/。

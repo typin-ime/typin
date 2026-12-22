@@ -5,6 +5,7 @@
 //! `ime-bench compare` 的「不得變錯」比較也走這裡，只是用兩種組態各跑一次。
 
 use crate::config::{EngineConfig, FrozenUserDict, Layers};
+use crate::paired;
 use ime_core::gold::{self, Sentence, Status};
 use ime_core::{Composer, Dictionary, Effect, Key, daqian_keys};
 use serde::{Deserialize, Serialize};
@@ -55,7 +56,7 @@ pub struct RunResult {
     #[serde(default)]
     pub engine: String,
     pub dict: String,
-    /// 以 `--config` 指定的引擎組態；預設組態不寫這一欄，結果檔和加上組態之前相同。
+    /// 以 `--config` 指定的引擎組態；預設組態不寫這一欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<EngineConfig>,
     pub gold_files: Vec<String>,
@@ -63,6 +64,10 @@ pub struct RunResult {
     pub subsets: BTreeMap<String, Metrics>,
     /// 評測過的所有句子編號。
     pub evaluated: Vec<String>,
+    /// 各子集的句子編號，鍵同 `subsets`；分子集做配對檢定時要用。合起來就是 `evaluated`，
+    /// 後者為了和舊結果互相比較而保留。舊結果沒有這一欄，讀成空的。
+    #[serde(default)]
+    pub subset_ids: BTreeMap<String, Vec<String>>,
     pub failures: Vec<Failure>,
 }
 
@@ -151,8 +156,13 @@ pub fn run<D: Dictionary + Copy>(dict: D, layers: &Layers, sentences: &[Sentence
 /// 指標的定義只寫在這裡，所有引擎共用，分數才能並排比較。
 pub fn evaluate(sentences: &[Sentence], mut engine: impl FnMut(&Sentence) -> Outcome) -> RunResult {
     let mut acc: BTreeMap<Status, (Metrics, Vec<f64>)> = BTreeMap::new();
+    let mut subset_ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut failures = Vec::new();
     for s in sentences {
+        subset_ids
+            .entry(s.status.as_str().to_owned())
+            .or_default()
+            .push(s.id.clone());
         let outcome = engine(s);
         let (m, lat) = acc.entry(s.status).or_default();
         let errors = edit_distance(&s.text, &outcome.got);
@@ -202,6 +212,7 @@ pub fn evaluate(sentences: &[Sentence], mut engine: impl FnMut(&Sentence) -> Out
         gold_files: Vec::new(),
         subsets,
         evaluated: sentences.iter().map(|s| s.id.clone()).collect(),
+        subset_ids,
         failures,
     }
 }
@@ -211,7 +222,7 @@ fn ratio(a: usize, b: usize) -> f64 {
 }
 
 /// 已排序資料的百分位數（最近排名法）。
-fn percentile(sorted: &[f64], p: f64) -> f64 {
+pub(crate) fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
@@ -325,7 +336,56 @@ pub fn compare_report(before: &RunResult, after: &RunResult) -> String {
     out
 }
 
-/// 兩次評測的差異報告。
+/// `name` 子集的句子編號；從結果檔看不出來時是 `None`。
+fn ids_in_subset<'a>(r: &'a RunResult, name: &str) -> Option<&'a [String]> {
+    if let Some(ids) = r.subset_ids.get(name) {
+        return Some(ids);
+    }
+    // 沒有 `subset_ids` 的舊結果：只有一個子集時，每一句都屬於它。
+    let only_subset = r.subsets.len() == 1 && r.subsets.contains_key(name);
+    (r.subset_ids.is_empty() && only_subset).then_some(r.evaluated.as_slice())
+}
+
+/// 一個子集的配對檢定：只看兩次都評測過的句子，報告首選正確率差距、信賴區間與 p 值。
+fn paired_report(old: &RunResult, new: &RunResult, name: &str) -> String {
+    let Some(ids) = ids_in_subset(new, name).or_else(|| ids_in_subset(old, name)) else {
+        return "  配對檢定   兩份結果檔都沒有記錄句子屬於哪個子集，請重新評測其中一份\n"
+            .to_owned();
+    };
+    let both = evaluated_in_both(old, new);
+    let ids: HashSet<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| both.contains(id))
+        .collect();
+    if ids.is_empty() {
+        return "  配對檢定   沒有兩次都評測過的句子\n".to_owned();
+    }
+    let count = |changed: Vec<&Failure>| {
+        changed
+            .iter()
+            .filter(|f| ids.contains(f.id.as_str()))
+            .count()
+    };
+    let fixed = count(regressions(new, old));
+    let broken = count(regressions(old, new));
+    let c = paired::paired_test(ids.len(), fixed, broken);
+    let p = if c.p_value < 0.0001 {
+        "p < 0.0001".to_owned()
+    } else {
+        format!("p = {:.4}", c.p_value)
+    };
+    format!(
+        "  配對檢定   兩次都評測的 {} 句：改對 {fixed} 句、改錯 {broken} 句\n    首選正確率差距 {:+.2} 個百分點，95% 信賴區間 [{:+.2}, {:+.2}]（bootstrap {} 次）\n    McNemar 精確檢定 {p}\n",
+        ids.len(),
+        c.difference * 100.0,
+        c.ci_low * 100.0,
+        c.ci_high * 100.0,
+        paired::RESAMPLES,
+    )
+}
+
+/// 兩次評測的差異報告；配對檢定依子集分開計算。
 pub fn diff(old: &RunResult, new: &RunResult) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
@@ -354,6 +414,7 @@ pub fn diff(old: &RunResult, new: &RunResult) -> String {
             o.latency_p99_us,
             n.latency_p99_us,
         );
+        out.push_str(&paired_report(old, new, name));
     }
     let both = evaluated_in_both(old, new);
     let fixed = regressions(new, old);
@@ -541,6 +602,96 @@ mod tests {
         let report = diff(&old, &new);
         assert!(report.contains("改對 1 句、改錯 1 句"), "{report}");
         assert!(report.contains("改錯 a：你好 ← 你號"), "{report}");
+    }
+
+    /// 依「是否打對」產生一份結果：`outcomes` 是（編號、子集、是否打對）。
+    fn scored(outcomes: &[(String, Status, bool)]) -> RunResult {
+        let sentences: Vec<Sentence> = outcomes
+            .iter()
+            .map(|(id, status, _)| sentence(id, *status, "是", "ㄕˋ"))
+            .collect();
+        let mut correct = outcomes.iter().map(|(_, _, ok)| *ok);
+        evaluate(&sentences, |_| Outcome {
+            got: if correct.next().unwrap() {
+                "是"
+            } else {
+                "市"
+            }
+            .into(),
+            latencies_us: vec![1.0],
+        })
+    }
+
+    /// 黃金集 10 句改對 9 句、改錯 1 句；自動標註集 20 句完全沒變。
+    fn before_and_after() -> (RunResult, RunResult) {
+        let outcomes = |after: bool| -> Vec<_> {
+            (0..10)
+                .map(|i| (format!("g-{i}"), Status::Verified, (i > 0) == after))
+                .chain((0..20).map(|i| (format!("cv-{i}"), Status::Auto, i % 2 == 0)))
+                .collect()
+        };
+        (scored(&outcomes(false)), scored(&outcomes(true)))
+    }
+
+    /// 報告中某個子集的段落。
+    fn section<'a>(report: &'a str, label: &str) -> &'a str {
+        let start = report.find(label).unwrap_or_else(|| panic!("{report}"));
+        let body = &report[start..];
+        let end = body
+            .match_indices('\n')
+            .find(|(i, _)| !body[i + 1..].starts_with(' '))
+            .map_or(body.len(), |(i, _)| i);
+        &body[..end]
+    }
+
+    #[test]
+    fn diff_tests_each_subset_separately() {
+        let (old, new) = before_and_after();
+        let report = diff(&old, &new);
+        let gold = section(&report, "黃金集");
+        assert!(gold.contains("10 句"), "{report}");
+        assert!(gold.contains("改對 9 句、改錯 1 句"), "{report}");
+        assert!(gold.contains("差距 +80.00 個百分點"), "{report}");
+        // 2 × (1 + 10) / 2^10
+        assert!(gold.contains("p = 0.0215"), "{report}");
+        assert!(gold.contains("95% 信賴區間 [+"), "{report}");
+        let auto = section(&report, "自動標註集");
+        assert!(auto.contains("改對 0 句、改錯 0 句"), "{report}");
+        assert!(auto.contains("[+0.00, +0.00]"), "{report}");
+        assert!(auto.contains("p = 1.0000"), "{report}");
+    }
+
+    #[test]
+    fn diff_pairs_only_sentences_in_both_runs() {
+        // 新的一次多了一句打對的黃金句：配對差距不受影響。
+        let old = scored(&[("a".into(), Status::Verified, true)]);
+        let new = scored(&[
+            ("a".into(), Status::Verified, false),
+            ("b".into(), Status::Verified, true),
+        ]);
+        let report = diff(&old, &new);
+        assert!(report.contains("差距 -100.00 個百分點"), "{report}");
+
+        let disjoint = diff(&old, &scored(&[("b".into(), Status::Verified, true)]));
+        assert!(disjoint.contains("沒有兩次都評測過的句子"), "{disjoint}");
+    }
+
+    #[test]
+    fn diff_reads_results_without_subset_ids() {
+        let (mut old, mut new) = before_and_after();
+        let expected = diff(&old, &new);
+        // 只要有一邊記錄了句子屬於哪個子集就夠了。
+        old.subset_ids.clear();
+        assert_eq!(diff(&old, &new), expected);
+        // 兩邊都沒有記錄：不能分開檢定，明說而不是混在一起算。
+        new.subset_ids.clear();
+        let report = diff(&old, &new);
+        assert!(!report.contains("p = "), "{report}");
+        assert!(report.contains("請重新評測"), "{report}");
+        // 舊結果只有一個子集時，每一句都屬於它。
+        let mut single = scored(&[("a".into(), Status::Auto, true)]);
+        single.subset_ids.clear();
+        assert!(diff(&single, &single).contains("p = 1.0000"));
     }
 
     #[test]

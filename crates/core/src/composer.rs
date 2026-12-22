@@ -65,6 +65,8 @@ pub struct KeyEvent {
     pub english: bool,
     /// 目前是全形英數模式。
     pub fullwidth: bool,
+    /// 使用者選了半形標點：中文模式的 `？！：；（）` 改出半形。和 `fullwidth` 互不影響。
+    pub halfwidth_punctuation: bool,
 }
 
 impl KeyEvent {
@@ -78,6 +80,7 @@ impl KeyEvent {
             caps_lock: false,
             english: false,
             fullwidth: false,
+            halfwidth_punctuation: false,
         }
     }
 
@@ -433,6 +436,11 @@ impl<D: Dictionary> Composer<D> {
                     return self.insert_literal(c);
                 }
                 if let Some(punct) = fullwidth_punctuation(c) {
+                    let punct = if event.halfwidth_punctuation {
+                        to_halfwidth_punctuation(punct)
+                    } else {
+                        punct
+                    };
                     return self.commit_with(punct);
                 }
                 return self.ignore(empty);
@@ -1036,6 +1044,19 @@ fn fullwidth_punctuation(c: char) -> Option<char> {
     }
 }
 
+/// 半形標點設定開著時，有半形對應的標點改成半形；`，。、「」—～` 維持全形。
+fn to_halfwidth_punctuation(c: char) -> char {
+    match c {
+        '？' => '?',
+        '！' => '!',
+        '：' => ':',
+        '；' => ';',
+        '（' => '(',
+        '）' => ')',
+        _ => c,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1221,7 +1242,7 @@ mod tests {
         ];
         for (state, lefts) in states {
             for &key in &keys {
-                for mods in 0..64u8 {
+                for mods in 0..128u8 {
                     let event = KeyEvent {
                         key,
                         shift: mods & 1 != 0,
@@ -1230,6 +1251,7 @@ mod tests {
                         caps_lock: mods & 8 != 0,
                         english: mods & 16 != 0,
                         fullwidth: mods & 32 != 0,
+                        halfwidth_punctuation: mods & 64 != 0,
                     };
                     let mut c = Composer::new(dict);
                     press(&mut c, state);
@@ -1796,6 +1818,63 @@ mod tests {
     }
 
     #[test]
+    fn halfwidth_punctuation_setting_only_changes_marks_with_ascii_forms() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        let half = |key| KeyEvent {
+            halfwidth_punctuation: true,
+            ..shift(key)
+        };
+        let expected = [
+            ('/', '?'),
+            ('1', '!'),
+            (';', ':'),
+            ('\\', ';'),
+            ('9', '('),
+            ('0', ')'),
+            (',', '，'),
+            ('.', '。'),
+            ('\'', '、'),
+            ('[', '「'),
+            (']', '」'),
+            ('-', '—'),
+            ('`', '～'),
+        ];
+        for (key, punct) in expected {
+            // 全形英數不影響標點。
+            for fullwidth in [false, true] {
+                let event = KeyEvent {
+                    fullwidth,
+                    ..half(key)
+                };
+                assert!(c.accepts(event), "should accept Shift+{key}");
+                assert_eq!(
+                    c.key(event)[0],
+                    Effect::Commit(punct.to_string()),
+                    "Shift+{key}, fullwidth {fullwidth}"
+                );
+            }
+        }
+
+        // 有組字區時照樣連同組字區一起送出。
+        press(&mut c, "su3cl3");
+        assert_eq!(c.key(half(';'))[0], Effect::Commit("你好:".into()));
+        assert!(c.is_empty());
+
+        // 英文模式不受影響：半形交還宿主，全形英數照樣出全形。
+        let english = KeyEvent {
+            english: true,
+            ..half(';')
+        };
+        assert_eq!(c.key(english), [Effect::PassThrough]);
+        let english_full = KeyEvent {
+            fullwidth: true,
+            ..english
+        };
+        assert_eq!(c.key(english_full)[0], Effect::Commit("：".into()));
+    }
+
+    #[test]
     fn fullwidth_mode_converts_latin_and_shift_letters() {
         let bytes = dict_bytes();
         let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
@@ -1934,7 +2013,7 @@ mod tests {
         // 三種符號表狀態：未開、分類層、符號層。
         for setup in ["", "`", "`3"] {
             for &key in &keys {
-                for mods in 0..64u8 {
+                for mods in 0..128u8 {
                     let event = KeyEvent {
                         key,
                         shift: mods & 1 != 0,
@@ -1943,6 +2022,7 @@ mod tests {
                         caps_lock: mods & 8 != 0,
                         english: mods & 16 != 0,
                         fullwidth: mods & 32 != 0,
+                        halfwidth_punctuation: mods & 64 != 0,
                     };
                     let mut c = Composer::with_symbols(dict, Arc::clone(&symbols));
                     for ch in setup.chars() {

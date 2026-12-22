@@ -150,6 +150,7 @@ fn core_event(e: proto::KeyEvent) -> ime_core::KeyEvent {
         caps_lock: e.caps_lock,
         english: e.english,
         fullwidth: e.fullwidth,
+        halfwidth_punctuation: e.halfwidth_punctuation,
     }
 }
 

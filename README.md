@@ -58,9 +58,18 @@ cargo run --release -p ime-bench -- type "su3cl3"
 候選窗預設是橫式。要改直式（M1 還沒有設定介面）：
 
 ```powershell
-New-Item -Force HKCU:\Software\Typin | Out-Null
+if (-not (Test-Path HKCU:\Software\Typin)) { New-Item HKCU:\Software\Typin | Out-Null }
 Set-ItemProperty HKCU:\Software\Typin CandidateLayout vertical   # 改回橫式：horizontal
 ```
+
+中文模式的標點預設是全形。想讓 `？！：；（）` 改出半形（`，。、「」—～` 仍是全形）：
+
+```powershell
+if (-not (Test-Path HKCU:\Software\Typin)) { New-Item HKCU:\Software\Typin | Out-Null }
+Set-ItemProperty HKCU:\Software\Typin HalfWidthPunctuation 1 -Type DWord   # 改回全形：0
+```
+
+設定後切到別的視窗再切回來就生效。
 
 不安裝也能看候選窗長什麼樣子：`cargo run -p ime-tsf --example candidate_preview -- 1a`
 （參數是 mockup 的 frame 代碼 `1a`–`1h`，見 `docs/design/mockups/README.md`）。

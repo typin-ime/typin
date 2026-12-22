@@ -43,6 +43,7 @@ use crate::mode;
 use crate::password;
 use crate::pill::Pill;
 use crate::present::{self, Bounds, Marks};
+use crate::settings;
 use crate::ui_element::UiElementController;
 
 /// TSF 只在建立文字服務的那條 STA 執行緒上呼叫它，但 `windows` 要求 COM 物件是
@@ -88,6 +89,8 @@ struct State {
     english: bool,
     /// 目前的全半形英數模式（全域 compartment 的值）。
     fullwidth: bool,
+    /// 半形標點設定；啟用輸入法與宿主回到前景時重讀。
+    halfwidth_punctuation: bool,
     /// 焦點是否在密碼欄位（強制半形英文，離開後還原原本模式）。
     password: bool,
     /// 所有程式共用的模式 compartment 與它的變動通知訂閱。
@@ -144,6 +147,7 @@ impl TextService {
                 tap: ShiftTap::default(),
                 english: false,
                 fullwidth: false,
+                halfwidth_punctuation: false,
                 password: false,
                 compartment: None,
                 fullwidth_compartment: None,
@@ -340,6 +344,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             s.cookies = cookies;
             s.english = english;
             s.fullwidth = fullwidth;
+            s.halfwidth_punctuation = settings::halfwidth_punctuation();
             s.password = hwnd_password;
             s.compartment = compartment;
             s.fullwidth_compartment = fullwidth_compartment;
@@ -387,6 +392,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             if let Some(slot) = &s.fullwidth_compartment {
                 s.fullwidth = mode::read(&slot.compartment);
             }
+            s.halfwidth_punctuation = settings::halfwidth_punctuation();
         });
         self.check_password(self.focused_context(), false);
         self.sync_standard_compartments();
@@ -590,6 +596,7 @@ impl TextService_Impl {
             let mode = Mode {
                 english: s.english,
                 fullwidth: s.fullwidth,
+                halfwidth_punctuation: s.halfwidth_punctuation,
             };
             match key_event(vk, m, mode) {
                 Some(event) => KeyAction::Forward(event),

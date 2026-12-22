@@ -17,10 +17,12 @@ pub struct Modifiers {
 pub struct Mode {
     pub english: bool,
     pub fullwidth: bool,
+    /// 半形標點設定（見 `settings`）。
+    pub halfwidth_punctuation: bool,
 }
 
 /// 輸入法不處理的鍵（修飾鍵本身、功能鍵、數字鍵盤……）回傳 `None`，直接交還宿主。
-/// `mode` 是目前的中英與全半形狀態，跟著按鍵交給引擎。
+/// `mode` 是目前的中英、全半形與半形標點狀態，跟著按鍵交給引擎。
 pub fn key_event(vk: u16, m: Modifiers, mode: Mode) -> Option<KeyEvent> {
     let key = match vk {
         0x41..=0x5A => Key::Char(char::from(vk as u8).to_ascii_lowercase()),
@@ -60,6 +62,7 @@ pub fn key_event(vk: u16, m: Modifiers, mode: Mode) -> Option<KeyEvent> {
         caps_lock: m.caps_lock,
         english: mode.english,
         fullwidth: mode.fullwidth,
+        halfwidth_punctuation: mode.halfwidth_punctuation,
     })
 }
 
@@ -135,19 +138,20 @@ mod tests {
     }
 
     #[test]
-    fn english_and_fullwidth_modes_are_carried_with_the_key() {
+    fn modes_are_carried_with_the_key() {
         let e = key_event(
             0x41,
             Modifiers::default(),
             Mode {
                 english: true,
                 fullwidth: true,
+                halfwidth_punctuation: true,
             },
         )
         .unwrap();
-        assert!(e.english && e.fullwidth);
+        assert!(e.english && e.fullwidth && e.halfwidth_punctuation);
         let p = key_event(0x41, Modifiers::default(), Mode::default()).unwrap();
-        assert!(!p.english && !p.fullwidth);
+        assert!(!p.english && !p.fullwidth && !p.halfwidth_punctuation);
     }
 
     #[test]

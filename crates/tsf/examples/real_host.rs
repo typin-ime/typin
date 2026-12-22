@@ -157,6 +157,7 @@ fn dry(script: &str) {
                     ime_tsf::keys::Mode {
                         english,
                         fullwidth: false,
+                        halfwidth_punctuation: false,
                     },
                 )
                 .expect("不認得的鍵"),

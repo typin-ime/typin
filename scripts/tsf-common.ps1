@@ -1,4 +1,4 @@
-﻿# tsf-install.ps1 與 tsf-uninstall.ps1 共用的設定與函式（以 dot-source 載入）。
+﻿# tsf-install.ps1、tsf-uninstall.ps1 與 smoke.ps1 共用的設定與函式（以 dot-source 載入）。
 
 $Root = Resolve-Path (Join-Path $PSScriptRoot '..')
 $InstallDir = Join-Path $env:ProgramFiles 'Typin Dev'

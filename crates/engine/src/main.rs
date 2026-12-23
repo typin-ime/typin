@@ -1,9 +1,11 @@
 //! 常駐引擎程序（ADR 0003）：每個使用者工作階段一個，經 named pipe 服務所有 TSF 薄殼。
 //!
-//! 用法：`ime-engine [--dict PATH] [--symbols PATH] [--user-dict PATH] [--packs-dir PATH] [--pipe NAME]`。
+//! 用法：`ime-engine [--dict PATH] [--symbols PATH] [--user-dict PATH] [--packs-dir PATH] [--pipe NAME] [--trace]`。
 //! 預設詞庫是執行檔旁的 `base.dict`，預設使用者詞庫是 `%APPDATA%\Typin\user_dict.txt`，
 //! 主題詞庫資料夾預設是使用者詞庫旁的 `packs`，
 //! 預設 pipe 是 [`ime_protocol::client::pipe_name`]。同一個 pipe 已經有引擎在跑時直接結束。
+//! `--trace` 把每個請求與回應寫到 stderr，只給宿主冒煙測試（Seam C）除錯用：裡面有打的字，
+//! 薄殼啟動引擎時不會帶這個旗標。周邊文字只記字數。
 
 mod session;
 
@@ -36,6 +38,7 @@ struct Args {
     user_dict: PathBuf,
     packs_dir: PathBuf,
     pipe: String,
+    trace: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -44,6 +47,7 @@ fn parse_args() -> Result<Args, String> {
     let mut user_dict = None;
     let mut packs_dir = None;
     let mut pipe = None;
+    let mut trace = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -53,6 +57,7 @@ fn parse_args() -> Result<Args, String> {
             "--user-dict" => user_dict = Some(PathBuf::from(value()?)),
             "--packs-dir" => packs_dir = Some(PathBuf::from(value()?)),
             "--pipe" => pipe = Some(value()?),
+            "--trace" => trace = true,
             _ => return Err(format!("unknown argument {flag}")),
         }
     }
@@ -78,6 +83,7 @@ fn parse_args() -> Result<Args, String> {
         user_dict,
         packs_dir,
         pipe,
+        trace,
     })
 }
 
@@ -110,7 +116,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let symbols = Arc::clone(&symbols);
                 let user_dict = Arc::clone(&user_dict);
                 let packs = Arc::clone(&packs);
-                std::thread::spawn(move || serve(conn, dict, symbols, user_dict, packs));
+                std::thread::spawn(move || {
+                    serve(conn, dict, symbols, user_dict, packs, args.trace)
+                });
             }
             Err(e) => {
                 eprintln!("ime-engine: accept failed: {e}");
@@ -134,6 +142,25 @@ fn load_symbols(path: &std::path::Path) -> ime_core::SymbolTable {
     }
 }
 
+/// 紀錄用的請求內容。周邊文字是使用者文件裡的字，協定保證不寫入任何紀錄，只記字數。
+#[cfg(windows)]
+fn describe(req: &ime_protocol::Request) -> String {
+    match req {
+        ime_protocol::Request::SurroundingText { context, text } => format!(
+            "SurroundingText {{ context: {context}, text: {} 字 }}",
+            text.chars().count()
+        ),
+        // 逐一列出：以後新增帶有文件內容的請求時，編譯器會提醒要決定記什麼。
+        ime_protocol::Request::Hello { .. }
+        | ime_protocol::Request::CreateContext { .. }
+        | ime_protocol::Request::DestroyContext { .. }
+        | ime_protocol::Request::Reset { .. }
+        | ime_protocol::Request::TestKey { .. }
+        | ime_protocol::Request::Key { .. }
+        | ime_protocol::Request::ModeChanged { .. } => format!("{req:?}"),
+    }
+}
+
 #[cfg(windows)]
 fn serve(
     mut conn: std::fs::File,
@@ -141,6 +168,7 @@ fn serve(
     symbols: std::sync::Arc<ime_core::SymbolTable>,
     user_dict: std::sync::Arc<dyn ime_core::UserDict>,
     packs: std::sync::Arc<ime_learn::PackStore>,
+    trace: bool,
 ) {
     use ime_protocol::{Response, recv_request, send_response};
     use session::{Flow, Session};
@@ -151,7 +179,14 @@ fn serve(
     let mut session = Session::with_resources(dict, symbols, user_dict, packs, reranker);
     loop {
         let (resp, flow) = match recv_request(&mut conn) {
-            Ok(req) => session.handle(req),
+            Ok(req) => {
+                let line = trace.then(|| describe(&req));
+                let (resp, flow) = session.handle(req);
+                if let Some(line) = line {
+                    eprintln!("{line} -> {resp:?}");
+                }
+                (resp, flow)
+            }
             // 客戶端關閉連線（宿主程式結束、輸入法被停用）。
             Err(e) if e.kind() == ErrorKind::UnexpectedEof => return,
             Err(e) if e.kind() == ErrorKind::InvalidData => {

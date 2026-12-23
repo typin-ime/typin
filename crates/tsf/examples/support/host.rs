@@ -5,7 +5,11 @@
 
 #![allow(dead_code)]
 
-use std::time::{Duration, Instant};
+#[path = "input.rs"]
+mod input;
+pub use input::*;
+
+use std::time::Duration;
 
 use ime_tsf::{CLSID, LANGID_ZH_TW, PROFILE};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -14,24 +18,18 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, SetFocus, VIRTUAL_KEY, VK_CAPITAL, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_COMMA, VK_OEM_MINUS,
-    VK_OEM_PERIOD, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
-};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{HKL, SetFocus, VK_CAPITAL, VK_ESCAPE};
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfileMgr,
     TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORPROCESS, TF_PROFILETYPE_INPUTPROCESSOR,
     TF_PROFILETYPE_KEYBOARDLAYOUT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    EnumThreadWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
-    SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumThreadWindows, GetClassNameW,
+    GetClientRect, GetForegroundWindow, GetWindowTextW, IsWindowVisible, RegisterClassW, SW_SHOW,
+    SendMessageW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW, WS_CHILD,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows_core::{BOOL, w};
 
@@ -94,11 +92,6 @@ pub fn start(title: &str, look: Look) -> Option<Host> {
         settle(Duration::from_millis(100));
     }
     Some(host)
-}
-
-/// 字串裡有沒有中文字。
-pub fn has_chinese(s: &str) -> bool {
-    s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
 }
 
 /// 宿主的外觀。
@@ -274,18 +267,9 @@ impl Host {
     /// 接上目前前景視窗的輸入佇列再搶前景。不送任何按鍵：搶不到時按鍵會打進使用者的程式。
     pub fn bring_to_front(&self) -> bool {
         for _ in 0..5 {
-            // SAFETY: 都是自己的視窗；接上的輸入佇列在同一個區塊內解開。
+            steal_foreground(self.window);
+            // SAFETY: 自己的視窗。
             unsafe {
-                let ours = GetCurrentThreadId();
-                let theirs = GetWindowThreadProcessId(GetForegroundWindow(), None);
-                let attached = theirs != 0
-                    && theirs != ours
-                    && AttachThreadInput(ours, theirs, true).as_bool();
-                let _ = BringWindowToTop(self.window);
-                let _ = SetForegroundWindow(self.window);
-                if attached {
-                    let _ = AttachThreadInput(ours, theirs, false);
-                }
                 let _ = SetFocus(Some(self.edit));
             }
             settle(Duration::from_millis(150));
@@ -335,87 +319,10 @@ impl Host {
     }
 }
 
-fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
-    let mut flags = KEYBD_EVENT_FLAGS(0);
-    if up {
-        flags |= KEYEVENTF_KEYUP;
-    }
-    let extended = [
-        VK_DOWN, VK_UP, VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_NEXT, VK_PRIOR,
-    ];
-    if extended.contains(&vk) {
-        flags |= KEYEVENTF_EXTENDEDKEY;
-    }
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                dwFlags: flags,
-                ..Default::default()
-            },
-        },
-    }
-}
-
-pub fn press(vk: VIRTUAL_KEY) {
-    let inputs = [key(vk, false), key(vk, true)];
-    // SAFETY: 陣列有效。
-    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-}
-
-/// 大千鍵位上的一個字元對應的虛擬鍵。
-pub fn vk_of(ch: char) -> VIRTUAL_KEY {
-    match ch {
-        ' ' => VK_SPACE,
-        ',' => VK_OEM_COMMA,
-        '.' => VK_OEM_PERIOD,
-        '/' => VK_OEM_2,
-        ';' => VK_OEM_1,
-        '-' => VK_OEM_MINUS,
-        c => VIRTUAL_KEY(c.to_ascii_uppercase() as u16),
-    }
-}
-
-/// `{down}` 這類名稱對應的虛擬鍵。
-pub fn named(name: &str) -> Option<VIRTUAL_KEY> {
-    Some(match name {
-        "down" => VK_DOWN,
-        "up" => VK_UP,
-        "left" => VK_LEFT,
-        "right" => VK_RIGHT,
-        "home" => VK_HOME,
-        "end" => VK_END,
-        "pgdn" => VK_NEXT,
-        "pgup" => VK_PRIOR,
-        "enter" => VK_RETURN,
-        "esc" => VK_ESCAPE,
-        "tab" => VK_TAB,
-        // 單按 Shift（切換中英）與 Caps Lock。
-        "shift" => VK_SHIFT,
-        "caps" => VK_CAPITAL,
-        _ => return None,
-    })
-}
-
 /// 依序按下腳本裡的鍵：一般字元照大千鍵位，`{down}` 這類是功能鍵。
 /// 每個鍵之前都確認測試視窗還在前景；被別的視窗搶走就停，免得按鍵打進使用者的程式。
 pub fn type_script(host: &Host, script: &str) -> bool {
-    let mut chars = script.chars();
-    while let Some(ch) = chars.next() {
-        if !host.is_foreground() {
-            return false;
-        }
-        let vk = if ch == '{' {
-            let name: String = chars.by_ref().take_while(|&c| c != '}').collect();
-            named(&name).unwrap_or_else(|| panic!("不認得的鍵 {{{name}}}"))
-        } else {
-            vk_of(ch)
-        };
-        press(vk);
-        settle(Duration::from_millis(40));
-    }
-    host.is_foreground()
+    type_keys(script, || host.is_foreground())
 }
 
 /// 這條執行緒上的候選窗（別的程序也有同類別的窗，所以不用 FindWindow）。
@@ -425,7 +332,9 @@ pub fn candidate_window() -> Option<HWND> {
         // SAFETY: 緩衝區有效；`found` 指向呼叫端的 Option<HWND>。
         unsafe {
             let n = GetClassNameW(hwnd, &mut name) as usize;
-            if String::from_utf16_lossy(&name[..n]) == "TypinCandidateWindow" {
+            if String::from_utf16_lossy(&name[..n])
+                == ime_tsf::candidate::CLASS.to_string().unwrap_or_default()
+            {
                 *(found.0 as *mut Option<HWND>) = Some(hwnd);
                 return BOOL(0);
             }
@@ -444,42 +353,7 @@ pub fn candidate_window() -> Option<HWND> {
     found
 }
 
-pub fn caps_lock() -> bool {
-    // SAFETY: 只查詢；最低位元是切換狀態。
-    unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) & 1 != 0 }
-}
-
 pub fn candidates_visible() -> bool {
     // SAFETY: 只查詢。
     candidate_window().is_some_and(|h| unsafe { IsWindowVisible(h).as_bool() })
-}
-
-/// 處理訊息直到 `done()` 成立；每處理一則訊息就檢查一次，回傳成立的時刻。
-pub fn pump_until(timeout: Duration, mut done: impl FnMut() -> bool) -> Option<Instant> {
-    let start = Instant::now();
-    let mut msg = MSG::default();
-    loop {
-        // SAFETY: 標準訊息迴圈。
-        unsafe {
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-                if done() {
-                    return Some(Instant::now());
-                }
-            }
-        }
-        if done() {
-            return Some(Instant::now());
-        }
-        if start.elapsed() > timeout {
-            return None;
-        }
-        std::hint::spin_loop();
-    }
-}
-
-/// 處理訊息一段時間。
-pub fn settle(d: Duration) {
-    pump_until(d, || false);
 }

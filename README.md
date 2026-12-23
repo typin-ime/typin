@@ -17,6 +17,7 @@ crates/
   protocol/ 薄殼與引擎之間的 IPC 協定（Seam B）
   tsf/      Windows TSF 薄殼 DLL 與候選窗
   bench/    評測基準 CLI
+  smoke/    宿主冒煙測試（Seam C）
   tools/    資料管線：語料清洗、G2P、詞頻、模型匯出
 ```
 
@@ -83,6 +84,10 @@ Set-ItemProperty HKCU:\Software\Typin HalfWidthPunctuation 1 -Type DWord   # 改
 
 不安裝也能看候選窗長什麼樣子：`cargo run -p ime-tsf --example candidate_preview -- 1a`
 （參數是 mockup 的 frame 代碼 `1a`–`1h`，見 `docs/design/mockups/README.md`）。
+
+### 宿主冒煙測試
+
+`pwsh scripts/smoke.ps1` 安裝開發版、在記事本裡自動打字比對、再移除。參數、失敗時看什麼、怎麼新增宿主，見 [docs/smoke-tests.md](docs/smoke-tests.md)。
 
 ### 評測
 

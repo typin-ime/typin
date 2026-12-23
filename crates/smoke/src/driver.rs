@@ -1,0 +1,214 @@
+//! 情境用的動作：打字、等文字出現、讀候選窗。所有等待都有上限，逾時就是失敗。
+
+use std::time::{Duration, Instant};
+
+use ime_tsf::candidate::CLASS;
+use windows::Win32::Foundation::HWND;
+
+use crate::host::{Host, Uia, class, find_window, is_foreground, process_of};
+use crate::input::{has_chinese, settle, steal_foreground, type_keys};
+
+/// 等宿主反應的上限。
+const TIMEOUT: Duration = Duration::from_secs(3);
+/// 確認「沒有發生」時多等的時間。
+const QUIET: Duration = Duration::from_millis(300);
+
+/// 每 30 ms 檢查一次，直到成立或逾時；回傳有沒有成立。
+pub fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    loop {
+        if done() {
+            return true;
+        }
+        if start.elapsed() > timeout {
+            return false;
+        }
+        settle(Duration::from_millis(30));
+    }
+}
+
+/// 候選窗裡選取中的候選：頁內第幾項、是什麼字。
+#[derive(Debug, PartialEq, Eq)]
+pub struct Selected {
+    pub position: u32,
+    pub text: String,
+}
+
+pub struct Driver<'a> {
+    host: &'a dyn Host,
+}
+
+impl<'a> Driver<'a> {
+    pub fn new(host: &'a dyn Host) -> Self {
+        Self { host }
+    }
+
+    /// 把宿主帶到前景，確認文字欄位讀得到而且是空的。
+    pub fn focus(&self) -> Result<(), String> {
+        let window = self.host.window();
+        let ready = wait_until(Duration::from_secs(5), || {
+            if !is_foreground(window) {
+                steal_foreground(window);
+                settle(Duration::from_millis(150));
+            }
+            self.host.is_ready()
+        });
+        if !ready {
+            return Err("宿主拿不到前景".into());
+        }
+        self.expect_text("")
+    }
+
+    /// 打一個字再取消，確認輸入法在宿主裡真的接手了按鍵，後面的失敗才不會是還沒準備好。
+    pub fn prepare(&self) -> Result<(), String> {
+        self.keys("cl3")?;
+        self.composing()
+            .map_err(|e| format!("輸入法沒有接手按鍵：{e}"))?;
+        self.reset()
+    }
+
+    /// 依序按鍵：一般字元照大千鍵位，`{enter}`、`{down}` 這類是功能鍵。
+    pub fn keys(&self, script: &str) -> Result<(), String> {
+        if type_keys(script, || self.host.is_ready()) {
+            Ok(())
+        } else {
+            Err(format!("打 {script:?} 時測試視窗失去前景，停止按鍵"))
+        }
+    }
+
+    pub fn text(&self) -> Result<String, String> {
+        self.host.text()
+    }
+
+    /// 等宿主裡出現中文，回傳全文。按鍵沒被輸入法接手時會是英數，等不到。
+    pub fn composing(&self) -> Result<String, String> {
+        let mut last = Ok(String::new());
+        let ok = wait_until(TIMEOUT, || {
+            last = self.text();
+            last.as_ref().is_ok_and(|t| has_chinese(t))
+        });
+        let text = last?;
+        if ok {
+            Ok(text)
+        } else {
+            Err(format!("預期組字區有中文，實際是 {text:?}"))
+        }
+    }
+
+    /// 宿主裡的全文要變成 `expected`，而且不再改變。
+    pub fn expect_text(&self, expected: &str) -> Result<(), String> {
+        let mut last = Ok(String::new());
+        let matches = |last: &Result<String, String>| last.as_deref() == Ok(expected);
+        if wait_until(TIMEOUT, || {
+            last = self.text();
+            matches(&last)
+        }) {
+            settle(QUIET);
+            last = self.text();
+        }
+        if matches(&last) {
+            return Ok(());
+        }
+        Err(format!("預期 {expected:?}，實際 {:?}", last?))
+    }
+
+    /// 按 Enter 送出，確認文字是 `expected`。接著按 Esc：沒真的送出的話，組字區會被清掉。
+    pub fn commit(&self, expected: &str) -> Result<(), String> {
+        self.keys("{enter}")?;
+        self.expect_text(expected)?;
+        self.keys("{esc}")?;
+        self.expect_text(expected)
+            .map_err(|e| format!("按 Enter 之後仍在組字，Esc 把它清掉了：{e}"))
+    }
+
+    fn candidate_window(&self) -> Option<HWND> {
+        let pid = process_of(self.host.window());
+        // SAFETY: 以 NUL 結尾的常數字串。
+        let candidate = unsafe { CLASS.to_string() }.unwrap_or_default();
+        find_window(|w| process_of(w) == pid && class(w) == candidate)
+    }
+
+    /// 等候選窗選到頁內第 `position` 項，回傳它。
+    pub fn selected(&self, position: u32) -> Result<Selected, String> {
+        let uia = Uia::new()?;
+        let mut last = Err("候選窗沒有出現".to_string());
+        wait_until(TIMEOUT, || {
+            if let Some(w) = self.candidate_window() {
+                last = uia
+                    .name(w)
+                    .and_then(|n| parse_selected(&n).ok_or(format!("看不懂候選窗的名稱 {n:?}")));
+            }
+            last.as_ref().is_ok_and(|s| s.position == position)
+        });
+        match last? {
+            s if s.position == position => Ok(s),
+            s => Err(format!("預期選到第 {position} 項，實際是 {s:?}")),
+        }
+    }
+
+    pub fn expect_no_candidates(&self) -> Result<(), String> {
+        if wait_until(TIMEOUT, || self.candidate_window().is_none()) {
+            Ok(())
+        } else {
+            Err("候選窗還開著".into())
+        }
+    }
+
+    /// 回到空白文件：關候選窗、清組字區、清空文字。
+    pub fn reset(&self) -> Result<(), String> {
+        self.keys("{esc}{esc}")?;
+        self.host.clear()?;
+        self.expect_text("")
+    }
+}
+
+/// 拆解候選窗給螢幕報讀器的名稱（`ime_tsf::a11y::candidate_announcement`）。
+fn parse_selected(name: &str) -> Option<Selected> {
+    let rest = &name[name.find("第 ")? + "第 ".len()..];
+    let (position, rest) = rest.split_once(" 項，")?;
+    let text = rest.split_once("，第 ").map_or(rest, |(text, _)| text);
+    Some(Selected {
+        position: position.parse().ok()?,
+        text: text.to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use ime_protocol::{Candidate, CandidateLayout, CandidateList};
+    use ime_tsf::a11y::candidate_announcement;
+
+    use super::*;
+
+    /// 薄殼改了報讀的格式時，這裡要跟著改。
+    fn announced(count: usize, selected: u32) -> Option<Selected> {
+        let items = (0..count)
+            .map(|i| Candidate {
+                text: format!("詞{i}"),
+                hint: String::new(),
+                start: 0,
+                syllables: 1,
+            })
+            .collect();
+        let name = candidate_announcement(&CandidateList {
+            items,
+            selected,
+            page_size: 10,
+            layout: CandidateLayout::Words,
+        });
+        parse_selected(&name.unwrap())
+    }
+
+    #[test]
+    fn reads_the_selected_candidate_from_the_announcement() {
+        let expected = |position, text: &str| {
+            Some(Selected {
+                position,
+                text: text.into(),
+            })
+        };
+        assert_eq!(announced(3, 1), expected(2, "詞1"), "只有一頁");
+        assert_eq!(announced(12, 10), expected(1, "詞10"), "第二頁");
+        assert_eq!(parse_selected("候選窗"), None);
+    }
+}

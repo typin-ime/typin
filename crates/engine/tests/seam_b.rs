@@ -557,3 +557,44 @@ fn phrase_pack_applies_to_new_contexts_while_enabled() {
     let _ = std::fs::remove_file(dict);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 打一句（先送周邊文字）後結束引擎，回傳它寫到 stderr 的紀錄。
+fn stderr_after_typing(extra: &[&str]) -> String {
+    let dict = test_dict();
+    let user_dict = std::env::temp_dir().join(format!("{}.txt", unique("user-dict")));
+    let pipe = format!(r"\\.\pipe\{}", unique("engine"));
+    let child = command(&dict, &user_dict, &pipe)
+        .args(extra)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut engine = Engine { child, pipe };
+    let mut c = engine.session();
+    let resp = c
+        .call(&Request::SurroundingText {
+            context: CONTEXT,
+            text: "私密前文".into(),
+        })
+        .unwrap();
+    assert_eq!(resp, Response::Ok);
+    assert_eq!(type_sentence(&mut c, "su3cl3"), "你好");
+    let mut stderr = engine.child.stderr.take().unwrap();
+    drop(engine);
+    let mut log = String::new();
+    std::io::Read::read_to_string(&mut stderr, &mut log).unwrap();
+    log
+}
+
+#[test]
+fn trace_records_keys_and_effects_but_not_the_surrounding_text() {
+    let log = stderr_after_typing(&["--trace"]);
+    assert!(log.contains("Enter"), "{log}");
+    assert!(log.contains(r#"Commit("你好")"#), "{log}");
+    assert!(log.contains("SurroundingText"), "{log}");
+    assert!(!log.contains("私密"), "{log}");
+}
+
+#[test]
+fn nothing_is_recorded_without_trace() {
+    assert_eq!(stderr_after_typing(&[]), "");
+}

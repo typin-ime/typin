@@ -50,7 +50,8 @@ use crate::a11y::{Announcer, CandidateUiaProvider};
 use crate::present::{self, Bounds, Frame, Geometry, ItemSize, Orientation};
 use crate::theme::{self, Color, Palette};
 
-const CLASS: PCWSTR = w!("TypinCandidateWindow");
+/// 候選窗的視窗類別；測試工具用它找候選窗。
+pub const CLASS: PCWSTR = w!("TypinCandidateWindow");
 
 /// 字級（DIP）。候選字 15 是 D7（mockup 原為 18，實機太厚重）；數字與箭頭同 mockup。
 pub const WORD_SIZE: f32 = 15.0;

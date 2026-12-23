@@ -27,7 +27,7 @@ export const button = (label: string, onclick: () => void, props: Props = {}, co
   h("button", { type: "button", class: "btn", ...props, onclick }, code !== undefined && icon(code), label);
 
 /** 卡片列的內容：左邊圖示與兩行說明，右邊控制項。 */
-export function head(code: number, title: string, description: Child, ...end: Child[]): HTMLElement {
+export function head(code: number, title: Child, description: Child, ...end: Child[]): HTMLElement {
   return h(
     "div",
     { class: "head" },
@@ -35,6 +35,28 @@ export function head(code: number, title: string, description: Child, ...end: Ch
     h("div", { class: "tx" }, h("div", { class: "t1" }, title), description && h("div", { class: "t2" }, description)),
     end.length > 0 && h("div", { class: "end" }, ...end),
   );
+}
+
+/** 標題旁的灰色驚嘆號；滑鼠移上去、鍵盤焦點或點按時顯示 `text`，Esc 關閉。 */
+export function tip(name: string, text: string, id: string): HTMLElement {
+  const bubble = h("span", { class: "bubble", role: "tooltip", id, hidden: true }, text);
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") hide();
+  };
+  const show = () => {
+    bubble.hidden = false;
+    document.addEventListener("keydown", onKey);
+  };
+  const hide = () => {
+    bubble.hidden = true;
+    document.removeEventListener("keydown", onKey);
+  };
+  const mark = h(
+    "button",
+    { type: "button", "aria-label": `${name}的注意事項`, "aria-describedby": id, onclick: show, onfocus: show, onblur: hide },
+    icon(0xe783),
+  );
+  return h("span", { class: "tip", onpointerenter: show, onpointerleave: hide }, mark, bubble);
 }
 
 export function toggle(name: string, on: boolean, change: (on: boolean) => Promise<void>, key?: string): HTMLElement {

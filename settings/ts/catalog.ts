@@ -11,6 +11,8 @@ export interface Row {
   icon: number;
   title: string;
   description: string;
+  /** 打開的副作用，收在標題旁的提示裡。 */
+  caution?: string;
   /** 詞庫、關於頁另外畫，那裡的項目沒有這個。 */
   control?: (options: Options) => HTMLElement | Expandable;
 }
@@ -173,6 +175,7 @@ export const pages: Page[] = [
             icon: 0xe8c1,
             title: "模糊音",
             description: "把容易混淆的音當成同一個音，例如ㄣ與ㄥ",
+            caution: "開啟反而可能選錯字",
             control: fuzzyControl,
           },
         ],

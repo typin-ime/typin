@@ -4,7 +4,7 @@ import { aboutPage } from "./about.js";
 import { api, type Options } from "./api.js";
 import { pages, type Page, type Row } from "./catalog.js";
 import { packsPage } from "./packs.js";
-import { attempt, h, head, icon } from "./ui.js";
+import { attempt, h, head, icon, tip } from "./ui.js";
 
 const content = document.getElementById("content")!;
 const nav = document.getElementById("nav")!;
@@ -15,10 +15,14 @@ const links = new Map(
 );
 document.getElementById("pages")!.append(...[...links.values()].map((a) => h("li", {}, a)));
 
+/** 標題，有副作用的旁邊加提示。 */
+const titleOf = ({ id, title, caution }: Row) =>
+  caution ? h("span", { class: "titled" }, title, tip(title, caution, `tip-${id}`)) : title;
+
 function rowCard(row: Row, options: Options) {
   const control = row.control?.(options);
   const { end, panel } = control instanceof HTMLElement ? { end: [control], panel: null } : (control ?? { end: [], panel: null });
-  return h("div", { class: "card", id: `row-${row.id}` }, head(row.icon, row.title, row.description, ...end), panel);
+  return h("div", { class: "card", id: `row-${row.id}` }, head(row.icon, titleOf(row), row.description, ...end), panel);
 }
 
 const sections = (page: Page, options: Options) =>
@@ -46,7 +50,7 @@ async function navigate(row?: string) {
   if (target) {
     target.scrollIntoView({ block: "center" });
     target.classList.add("found");
-    const control = target.querySelector<HTMLElement>("input, select, button");
+    const control = target.querySelector<HTMLElement>(":is(input, select, button):not(.tip *)");
     if (control) control.focus();
     else {
       target.tabIndex = -1;
@@ -59,7 +63,7 @@ function results(query: string) {
   const found = pages.flatMap((page) =>
     page.sections
       .flatMap((s) => s.rows)
-      .filter((row) => `${row.title}${row.description}${page.title}`.toLowerCase().includes(query.toLowerCase()))
+      .filter((row) => `${row.title}${row.description}${row.caution ?? ""}${page.title}`.toLowerCase().includes(query.toLowerCase()))
       .map((row) => ({ page, row })),
   );
   const open = (page: Page, row: Row) => {
@@ -82,7 +86,7 @@ function results(query: string) {
           { class: "card" },
           head(
             row.icon,
-            row.title,
+            titleOf(row),
             row.description,
             h(
               "button",

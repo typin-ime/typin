@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -54,6 +54,10 @@ pub struct KeyEvent {
     pub halfwidth_punctuation: bool,
     /// 使用者關掉了自動補聲調（設定由薄殼讀取）。
     pub strict_tones: bool,
+    /// 使用者關掉了鄰鍵容錯（設定由薄殼讀取）。
+    pub strict_keys: bool,
+    /// 使用者開著哪幾組模糊音，一組一個位元；0 是全部關著（設定由薄殼讀取）。
+    pub fuzzy: u8,
 }
 
 impl KeyEvent {
@@ -68,6 +72,8 @@ impl KeyEvent {
             fullwidth: false,
             halfwidth_punctuation: false,
             strict_tones: false,
+            strict_keys: false,
+            fuzzy: 0,
         }
     }
 }
@@ -555,6 +561,8 @@ fn put_key_event(w: &mut Vec<u8>, e: &KeyEvent) {
         | u8::from(e.halfwidth_punctuation) << 6
         | u8::from(e.strict_tones) << 7;
     w.push(mods);
+    w.push(u8::from(e.strict_keys));
+    w.push(e.fuzzy);
 }
 
 fn put_effect(w: &mut Vec<u8>, e: &Effect) {
@@ -665,6 +673,8 @@ impl Reader<'_> {
             fullwidth: mods & 32 != 0,
             halfwidth_punctuation: mods & 64 != 0,
             strict_tones: mods & 128 != 0,
+            strict_keys: self.bool()?,
+            fuzzy: self.u8()?,
         })
     }
 
@@ -776,6 +786,8 @@ mod tests {
             fullwidth: true,
             halfwidth_punctuation: true,
             strict_tones: true,
+            strict_keys: true,
+            fuzzy: 0b101,
         };
         let reqs = [
             Request::Hello { version: VERSION },

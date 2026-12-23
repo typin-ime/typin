@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use ime_core::BaseDict;
+use ime_core::{BaseDict, FuzzySounds};
 use ime_learn::PackStore;
 use ime_options::{CandidateOrientation, Options};
 use ime_protocol::client::{Client, Handshake};
@@ -119,6 +119,16 @@ struct OptionValues {
     candidate_layout: Layout,
     halfwidth_punctuation: bool,
     tone_guessing: bool,
+    neighbouring_keys: bool,
+    fuzzy_sounds: bool,
+    fuzzy_pairs: Vec<FuzzyPair>,
+}
+
+/// 一組模糊音，以及打開模糊音時用不用它。
+#[derive(Serialize)]
+struct FuzzyPair {
+    sounds: (char, char),
+    on: bool,
 }
 
 #[tauri::command(async)]
@@ -130,6 +140,18 @@ fn options(app: State<App>) -> OptionValues {
         },
         halfwidth_punctuation: app.options.halfwidth_punctuation(),
         tone_guessing: app.options.tone_guessing(),
+        neighbouring_keys: app.options.neighbouring_keys(),
+        fuzzy_sounds: app.options.fuzzy_sounds(),
+        fuzzy_pairs: {
+            let chosen = app.options.fuzzy_pairs();
+            let pairs = FuzzySounds::PAIRS.into_iter().enumerate();
+            pairs
+                .map(|(i, sounds)| FuzzyPair {
+                    sounds,
+                    on: chosen & (1 << i) != 0,
+                })
+                .collect()
+        },
     }
 }
 
@@ -152,6 +174,27 @@ fn set_halfwidth_punctuation(app: State<App>, on: bool) -> Result<(), String> {
 #[tauri::command(async)]
 fn set_tone_guessing(app: State<App>, on: bool) -> Result<(), String> {
     let saved = app.options.set_tone_guessing(on);
+    saved.map_err(|e| not_saved(&e))
+}
+
+#[tauri::command(async)]
+fn set_neighbouring_keys(app: State<App>, on: bool) -> Result<(), String> {
+    let saved = app.options.set_neighbouring_keys(on);
+    saved.map_err(|e| not_saved(&e))
+}
+
+#[tauri::command(async)]
+fn set_fuzzy_sounds(app: State<App>, on: bool) -> Result<(), String> {
+    let saved = app.options.set_fuzzy_sounds(on);
+    saved.map_err(|e| not_saved(&e))
+}
+
+/// `on` 依 `options` 給的順序，一組一個。
+#[tauri::command(async)]
+fn set_fuzzy_pairs(app: State<App>, on: Vec<bool>) -> Result<(), String> {
+    let chosen = on.iter().take(FuzzySounds::PAIRS.len()).enumerate();
+    let pairs = chosen.fold(0, |bits, (i, &on)| bits | u8::from(on) << i);
+    let saved = app.options.set_fuzzy_pairs(pairs);
     saved.map_err(|e| not_saved(&e))
 }
 
@@ -231,6 +274,9 @@ fn main() {
             set_candidate_layout,
             set_halfwidth_punctuation,
             set_tone_guessing,
+            set_neighbouring_keys,
+            set_fuzzy_sounds,
+            set_fuzzy_pairs,
             open,
             about::about,
             about::notice,

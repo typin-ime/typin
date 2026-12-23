@@ -95,6 +95,10 @@ struct State {
     halfwidth_punctuation: bool,
     /// 關掉了自動補聲調；和半形標點同時重讀。
     strict_tones: bool,
+    /// 關掉了鄰鍵容錯；和半形標點同時重讀。
+    strict_keys: bool,
+    /// 開著的模糊音，一組一個位元；和半形標點同時重讀。
+    fuzzy: u8,
     /// 焦點是否在密碼欄位（強制半形英文，離開後還原原本模式）。
     password: bool,
     /// 所有程式共用的模式 compartment 與它的變動通知訂閱。
@@ -106,6 +110,15 @@ struct State {
 }
 
 impl State {
+    /// 重讀使用者的打字選項；啟用輸入法與宿主回到前景時呼叫。
+    fn read_options(&mut self) {
+        let options = Options::default();
+        self.halfwidth_punctuation = options.halfwidth_punctuation();
+        self.strict_tones = !options.tone_guessing();
+        self.strict_keys = !options.neighbouring_keys();
+        self.fuzzy = options.active_fuzzy_pairs();
+    }
+
     fn look(&self) -> Look {
         Look {
             english: self.english,
@@ -153,6 +166,8 @@ impl TextService {
                 fullwidth: false,
                 halfwidth_punctuation: false,
                 strict_tones: false,
+                strict_keys: false,
+                fuzzy: 0,
                 password: false,
                 compartment: None,
                 fullwidth_compartment: None,
@@ -349,8 +364,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             s.cookies = cookies;
             s.english = english;
             s.fullwidth = fullwidth;
-            s.halfwidth_punctuation = Options::default().halfwidth_punctuation();
-            s.strict_tones = !Options::default().tone_guessing();
+            s.read_options();
             s.password = hwnd_password;
             s.compartment = compartment;
             s.fullwidth_compartment = fullwidth_compartment;
@@ -398,8 +412,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             if let Some(slot) = &s.fullwidth_compartment {
                 s.fullwidth = mode::read(&slot.compartment);
             }
-            s.halfwidth_punctuation = Options::default().halfwidth_punctuation();
-            s.strict_tones = !Options::default().tone_guessing();
+            s.read_options();
         });
         self.check_password(self.focused_context(), false);
         self.sync_standard_compartments();
@@ -609,6 +622,8 @@ impl TextService_Impl {
                 fullwidth: s.fullwidth,
                 halfwidth_punctuation: s.halfwidth_punctuation,
                 strict_tones: s.strict_tones,
+                strict_keys: s.strict_keys,
+                fuzzy: s.fuzzy,
             };
             match key_event(vk, m, mode) {
                 Some(event) => KeyAction::Forward(event),

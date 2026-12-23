@@ -64,17 +64,56 @@ pub struct Phrase<'a> {
     pub variant: Variant,
 }
 
+/// 查讀音時，一個位置可以接受的一個音節。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Choice {
+    /// 沒有聲調的可以是任何聲調，否則必須完全相同。
+    pub syllable: Syllable,
+    /// 採用時的扣分（log10）；詞庫不看，由解碼器計算。
+    pub penalty: f64,
+    /// 當成按到鄰鍵；一個讀音最多用一次。
+    pub slip: bool,
+}
+
+impl Choice {
+    /// 照使用者打的，不扣分。
+    pub const fn typed(syllable: Syllable) -> Self {
+        Self {
+            syllable,
+            penalty: 0.0,
+            slip: false,
+        }
+    }
+}
+
+/// 詞庫裡前詞相同的一段 bigram，見 [`Dictionary::bigrams_after`]。預設值是空的。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BigramRange {
+    start: usize,
+    end: usize,
+}
+
 /// 解碼器看到的詞庫。
 pub trait Dictionary {
     /// 這段音節序列完全對應的詞，依 unigram 分數由高到低排列；查不到時為空。
     fn phrases(&self, syllables: &[Syllable]) -> Vec<Phrase<'_>>;
 
-    /// 詞庫裡有詞的讀音中，符合 `pattern` 的全部讀音，不重複。`pattern` 中沒有聲調的音節
-    /// 可以是任何聲調，其他音節必須完全相同；回傳的每個音節都有聲調。
-    fn readings(&self, pattern: &[Syllable]) -> Vec<Vec<Syllable>>;
+    /// 詞庫裡有詞的讀音中，符合 `pattern` 的全部讀音，不重複。每個位置的音節必須符合
+    /// `pattern` 在那個位置列出的其中一個；回傳的每個音節都有聲調。
+    fn readings(&self, pattern: &[Vec<Choice>]) -> Vec<Vec<Syllable>>;
 
-    /// bigram 對數機率（log10）；沒有資料時回傳 `None`，由解碼器退回 unigram。
-    fn bigram(&self, prev: WordId, next: WordId) -> Option<f32>;
+    /// 前詞是 `prev` 的所有 bigram。同一個前詞要接很多後詞時，先取一次再重複給
+    /// [`bigram_in`](Self::bigram_in) 用，省下重找前詞的時間。
+    fn bigrams_after(&self, prev: WordId) -> BigramRange;
+
+    /// `after` 裡後詞是 `next` 的 bigram 對數機率（log10）；沒有資料時回傳 `None`，由解碼器退回
+    /// unigram。
+    fn bigram_in(&self, after: BigramRange, next: WordId) -> Option<f32>;
+
+    /// `prev` 之後接 `next` 的 bigram 對數機率（log10）。
+    fn bigram(&self, prev: WordId, next: WordId) -> Option<f32> {
+        self.bigram_in(self.bigrams_after(prev), next)
+    }
 
     /// 詞的文字。
     fn word(&self, id: WordId) -> &str;
@@ -238,39 +277,42 @@ impl<'a> BaseDict<'a> {
     /// `[lo, hi)` 的詞條前 `prefix.len()` 個音節都等於 `prefix`；往下找符合 `pattern` 的讀音。
     fn collect_readings(
         &self,
-        pattern: &[Syllable],
+        pattern: &[Vec<Choice>],
         (lo, hi): (usize, usize),
+        slipped: bool,
         prefix: &mut Vec<Syllable>,
         out: &mut Vec<Vec<Syllable>>,
     ) {
         let depth = prefix.len();
-        let Some(syllable) = pattern.get(depth) else {
+        let Some(choices) = pattern.get(depth) else {
             // 長度剛好的詞條排在同樣開頭的詞條最前面。
             if lo < hi && self.entry_code(lo, depth).is_none() {
                 out.push(prefix.clone());
             }
             return;
         };
-        // 聲調在代碼的最低位，同一個音節的所有聲調是連續的一段。
-        let first = syllable.to_code();
-        let last = match syllable.tone {
-            Some(_) => first,
-            None => first | TONE_MASK,
-        };
-        let mut at =
-            lo + partition_point(hi - lo, |i| self.entry_code(lo + i, depth) < Some(first));
-        while at < hi {
-            let Some(code) = self.entry_code(at, depth).filter(|&c| c <= last) else {
-                break;
+        for choice in choices.iter().filter(|c| !(slipped && c.slip)) {
+            // 聲調在代碼的最低位，同一個音節的所有聲調是連續的一段。
+            let first = choice.syllable.to_code();
+            let last = match choice.syllable.tone {
+                Some(_) => first,
+                None => first | TONE_MASK,
             };
-            let end =
-                at + partition_point(hi - at, |i| self.entry_code(at + i, depth) <= Some(code));
-            if let Some(s) = Syllable::from_code(code) {
-                prefix.push(s);
-                self.collect_readings(pattern, (at, end), prefix, out);
-                prefix.pop();
+            let mut at =
+                lo + partition_point(hi - lo, |i| self.entry_code(lo + i, depth) < Some(first));
+            while at < hi {
+                let Some(code) = self.entry_code(at, depth).filter(|&c| c <= last) else {
+                    break;
+                };
+                let end =
+                    at + partition_point(hi - at, |i| self.entry_code(at + i, depth) <= Some(code));
+                if let Some(s) = Syllable::from_code(code) {
+                    prefix.push(s);
+                    self.collect_readings(pattern, (at, end), slipped || choice.slip, prefix, out);
+                    prefix.pop();
+                }
+                at = end;
             }
-            at = end;
         }
     }
 
@@ -303,26 +345,30 @@ impl Dictionary for BaseDict<'_> {
         phrases
     }
 
-    fn readings(&self, pattern: &[Syllable]) -> Vec<Vec<Syllable>> {
+    fn readings(&self, pattern: &[Vec<Choice>]) -> Vec<Vec<Syllable>> {
         let mut out = Vec::new();
         if !pattern.is_empty() {
             let all = (0, self.entry_count());
-            self.collect_readings(pattern, all, &mut Vec::new(), &mut out);
+            self.collect_readings(pattern, all, false, &mut Vec::new(), &mut out);
+            out.sort_unstable();
+            out.dedup();
         }
         out
     }
 
-    fn bigram(&self, prev: WordId, next: WordId) -> Option<f32> {
-        let key = (prev.0, next.0);
-        let at = |i: usize| {
-            (
-                u32_at(self.bigrams, i * BIGRAM_LEN),
-                u32_at(self.bigrams, i * BIGRAM_LEN + 4),
-            )
-        };
+    fn bigrams_after(&self, prev: WordId) -> BigramRange {
+        let at = |i: usize| u32_at(self.bigrams, i * BIGRAM_LEN);
         let n = self.bigram_count();
-        let i = partition_point(n, |i| at(i) < key);
-        (i < n && at(i) == key).then(|| f32_at(self.bigrams, i * BIGRAM_LEN + 8))
+        let start = partition_point(n, |i| at(i) < prev.0);
+        let end = start + partition_point(n - start, |i| at(start + i) == prev.0);
+        BigramRange { start, end }
+    }
+
+    fn bigram_in(&self, after: BigramRange, next: WordId) -> Option<f32> {
+        let BigramRange { start, end } = after;
+        let at = |i: usize| u32_at(self.bigrams, i * BIGRAM_LEN + 4);
+        let i = start + partition_point(end - start, |i| at(start + i) < next.0);
+        (i < end && at(i) == next.0).then(|| f32_at(self.bigrams, i * BIGRAM_LEN + 8))
     }
 
     fn word(&self, id: WordId) -> &str {

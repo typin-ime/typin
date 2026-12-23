@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 /// 為一組「每個變體對應一個注音符號」的 enum 產生 `ALL`、`symbol()` 與 `from_symbol()`。
 macro_rules! zhuyin_enum {
@@ -113,6 +114,9 @@ const RIMES: &[(&str, &str)] = &[
     ("ㄗㄘㄙ", " ㄚ ㄜ ㄞ ㄟ ㄠ ㄡ ㄢ ㄣ ㄤ ㄥ ㄨ ㄨㄛ ㄨㄟ ㄨㄢ ㄨㄣ ㄨㄥ"),
 ];
 
+/// 聲調在音節代碼（[`Syllable::to_code`]）裡佔最低的幾個位元。
+const TONE_BITS: u32 = 3;
+
 /// 一個漢字的讀音。
 ///
 /// `tone` 為 `None` 表示使用者沒打聲調（漏調容錯的輸入）；在文字表示中，
@@ -131,10 +135,23 @@ impl Syllable {
         self.initial.is_none() && self.medial.is_none() && self.final_.is_none()
     }
 
+    /// 不管聲調，是不是同一個音。
+    pub fn same_sound(&self, other: &Self) -> bool {
+        (self.initial, self.medial, self.final_) == (other.initial, other.medial, other.final_)
+    }
+
     /// 不管聲調，國語有沒有這個音節。
     pub fn is_pronounceable(&self) -> bool {
-        self.rimes()
-            .any(|(m, f)| (m, f) == (self.medial, self.final_))
+        /// 不含聲調的音節代碼 → 國語有沒有這個音。每個按鍵要查幾十次，所以先算好。
+        static TABLE: OnceLock<Vec<bool>> = OnceLock::new();
+        let table = TABLE.get_or_init(|| {
+            let exists = |code: u16| {
+                let syllable = Syllable::from_code(code << TONE_BITS);
+                syllable.is_some_and(|s| s.rimes().any(|rime| rime == (s.medial, s.final_)))
+            };
+            (0..1 << (14 - TONE_BITS)).map(exists).collect()
+        });
+        table[usize::from(self.to_code() >> TONE_BITS)]
     }
 
     /// 不管聲調，再補上介音或韻母之後（或現在就）能不能成為國語的音節。

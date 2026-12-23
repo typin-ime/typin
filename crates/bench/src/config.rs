@@ -17,7 +17,7 @@
 //!
 //! 之後的選項在功能完成時以新欄位加入。
 
-use ime_core::{Reranker, Syllable, UserDict, UserDictData};
+use ime_core::{FuzzySounds, Reranker, Syllable, Tolerance, UserDict, UserDictData};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -41,6 +41,12 @@ pub struct EngineConfig {
     /// 關掉漏調容錯（設定的「自動補聲調」）。預設開著，所以預設組態不寫這一欄。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strict_tones: bool,
+    /// 關掉鄰鍵容錯。預設開著，所以預設組態不寫這一欄。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_keys: bool,
+    /// 打開所有模糊音。預設關著。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fuzzy: bool,
 }
 
 impl EngineConfig {
@@ -84,7 +90,15 @@ impl EngineConfig {
             packs,
             user,
             reranker: None,
-            strict_tones: self.strict_tones,
+            tolerance: Tolerance {
+                tones: !self.strict_tones,
+                keys: !self.strict_keys,
+                fuzzy: if self.fuzzy {
+                    FuzzySounds::ALL
+                } else {
+                    FuzzySounds::NONE
+                },
+            },
         })
     }
 }
@@ -107,8 +121,8 @@ pub struct Layers {
     pub user: Option<Arc<UserDictData>>,
     /// 重排器；`None` 等於不重排（`Composer::new` 的預設）。
     pub reranker: Option<Arc<dyn Reranker>>,
-    /// 關掉漏調容錯。
-    pub strict_tones: bool,
+    /// 開哪些容錯；預設和使用者拿到的一樣。
+    pub tolerance: Tolerance,
 }
 
 /// 評測用的唯讀使用者層：組字狀態機看得到快照，但寫入一律忽略，

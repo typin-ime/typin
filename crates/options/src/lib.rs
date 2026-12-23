@@ -12,6 +12,9 @@ pub const KEY: &str = r"Software\Typin";
 const CANDIDATE_LAYOUT: &str = "CandidateLayout";
 const HALFWIDTH_PUNCTUATION: &str = "HalfWidthPunctuation";
 const TONE_GUESSING: &str = "ToneGuessing";
+const NEIGHBOURING_KEYS: &str = "NeighbouringKeys";
+const FUZZY_SOUNDS: &str = "FuzzySounds";
+const FUZZY_PAIRS: &str = "FuzzyPairs";
 
 /// 候選窗的排列方向。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -86,6 +89,55 @@ impl Options {
         let key = CURRENT_USER.create(&self.key)?;
         Ok(key.set_u32(TONE_GUESSING, on.into())?)
     }
+
+    /// DWORD 值 `NeighbouringKeys`（鄰鍵容錯）：預設開啟，零才是關閉。
+    pub fn neighbouring_keys(&self) -> bool {
+        !CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_u32(NEIGHBOURING_KEYS))
+            .is_ok_and(|v| v == 0)
+    }
+
+    pub fn set_neighbouring_keys(&self, on: bool) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_u32(NEIGHBOURING_KEYS, on.into())?)
+    }
+
+    /// DWORD 值 `FuzzySounds`（模糊音）：非零是開啟，預設關閉。
+    pub fn fuzzy_sounds(&self) -> bool {
+        CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_u32(FUZZY_SOUNDS))
+            .is_ok_and(|v| v != 0)
+    }
+
+    pub fn set_fuzzy_sounds(&self, on: bool) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_u32(FUZZY_SOUNDS, on.into())?)
+    }
+
+    /// DWORD 值 `FuzzyPairs`：模糊音打開時用哪幾組，一組一個位元，順序見引擎的 `FuzzySounds::PAIRS`。
+    /// 預設每一組都用。關掉模糊音時照樣記著。
+    pub fn fuzzy_pairs(&self) -> u8 {
+        CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_u32(FUZZY_PAIRS))
+            .map_or(u8::MAX, |v| v as u8)
+    }
+
+    pub fn set_fuzzy_pairs(&self, pairs: u8) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_u32(FUZZY_PAIRS, pairs.into())?)
+    }
+
+    /// 現在作用中的模糊音：關閉時是 0。
+    pub fn active_fuzzy_pairs(&self) -> u8 {
+        if self.fuzzy_sounds() {
+            self.fuzzy_pairs()
+        } else {
+            0
+        }
+    }
 }
 
 #[cfg(test)]
@@ -107,17 +159,26 @@ mod tests {
         assert_eq!(options.candidate_layout(), CandidateOrientation::Horizontal);
         assert!(!options.halfwidth_punctuation());
         assert!(options.tone_guessing());
+        assert!(options.neighbouring_keys());
+        assert!(!options.fuzzy_sounds());
+        assert_eq!(options.active_fuzzy_pairs(), 0);
 
         options
             .set_candidate_layout(CandidateOrientation::Vertical)
             .unwrap();
         options.set_halfwidth_punctuation(true).unwrap();
         options.set_tone_guessing(false).unwrap();
+        options.set_neighbouring_keys(false).unwrap();
+        options.set_fuzzy_sounds(true).unwrap();
         // 另一個程序（薄殼）讀到同樣的值；值的格式和 README 手動設定的相同。
         let shell = Options::at(&key.0);
         assert_eq!(shell.candidate_layout(), CandidateOrientation::Vertical);
         assert!(shell.halfwidth_punctuation());
         assert!(!shell.tone_guessing());
+        assert!(!shell.neighbouring_keys());
+        assert_eq!(shell.active_fuzzy_pairs(), 0xff, "every pair by default");
+        options.set_fuzzy_pairs(0b101).unwrap();
+        assert_eq!(shell.active_fuzzy_pairs(), 0b101);
         let raw = CURRENT_USER.create(&key.0).unwrap();
         assert_eq!(raw.get_string("CandidateLayout").unwrap(), "vertical");
         assert_eq!(raw.get_u32("HalfWidthPunctuation").unwrap(), 1);
@@ -128,6 +189,11 @@ mod tests {
             .unwrap();
         options.set_halfwidth_punctuation(false).unwrap();
         options.set_tone_guessing(true).unwrap();
+        options.set_neighbouring_keys(true).unwrap();
+        options.set_fuzzy_sounds(false).unwrap();
+        assert!(shell.neighbouring_keys());
+        assert_eq!(shell.active_fuzzy_pairs(), 0);
+        assert_eq!(shell.fuzzy_pairs(), 0b101, "the choice is remembered");
         assert_eq!(shell.candidate_layout(), CandidateOrientation::Horizontal);
         assert!(!shell.halfwidth_punctuation());
         assert!(shell.tone_guessing());

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 
 use crate::decoder::{best_as_phrase_score, phrase_score};
-use crate::dict::{Dictionary, Phrase, Variant, WordId};
+use crate::dict::{BigramRange, Choice, Dictionary, Phrase, Variant, WordId};
 use crate::syllable::{Syllable, Tone};
 
 /// 使用者詞的 `WordId` 起始值（避開基礎詞庫的連續編號，且不參與基礎 bigram）。
@@ -80,29 +80,32 @@ impl UserDictData {
     /// 使用者詞的讀音中符合 `pattern` 的，規則同 [`Dictionary::readings`]。
     fn collect_readings(
         &self,
-        pattern: &[Syllable],
+        pattern: &[Vec<Choice>],
+        slipped: bool,
         prefix: &mut Vec<Syllable>,
         out: &mut Vec<Vec<Syllable>>,
     ) {
         use std::ops::Bound::{Included, Unbounded};
-        let Some(&syllable) = pattern.get(prefix.len()) else {
+        let Some(choices) = pattern.get(prefix.len()) else {
             if self.added.contains_key(prefix.as_slice()) {
                 out.push(prefix.clone());
             }
             return;
         };
-        let typed = syllable.tone.as_slice();
-        for &tone in if typed.is_empty() { Tone::ALL } else { typed } {
-            prefix.push(Syllable {
-                tone: Some(tone),
-                ..syllable
-            });
-            let from = (Included(prefix.as_slice()), Unbounded);
-            let next = self.added.range::<[Syllable], _>(from).next();
-            if next.is_some_and(|(reading, _)| reading.starts_with(prefix)) {
-                self.collect_readings(pattern, prefix, out);
+        for choice in choices.iter().filter(|c| !(slipped && c.slip)) {
+            let typed = choice.syllable.tone.as_slice();
+            for &tone in if typed.is_empty() { Tone::ALL } else { typed } {
+                prefix.push(Syllable {
+                    tone: Some(tone),
+                    ..choice.syllable
+                });
+                let from = (Included(prefix.as_slice()), Unbounded);
+                let next = self.added.range::<[Syllable], _>(from).next();
+                if next.is_some_and(|(reading, _)| reading.starts_with(prefix)) {
+                    self.collect_readings(pattern, slipped || choice.slip, prefix, out);
+                }
+                prefix.pop();
             }
-            prefix.pop();
         }
     }
 
@@ -461,22 +464,29 @@ impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
         })
     }
 
-    fn readings(&self, pattern: &[Syllable]) -> Vec<Vec<Syllable>> {
+    fn readings(&self, pattern: &[Vec<Choice>]) -> Vec<Vec<Syllable>> {
         let mut out = self.base.readings(pattern);
         let layers = self.layers.packs.iter().chain([&self.layers.user]);
         for layer in layers.filter(|l| !l.added.is_empty()) {
-            layer.collect_readings(pattern, &mut Vec::new(), &mut out);
+            layer.collect_readings(pattern, false, &mut Vec::new(), &mut out);
         }
         out.sort_unstable();
         out.dedup();
         out
     }
 
-    fn bigram(&self, prev: WordId, next: WordId) -> Option<f32> {
-        if prev.0 >= USER_WORD_ID_BASE || next.0 >= USER_WORD_ID_BASE {
+    fn bigrams_after(&self, prev: WordId) -> BigramRange {
+        if prev.0 >= USER_WORD_ID_BASE {
+            return BigramRange::default();
+        }
+        self.base.bigrams_after(prev)
+    }
+
+    fn bigram_in(&self, after: BigramRange, next: WordId) -> Option<f32> {
+        if next.0 >= USER_WORD_ID_BASE {
             return None;
         }
-        self.base.bigram(prev, next)
+        self.base.bigram_in(after, next)
     }
 
     fn word(&self, id: WordId) -> &str {

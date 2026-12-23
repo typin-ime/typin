@@ -15,14 +15,18 @@
 //!
 //! 以 Viterbi 動態規劃求最佳路徑，狀態是「結尾位置＋最後一個詞」。
 //!
-//! 漏調容錯（GLOSSARY）：開啟時（[`Lattice::with_tone_guessing`]），沒有聲調的音節把所有聲調的詞都
+//! 漏調容錯（GLOSSARY）：開啟時（[`Lattice::with_tolerance`]），沒有聲調的音節把所有聲調的詞都
 //! 放進網格；按空白鍵完成的音節可能是第一聲，也可能只是漏打聲調，所以其他聲調也放進來，
 //! 但每個這樣的音節要扣 [`OMITTED_TONE_PENALTY`]。沒有聲調的音節不扣分：每條路徑都會經過它，
 //! 扣一樣的分數不影響排名。
+//!
+//! 鄰鍵容錯與模糊音用同一套做法：把一個鍵換成鄰鍵、或換成容易混淆的音，得到的音節也放進網格，
+//! 分別扣 [`SLIP_PENALTY`]（一個詞最多一次）與 [`FUZZY_PENALTY`]。開關都在 [`Tolerance`]。
 
-use crate::dict::{Dictionary, Phrase, Variant, WordId};
+use crate::dict::{BigramRange, Choice, Dictionary, Phrase, Variant, WordId};
 use crate::keyboard::Splits;
 use crate::syllable::{Syllable, Tone};
+use crate::tolerance::{self, Tolerance};
 
 /// bigram 的內插權重。
 const LAMBDA: f64 = 0.8;
@@ -37,9 +41,19 @@ const UNCOMMON_PENALTY: f64 = -4.95;
 /// 以黃金集調整：-3 到 -5 都沒有一句變錯，-2.8 會錯 1 句、-1 會錯 8 句。取 -3.5 留餘裕：
 /// 自動標註集 19,904 句變錯 4 句（-3 是 12 句），再扣更多也不會更少，只會更難猜回漏打的聲調。
 const OMITTED_TONE_PENALTY: f64 = -3.5;
-/// 每段音節最多考慮幾個「把空白鍵當成漏打聲調」的詞；不佔照原本讀音的名額。
-/// 加到 16 個，猜回漏打聲調的比例幾乎不變，每鍵延遲卻多兩成。
-const MAX_GUESSES_PER_SPAN: usize = 8;
+/// 把一個鍵當成按到鄰鍵的扣分（log10）。
+///
+/// 以黃金集調整：-3 會錯 1 句，-3.5 起沒有一句變錯；自動標註集 19,904 句在 -3.5 錯 40 句、
+/// -4.5 錯 6 句。扣越多，救回的誤按越少（docs/experiments/2026-12-24-neighbouring-keys.md）。
+const SLIP_PENALTY: f64 = -4.5;
+/// 把一個符號當成容易混淆的另一個音的扣分（log10）。
+///
+/// 打開模糊音的人本來就常打錯這些音，所以扣得比鄰鍵少很多；也因此會改錯少數打對的句子，
+/// 預設關著。
+const FUZZY_PENALTY: f64 = -1.0;
+/// 每段音節最多考慮幾個靠容錯得到、要扣分的詞；不佔照原本讀音的名額。
+/// 加到 16 個，猜回漏打聲調與鄰鍵誤按的比例幾乎不變，每鍵延遲卻多兩成以上。
+const MAX_TOLERATED_PER_SPAN: usize = 8;
 
 /// 符號不照順序打、又可以切成兩個音節時，當成一個音節的扣分（log10）：先打 ㄨㄛ 再打 ㄕ 的，
 /// 多半是「我是」漏打聲調，不是倒著打 ㄕㄨㄛ。
@@ -112,21 +126,74 @@ pub struct Segment {
 pub struct Word<'a> {
     pub phrase: Phrase<'a>,
     pub reading: Vec<Syllable>,
-    /// 有幾個音節把空白鍵當成漏打聲調。
-    guessed: usize,
+    /// 容錯的扣分；照使用者打的讀音是 0。
+    tolerated: f64,
 }
 
 impl Word<'_> {
     /// 這條邊除了 unigram 以外的扣分。
     fn penalty(&self) -> f64 {
-        WORD_PENALTY
-            + variant_penalty(self.phrase.variant)
-            + self.guessed as f64 * OMITTED_TONE_PENALTY
+        WORD_PENALTY + variant_penalty(self.phrase.variant) + self.tolerated
     }
 
     fn score(&self) -> f64 {
         f64::from(self.phrase.log_prob) + self.penalty()
     }
+}
+
+/// `reading` 是不是照 `typed` 打的；沒打的聲調可以是任何聲調。
+fn as_typed(typed: &Syllable, reading: &Syllable) -> bool {
+    typed.same_sound(reading) && (typed.tone.is_none() || typed.tone == reading.tone)
+}
+
+/// 把這一格當成 `reading` 要扣多少分。
+fn choice_penalty(typed: &Syllable, choices: &[Choice], reading: &Syllable) -> f64 {
+    if as_typed(typed, reading) {
+        return 0.0;
+    }
+    choices
+        .iter()
+        .filter(|c| as_typed(&c.syllable, reading))
+        .map(|c| c.penalty)
+        .max_by(f64::total_cmp)
+        .unwrap_or(0.0)
+}
+
+/// `choices` 這段音節的所有詞；`typed` 是使用者打的。靠容錯得到的讀音，每個最多取分數最高的
+/// `max_tolerated` 個詞。
+fn words<'d>(
+    dict: &'d impl Dictionary,
+    typed: &[Syllable],
+    choices: &[Vec<Choice>],
+    max_tolerated: usize,
+) -> Vec<Word<'d>> {
+    let exact = |c: &Vec<Choice>| c.len() == 1 && c[0].syllable.tone.is_some();
+    let readings = if choices.iter().all(exact) {
+        vec![typed.to_vec()]
+    } else {
+        dict.readings(choices)
+    };
+    readings
+        .into_iter()
+        .flat_map(|reading| {
+            let tolerated: f64 = typed
+                .iter()
+                .zip(choices)
+                .zip(&reading)
+                .map(|((t, c), r)| choice_penalty(t, c, r))
+                .sum();
+            let mut phrases = dict.phrases(&reading);
+            if tolerated != 0.0 && phrases.len() > max_tolerated {
+                phrases.sort_by(|a, b| phrase_score(b).total_cmp(&phrase_score(a)));
+                phrases.truncate(max_tolerated);
+            }
+            phrases.into_iter().map(move |phrase| Word {
+                phrase,
+                reading: reading.clone(),
+                tolerated,
+            })
+        })
+        .collect()
 }
 
 /// 只留每個字形分數最高的讀音，依分數由高到低。
@@ -135,6 +202,33 @@ fn best_readings(mut words: Vec<Word<'_>>, score: impl Fn(&Word<'_>) -> f64) -> 
     let mut seen = std::collections::HashSet::new();
     words.retain(|w| seen.insert(w.phrase.text));
     words
+}
+
+/// 使用者打的音節；按空白鍵完成的可能只是漏打聲調，所以也可以是其他聲調，但要扣分。
+fn any_tone_after_space(typed: Syllable) -> Choice {
+    if typed.tone != Some(Tone::First) {
+        return Choice::typed(typed);
+    }
+    Choice {
+        syllable: Syllable {
+            tone: None,
+            ..typed
+        },
+        penalty: OMITTED_TONE_PENALTY,
+        slip: false,
+    }
+}
+
+/// 照打的音節最常見的字因為是罕用讀音而少了多少分；不是罕用讀音、或沒有字時是 0。
+///
+/// 鄰鍵要連這個一起扣，否則「哈」（ㄏㄚˇ）這種罕用讀音扣得比鄰鍵多，打對了也會被改掉。
+fn rarity(dict: &impl Dictionary, typed: Syllable) -> f64 {
+    let phrases = dict.phrases(&[typed]);
+    let best = |score: fn(&Phrase<'_>) -> f64| phrases.iter().map(score).max_by(f64::total_cmp);
+    match (best(phrase_score), best(|p| f64::from(p.log_prob))) {
+        (Some(scored), Some(unigram)) => scored - unigram,
+        _ => 0.0,
+    }
 }
 
 /// N-best 的一個候選句。
@@ -207,12 +301,13 @@ pub struct Lattice {
     units: Vec<Unit>,
     /// 和 `units` 一一對應，供詞庫查詢；原樣字元的位置是空音節，永遠不會被查到。
     syllables: Vec<Syllable>,
+    /// 和 `units` 一一對應：容錯下每一格還可以是哪些音節，含使用者打的。
+    choices: Vec<Vec<Choice>>,
     /// nodes[j]：所有在第 j 個音節之前結束的詞；nodes[0] 永遠是空的。
     nodes: Vec<Vec<Node>>,
     /// 互不重疊的固定段落。
     pins: Vec<Pin>,
-    /// 漏調容錯開著。
-    tone_guessing: bool,
+    tolerance: Tolerance,
 }
 
 impl Default for Lattice {
@@ -226,62 +321,48 @@ impl Lattice {
         Self {
             units: Vec::new(),
             syllables: Vec::new(),
+            choices: Vec::new(),
             nodes: vec![Vec::new()],
             pins: Vec::new(),
-            tone_guessing: false,
+            tolerance: Tolerance::STRICT,
         }
     }
 
-    /// 開關漏調容錯；只在還沒有音節時呼叫。
-    pub fn with_tone_guessing(mut self, on: bool) -> Self {
+    /// 設定開哪些容錯（[`new`](Self::new) 全部關著）；只在還沒有音節時呼叫。
+    pub fn with_tolerance(mut self, tolerance: Tolerance) -> Self {
         debug_assert!(self.is_empty());
-        self.tone_guessing = on;
+        self.tolerance = tolerance;
         self
     }
 
-    /// `[start, end)` 這段音節的所有詞。沒有聲調的音節一律可以是任何聲調；
-    /// `guess` 選中的第一聲音節（按空白鍵完成的）也是。
-    fn words<'d>(
-        &self,
-        dict: &'d impl Dictionary,
-        start: usize,
-        end: usize,
-        guess: impl Fn(usize) -> bool,
-    ) -> Vec<Word<'d>> {
-        let typed = &self.syllables[start..end];
-        let pattern: Vec<Syllable> = (start..end)
-            .zip(typed)
-            .map(|(i, &s)| Syllable {
-                tone: s.tone.filter(|&t| t != Tone::First || !guess(i)),
-                ..s
-            })
-            .collect();
-        let readings = if pattern.iter().all(|s| s.tone.is_some()) {
-            vec![pattern]
+    /// 使用者打了 `typed`，在目前的容錯下這一格可以是哪些音節。
+    fn choices_for(&self, dict: &impl Dictionary, typed: Syllable) -> Vec<Choice> {
+        let mut choices = vec![if self.tolerance.tones {
+            any_tone_after_space(typed)
         } else {
-            dict.readings(&pattern)
-        };
-        readings
-            .into_iter()
-            .flat_map(|reading| {
-                let guessed = typed
-                    .iter()
-                    .zip(&reading)
-                    .filter(|(t, r)| t.tone.is_some() && t.tone != r.tone)
-                    .count();
-                dict.phrases(&reading).into_iter().map(move |phrase| Word {
-                    phrase,
-                    reading: reading.clone(),
-                    guessed,
-                })
-            })
-            .collect()
+            Choice::typed(typed)
+        }];
+        let fuzzy = self.tolerance.fuzzy.alternatives(&typed);
+        choices.extend(fuzzy.into_iter().map(|(syllable, changed)| Choice {
+            syllable,
+            penalty: changed as f64 * FUZZY_PENALTY,
+            slip: false,
+        }));
+        if self.tolerance.keys {
+            let penalty = SLIP_PENALTY + rarity(dict, typed);
+            choices.extend(tolerance::slips(&typed).into_iter().map(|syllable| Choice {
+                syllable,
+                penalty,
+                slip: true,
+            }));
+        }
+        choices
     }
 
     /// 選字用：`[start, end)` 這段音節的所有詞，每個字形一個，依單獨的分數由高到低。
     ///
-    /// `shown` 是目前顯示的整句每一格採用的讀音。按空白鍵的音節只有在目前顯示的字已經把它當成
-    /// 漏打聲調時才列出其他聲調，平常打第一聲時候選不會變多。
+    /// `shown` 是目前顯示的整句每一格採用的讀音。只有在目前顯示的字用了容錯時，才多列出那個讀音
+    /// （按空白鍵的音節則是所有聲調），平常候選不會變多；使用者打的讀音永遠都在。
     pub fn candidates<'d>(
         &self,
         dict: &'d impl Dictionary,
@@ -289,10 +370,30 @@ impl Lattice {
         end: usize,
         shown: &[Syllable],
     ) -> Vec<Word<'d>> {
-        let words = self.words(dict, start, end, |i| {
-            shown.get(i).is_some_and(|s| s.tone != Some(Tone::First))
-        });
-        best_readings(words, |w| phrase_score(&w.phrase))
+        let typed = &self.syllables[start..end];
+        let choices: Vec<Vec<Choice>> = typed
+            .iter()
+            .zip(&shown[start..end])
+            .zip(&self.choices[start..end])
+            .map(|((typed, shown), allowed)| {
+                if as_typed(typed, shown) {
+                    vec![Choice::typed(*typed)]
+                } else if typed.same_sound(shown) && typed.tone == Some(Tone::First) {
+                    vec![any_tone_after_space(*typed)]
+                } else {
+                    // 記得它是不是鄰鍵：一個詞最多用一次，列出來的才都選得了。
+                    let used = allowed.iter().find(|c| as_typed(&c.syllable, shown));
+                    let shown = Choice {
+                        slip: used.is_some_and(|c| c.slip),
+                        ..Choice::typed(*shown)
+                    };
+                    vec![Choice::typed(*typed), shown]
+                }
+            })
+            .collect();
+        best_readings(words(dict, typed, &choices, usize::MAX), |w| {
+            phrase_score(&w.phrase)
+        })
     }
 
     /// 這段音節可不可以固定成 `text`。
@@ -300,9 +401,30 @@ impl Lattice {
         if self.has_literal(start, end) {
             return end == start + 1 && self.literal(start).is_some_and(|c| c.to_string() == text);
         }
-        let words = self.words(dict, start, end, |_| self.tone_guessing);
+        let words = self.words(dict, start, end, usize::MAX);
         words.iter().any(|w| w.phrase.text == text)
-            || (end == start + 1 && words.is_empty() && self.syllables[start].to_string() == text)
+            || (end == start + 1
+                && !self.spells_a_word(start, &words)
+                && self.syllables[start].to_string() == text)
+    }
+
+    /// `[start, end)` 這段音節在目前的容錯下的所有詞。
+    fn words<'d>(
+        &self,
+        dict: &'d impl Dictionary,
+        start: usize,
+        end: usize,
+        max_tolerated: usize,
+    ) -> Vec<Word<'d>> {
+        let (typed, choices) = (&self.syllables[start..end], &self.choices[start..end]);
+        words(dict, typed, choices, max_tolerated)
+    }
+
+    /// 第 `at` 格照打的注音（漏打的聲調不算打錯）在 `words` 裡有沒有字。沒有的話，注音本身也是
+    /// 一種寫法：換成鄰鍵或模糊音雖然有字，使用者要的可能就是那個注音。
+    pub fn spells_a_word(&self, at: usize, words: &[Word<'_>]) -> bool {
+        let typed = any_tone_after_space(self.syllables[at]).syllable;
+        words.iter().any(|w| as_typed(&typed, &w.reading[0]))
     }
 
     /// 每一格的音節；原樣字元的位置是空音節，查詢前先用 [`literal`](Self::literal) 排除。
@@ -421,6 +543,11 @@ impl Lattice {
             Unit::Literal(_) => Syllable::default(),
         };
         self.syllables.push(syllable);
+        let choices = match unit {
+            Unit::Syllable(s) => self.choices_for(dict, s),
+            Unit::Literal(_) => Vec::new(),
+        };
+        self.choices.push(choices);
         let end = self.units.len();
         if let Unit::Literal(c) = unit {
             self.push_literal(dict, c);
@@ -439,8 +566,14 @@ impl Lattice {
             if start > 0 && self.nodes[start].is_empty() {
                 continue;
             }
-            let mut words = self.words(dict, start, end, |_| self.tone_guessing);
-            let known = !words.is_empty();
+            // 固定的詞可能排在後面，有固定段落時不能先裁掉。
+            let max = if self.pins.is_empty() {
+                MAX_TOLERATED_PER_SPAN
+            } else {
+                usize::MAX
+            };
+            let mut words = self.words(dict, start, end, max);
+            let known = end > start + 1 || self.spells_a_word(start, &words);
             words.retain(|w| self.allowed(start, end, w.phrase.text));
             let typed = &self.syllables[start..end];
             if words.iter().any(|w| w.reading != typed) {
@@ -449,20 +582,20 @@ impl Lattice {
                 // 依扣分後的 unigram 取前幾名，罕用讀音不佔名額。
                 words.sort_by(|a, b| b.score().total_cmp(&a.score()));
             }
-            let (mut exact, mut guesses) = (0, 0);
+            let (mut exact, mut tolerated) = (0, 0);
             words.retain(|w| {
-                let (count, max) = if w.guessed == 0 {
+                let (count, max) = if w.tolerated == 0.0 {
                     (&mut exact, MAX_PHRASES_PER_SPAN)
                 } else {
-                    (&mut guesses, MAX_GUESSES_PER_SPAN)
+                    (&mut tolerated, MAX_TOLERATED_PER_SPAN)
                 };
                 *count += 1;
                 *count <= max
             });
+            let prevs = predecessors(dict, &self.nodes[start]);
             for w in words {
                 let (word, log_prob) = (Some(w.phrase.word), w.phrase.log_prob);
-                let (best, back) =
-                    best_predecessor(dict, &self.nodes[start], start, word, log_prob);
+                let (best, back) = best_predecessor(dict, &prevs, start, word, log_prob);
                 let penalty = w.penalty();
                 column.push(Node {
                     start,
@@ -475,13 +608,12 @@ impl Lattice {
                     back,
                 });
             }
-            if end == start + 1 && !known {
+            if !known {
                 // 保證網格連通：查不到的音節直接以注音呈現。
                 let text = syllable.to_string();
                 if self.allowed(start, end, &text) {
                     let log_prob = UNKNOWN_LOG_PROB;
-                    let (best, back) =
-                        best_predecessor(dict, &self.nodes[start], start, None, log_prob);
+                    let (best, back) = best_predecessor(dict, &prevs, start, None, log_prob);
                     column.push(Node {
                         start,
                         text,
@@ -505,7 +637,8 @@ impl Lattice {
         let text = c.to_string();
         let mut column = Vec::new();
         if self.allowed(start, end, &text) {
-            let (best, back) = best_predecessor(dict, &self.nodes[start], start, None, 0.0);
+            let prevs = predecessors(dict, &self.nodes[start]);
+            let (best, back) = best_predecessor(dict, &prevs, start, None, 0.0);
             column.push(Node {
                 start,
                 text,
@@ -524,12 +657,13 @@ impl Lattice {
     pub fn pop(&mut self) -> Option<Unit> {
         let unit = self.units.pop()?;
         self.syllables.pop();
+        self.choices.pop();
         self.nodes.pop();
         Some(unit)
     }
 
     pub fn clear(&mut self) {
-        *self = Self::new().with_tone_guessing(self.tone_guessing);
+        *self = Self::new().with_tolerance(self.tolerance);
     }
 
     /// 刪掉前 `count` 個音節並重建網格（只在組字區溢出時發生）。之後的固定段落跟著前移。
@@ -542,6 +676,7 @@ impl Lattice {
         }
         self.units.clear();
         self.syllables.clear();
+        self.choices.clear();
         self.nodes = vec![Vec::new()];
         for u in rest {
             self.push_unit(dict, u);
@@ -650,6 +785,7 @@ impl Lattice {
     fn truncate(&mut self, len: usize) -> Vec<Unit> {
         self.nodes.truncate(len + 1);
         self.syllables.truncate(len);
+        self.choices.truncate(len);
         self.units.split_off(len)
     }
 
@@ -734,7 +870,13 @@ impl Lattice {
                 continue;
             }
             for (pi, prev) in self.nodes[node.start].iter().enumerate() {
-                let g2 = g + transition(dict, prev.word, node.word, node.log_prob) + node.penalty;
+                let g2 =
+                    g + transition(
+                        dict,
+                        bigrams_after(dict, prev.word),
+                        node.word,
+                        node.log_prob,
+                    ) + node.penalty;
                 links.push((node.start, pi, Some(link)));
                 heap.push(Partial {
                     f: prev.best + g2,
@@ -787,7 +929,14 @@ impl Lattice {
                         .iter()
                         .zip(&best[node.start])
                         .filter_map(|(prev, score)| {
-                            score.map(|s| s + transition(dict, prev.word, node.word, node.log_prob))
+                            score.map(|s| {
+                                s + transition(
+                                    dict,
+                                    bigrams_after(dict, prev.word),
+                                    node.word,
+                                    node.log_prob,
+                                )
+                            })
                         })
                         .max_by(f64::total_cmp)
                         .map(|s| s + node.penalty)
@@ -830,9 +979,21 @@ impl Ord for Partial {
     }
 }
 
+/// 每個前一詞的最佳分數與它的 bigram。
+fn predecessors(dict: &impl Dictionary, nodes: &[Node]) -> Vec<(f64, BigramRange)> {
+    nodes
+        .iter()
+        .map(|n| (n.best, bigrams_after(dict, n.word)))
+        .collect()
+}
+
+fn bigrams_after(dict: &impl Dictionary, word: Option<WordId>) -> BigramRange {
+    word.map_or_else(BigramRange::default, |w| dict.bigrams_after(w))
+}
+
 fn best_predecessor(
     dict: &impl Dictionary,
-    prevs: &[Node],
+    prevs: &[(f64, BigramRange)],
     start: usize,
     word: Option<WordId>,
     log_prob: f32,
@@ -843,29 +1004,20 @@ fn best_predecessor(
     prevs
         .iter()
         .enumerate()
-        .map(|(i, prev)| {
-            (
-                prev.best + transition(dict, prev.word, word, log_prob),
-                Some(i),
-            )
-        })
+        .map(|(i, &(best, after))| (best + transition(dict, after, word, log_prob), Some(i)))
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .expect("caller skips positions without predecessors")
 }
 
-/// 在 `prev` 之後接上一個 unigram 為 `log_prob` 的詞 `word` 的對數機率。
+/// 在 bigram 為 `after` 的前一詞之後接上一個 unigram 為 `log_prob` 的詞 `word` 的對數機率。
 fn transition(
     dict: &impl Dictionary,
-    prev: Option<WordId>,
+    after: BigramRange,
     word: Option<WordId>,
     log_prob: f32,
 ) -> f64 {
     let unigram = f64::from(log_prob);
-    let bigram = match (prev, word) {
-        (Some(p), Some(w)) => dict.bigram(p, w),
-        _ => None,
-    };
-    match bigram {
+    match word.and_then(|w| dict.bigram_in(after, w)) {
         Some(b) => {
             (LAMBDA * 10f64.powf(f64::from(b)) + (1.0 - LAMBDA) * 10f64.powf(unigram)).log10()
         }

@@ -3,8 +3,9 @@
 //! - `keys <大千按鍵>`：檢查按鍵如何被組成音節
 //! - `lookup [--dict <詞庫檔>] <音節>...`：查詢一段音節序列對應的詞與分數
 //! - `type [--dict <詞庫檔>] <大千按鍵>`：走完整的組字狀態機，最後按 Enter，印出送出的文字
-//! - `run [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--tones typed|space|omitted]`：
-//!   評測黃金集與自動標註集；`--tones` 模擬漏打聲調（都按空白鍵，或完全不按）
+//! - `run [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--tones typed|space|omitted] [--mistakes none|slip|fuzzy]`：
+//!   評測黃金集與自動標註集；`--tones` 模擬漏打聲調（都按空白鍵，或完全不按），
+//!   `--mistakes` 模擬每句一個鍵按到隔壁，或分不清模糊音
 //! - `compare [--dict <詞庫檔>] [--before <組態.json>] [--after <組態.json>] [--gold <檔案或資料夾>]...`：
 //!   「不得變錯」比較，兩種組態各跑一次，有任何一句原本對、後來錯就以非零結束
 //! - `context [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out-without <結果.json>] [--out-with <結果.json>]`：
@@ -18,7 +19,7 @@
 //!   用外部模型的分數重排；多個 `--weight` 會各報一次
 
 use ime_bench::config::EngineConfig;
-use ime_bench::run::{RunResult, Tones};
+use ime_bench::run::{RunResult, Typing};
 use ime_bench::{
     CONTEXT_GOLD, DEFAULT_GOLD, read_jsonl, read_result, rerank, run, write_jsonl, write_result,
 };
@@ -33,7 +34,7 @@ const USAGE: &str = "usage:
   ime-bench keys <大千按鍵序列>
   ime-bench lookup [--dict <詞庫檔>] <音節>...
   ime-bench type [--dict <詞庫檔>] <大千按鍵序列>
-  ime-bench run [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--tones typed|space|omitted] [--show <錯例數>]
+  ime-bench run [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--tones typed|space|omitted] [--mistakes none|slip|fuzzy] [--show <錯例數>]
   ime-bench compare [--dict <詞庫檔>] [--before <組態.json>] [--after <組態.json>] [--gold <檔案或資料夾>]... [--out-before <結果.json>] [--out-after <結果.json>]
   ime-bench context [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out-without <結果.json>] [--out-with <結果.json>]
   ime-bench diff <前次.json> <這次.json>
@@ -119,7 +120,7 @@ fn load_sentences(
 fn bench_config(
     dict_flag: &str,
     config: Option<EngineConfig>,
-    tones: Tones,
+    typing: Typing,
     sentences: &[Sentence],
     files: &[String],
 ) -> Result<(RunResult, Duration), Error> {
@@ -131,7 +132,7 @@ fn bench_config(
     let dict = BaseDict::from_bytes(&map)?;
 
     let start = Instant::now();
-    let mut result = run::run_with_tones(dict, &layers, tones, sentences);
+    let mut result = run::run_typing(dict, &layers, typing, sentences);
     let elapsed = start.elapsed();
     result.dict = dict_path;
     result.config = config;
@@ -167,8 +168,8 @@ fn compare_bench(args: &[String]) -> Result<bool, Error> {
         return Err(format!("compare 至少要指定 --before 或 --after 其中一份組態\n{USAGE}").into());
     }
     let (sentences, files) = load_sentences(&gold, &[COMPARE_GOLD])?;
-    let (a, _) = bench_config(&dict_path, before, Tones::Typed, &sentences, &files)?;
-    let (b, _) = bench_config(&dict_path, after, Tones::Typed, &sentences, &files)?;
+    let (a, _) = bench_config(&dict_path, before, Typing::default(), &sentences, &files)?;
+    let (b, _) = bench_config(&dict_path, after, Typing::default(), &sentences, &files)?;
     println!("{} 句（{}）", sentences.len(), files.join("、"));
     print!("{}", run::compare_report(&a, &b));
     for (path, result) in [(&out_before, &a), (&out_after, &b)] {
@@ -186,7 +187,7 @@ fn run_bench(args: &[String]) -> Result<(), Error> {
     let mut gold: Vec<String> = Vec::new();
     let mut out = None;
     let mut baseline = None;
-    let mut tones = Tones::default();
+    let mut typing = Typing::default();
     let mut show = 10usize;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -200,7 +201,10 @@ fn run_bench(args: &[String]) -> Result<(), Error> {
             "--gold" => gold.push(value),
             "--out" => out = Some(value),
             "--baseline" => baseline = Some(value),
-            "--tones" => tones = value.parse().map_err(|e| format!("--tones {e}"))?,
+            "--tones" => typing.tones = value.parse().map_err(|e| format!("--tones {e}"))?,
+            "--mistakes" => {
+                typing.mistakes = value.parse().map_err(|e| format!("--mistakes {e}"))?
+            }
             "--show" => show = value.parse().map_err(|_| format!("--show: {value}"))?,
             _ => return Err(format!("unknown flag {flag}\n{USAGE}").into()),
         }
@@ -210,7 +214,7 @@ fn run_bench(args: &[String]) -> Result<(), Error> {
     }
 
     let (sentences, files) = load_sentences(&gold, &DEFAULT_GOLD)?;
-    let (result, elapsed) = bench_config(&dict_path, config, tones, &sentences, &files)?;
+    let (result, elapsed) = bench_config(&dict_path, config, typing, &sentences, &files)?;
 
     if let Some(c) = &result.config {
         println!("組態 {}", c.name);

@@ -2,6 +2,8 @@
 //!
 //! 目前只有大千配列。配列以表格驅動，之後新增倚天、許氏、漢語拼音時只需加表。
 
+use std::sync::OnceLock;
+
 use crate::syllable::{Final, Initial, Medial, Syllable, Tone};
 
 /// 一個按鍵代表的注音符號。
@@ -68,12 +70,6 @@ const DAQIAN_KEYS: &str = "1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/- 6347";
 
 /// 打出這個音節的大千按鍵：聲母、介音、韻母、聲調依序排列，第一聲是空白鍵。
 pub fn daqian_keys(syllable: &Syllable) -> String {
-    let key_for = |symbol: Symbol| {
-        DAQIAN_KEYS
-            .chars()
-            .find(|&k| daqian(k) == Some(symbol))
-            .expect("every symbol has a daqian key")
-    };
     let symbols = [
         syllable.initial.map(Symbol::Initial),
         syllable.medial.map(Symbol::Medial),
@@ -81,6 +77,91 @@ pub fn daqian_keys(syllable: &Syllable) -> String {
         Some(Symbol::Tone(syllable.tone.unwrap_or(Tone::First))),
     ];
     symbols.into_iter().flatten().map(key_for).collect()
+}
+
+/// 大千配列的四排按鍵，以及每排第一個鍵的水平位置（單位是一個鍵寬）。
+const ROWS: [(&str, f32); 4] = [
+    ("1234567890-", 0.0),
+    ("qwertyuiop", 0.5),
+    ("asdfghjkl;", 0.75),
+    ("zxcvbnm,./", 1.25),
+];
+
+/// 兩個鍵是不是緊鄰：同一排的左右，或上下排碰得到的鍵。空白鍵沒有鄰鍵。
+fn adjacent(a: char, b: char) -> bool {
+    let place = |key: char| {
+        ROWS.iter().enumerate().find_map(|(row, (keys, x))| {
+            let column = keys.chars().position(|k| k == key)?;
+            Some((row, x + column as f32))
+        })
+    };
+    let (Some((row_a, xa)), Some((row_b, xb))) = (place(a), place(b)) else {
+        return false;
+    };
+    match row_a.abs_diff(row_b) {
+        0 => (xa - xb).abs() == 1.0,
+        1 => (xa - xb).abs() < 1.0,
+        _ => false,
+    }
+}
+
+/// 按出 `key` 時可能原本要按的鄰鍵。
+pub fn neighbouring_keys(key: char) -> &'static [char] {
+    /// 每個 ASCII 按鍵的鄰鍵。打每個音節都要查，所以先算好。
+    static TABLE: OnceLock<Vec<Vec<char>>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let near = |key: u8| {
+            let keys = DAQIAN_KEYS.chars();
+            keys.filter(|&k| adjacent(key.into(), k)).collect()
+        };
+        (0..128).map(near).collect()
+    });
+    table.get(key as usize).map_or(&[], Vec::as_slice)
+}
+
+/// 把打出這個音節的其中一個鍵換成鄰鍵，得到的所有音節（不管國語有沒有這個音）。
+///
+/// 鄰鍵可能是另一類符號（ㄧ 旁邊是 ㄛ）；那一類已經有符號時放不進去，就不列。
+/// 沒打聲調的音節換完也沒有聲調。
+pub(crate) fn neighbouring_syllables(s: &Syllable) -> Vec<Syllable> {
+    let mut out = Vec::new();
+    let symbols = [
+        s.initial.map(Symbol::Initial),
+        s.medial.map(Symbol::Medial),
+        s.final_.map(Symbol::Final),
+        s.tone.map(Symbol::Tone),
+    ];
+    for typed in symbols.into_iter().flatten() {
+        let mut rest = *s;
+        match typed {
+            Symbol::Initial(_) => rest.initial = None,
+            Symbol::Medial(_) => rest.medial = None,
+            Symbol::Final(_) => rest.final_ = None,
+            Symbol::Tone(_) => rest.tone = None,
+        }
+        for symbol in neighbouring_keys(key_for(typed))
+            .iter()
+            .filter_map(|&k| daqian(k))
+        {
+            let free = match symbol {
+                Symbol::Tone(_) => matches!(typed, Symbol::Tone(_)),
+                _ => !filled(&rest)[slot(symbol)],
+            };
+            let intended = put(rest, symbol);
+            if free && intended.tone.is_some() == s.tone.is_some() {
+                out.push(intended);
+            }
+        }
+    }
+    out
+}
+
+/// 打出這個符號的大千按鍵。
+fn key_for(symbol: Symbol) -> char {
+    DAQIAN_KEYS
+        .chars()
+        .find(|&k| daqian(k) == Some(symbol))
+        .expect("every symbol has a daqian key")
 }
 
 /// 按下一個鍵之後的結果。
@@ -400,6 +481,20 @@ mod tests {
             assert_eq!(daqian_keys(&syllable), keys);
             assert_eq!(type_keys(keys), [zhuyin]);
         }
+    }
+
+    #[test]
+    fn neighbours_are_the_keys_a_finger_can_slip_to() {
+        let near = |key| {
+            let mut keys: Vec<char> = neighbouring_keys(key).to_vec();
+            keys.sort_unstable();
+            keys.into_iter().collect::<String>()
+        };
+        assert_eq!(near('s'), "adewxz");
+        assert_eq!(near('u'), "78hijy");
+        assert_eq!(near('3'), "24ew");
+        assert_eq!(near('/'), ".;");
+        assert_eq!(near(' '), "", "the space bar is too wide to miss");
     }
 
     #[test]

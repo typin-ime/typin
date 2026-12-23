@@ -7,7 +7,10 @@
 use crate::config::{EngineConfig, FrozenUserDict, Layers};
 use crate::paired;
 use ime_core::gold::{self, Sentence, Status};
-use ime_core::{Composer, Dictionary, Effect, Key, KeyEvent, daqian_keys};
+use ime_core::{
+    Composer, Dictionary, Effect, FuzzySounds, Key, KeyEvent, Syllable, daqian_keys,
+    neighbouring_keys,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -130,7 +133,7 @@ impl std::str::FromStr for Tones {
 
 impl Tones {
     /// 打出這串音節的大千按鍵。
-    fn keys(self, syllables: &[ime_core::Syllable]) -> String {
+    fn keys(self, syllables: &[Syllable]) -> String {
         let mut keys = String::new();
         for s in syllables {
             keys.push_str(&daqian_keys(s));
@@ -142,6 +145,85 @@ impl Tones {
             }
         }
         keys
+    }
+}
+
+/// 模擬使用者打錯什麼。每一句錯在哪裡由句子編號決定，所以每次評測都一樣。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mistakes {
+    #[default]
+    None,
+    /// 每一句隨機挑一個鍵（空白鍵除外），按成它的鄰鍵。
+    Slip,
+    /// 分不清模糊音：每個音節在正確的音與混淆的音之間隨機挑一個。
+    Fuzzy,
+}
+
+impl std::str::FromStr for Mistakes {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "none" => Ok(Self::None),
+            "slip" => Ok(Self::Slip),
+            "fuzzy" => Ok(Self::Fuzzy),
+            _ => Err(format!("{s}：只能是 none、slip 或 fuzzy")),
+        }
+    }
+}
+
+/// 模擬使用者怎麼打一句。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Typing {
+    pub tones: Tones,
+    pub mistakes: Mistakes,
+}
+
+impl Typing {
+    /// 打出這一句的大千按鍵。
+    fn keys(self, sentence: &Sentence) -> String {
+        let mut random = Random::seeded(&sentence.id);
+        match self.mistakes {
+            Mistakes::None => self.tones.keys(&sentence.syllables),
+            Mistakes::Slip => {
+                let mut keys: Vec<char> = self.tones.keys(&sentence.syllables).chars().collect();
+                let hittable: Vec<usize> = (0..keys.len()).filter(|&i| keys[i] != ' ').collect();
+                let at = hittable[random.below(hittable.len())];
+                let near = neighbouring_keys(keys[at]);
+                keys[at] = near[random.below(near.len())];
+                keys.into_iter().collect()
+            }
+            Mistakes::Fuzzy => {
+                let confuse = |s: &Syllable| {
+                    let mut sounds = vec![*s];
+                    let others = FuzzySounds::ALL.alternatives(s);
+                    sounds.extend(others.into_iter().map(|(alt, _)| alt));
+                    sounds[random.below(sounds.len())]
+                };
+                let heard: Vec<Syllable> = sentence.syllables.iter().map(confuse).collect();
+                self.tones.keys(&heard)
+            }
+        }
+    }
+}
+
+/// 可重現的亂數（splitmix64），種子是文字。
+struct Random(u64);
+
+impl Random {
+    fn seeded(text: &str) -> Self {
+        // FNV-1a
+        let hash = |h: u64, b: u8| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        Self(text.bytes().fold(0xcbf2_9ce4_8422_2325, hash))
+    }
+
+    /// `[0, n)` 中的一個數。
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
     }
 }
 
@@ -157,7 +239,7 @@ pub struct Outcome {
 pub fn type_sentence<D: Dictionary + Copy>(
     dict: D,
     layers: &Layers,
-    tones: Tones,
+    typing: Typing,
     sentence: &Sentence,
 ) -> Outcome {
     let mut composer = Composer::new(dict);
@@ -173,13 +255,15 @@ pub fn type_sentence<D: Dictionary + Copy>(
     if !sentence.surrounding.is_empty() {
         composer.set_surrounding_text(&sentence.surrounding);
     }
-    let keys = tones.keys(&sentence.syllables);
+    let keys = typing.keys(sentence);
     let events = keys
         .chars()
         .map(|c| if c == ' ' { Key::Space } else { Key::Char(c) })
         .chain([Key::Enter])
         .map(|key| KeyEvent {
-            strict_tones: layers.strict_tones,
+            strict_tones: !layers.tolerance.tones,
+            strict_keys: !layers.tolerance.keys,
+            fuzzy: layers.tolerance.fuzzy,
             ..KeyEvent::plain(key)
         });
     let mut got = String::new();
@@ -199,23 +283,28 @@ pub fn type_sentence<D: Dictionary + Copy>(
 
 /// 用本專案的引擎、以 `layers` 組態評測。`Layers::default()` 只掛基礎詞庫。
 pub fn run<D: Dictionary + Copy>(dict: D, layers: &Layers, sentences: &[Sentence]) -> RunResult {
-    run_with_tones(dict, layers, Tones::Typed, sentences)
+    run_typing(dict, layers, Typing::default(), sentences)
 }
 
-/// 同 [`run`]，但模擬使用者漏打聲調。
-pub fn run_with_tones<D: Dictionary + Copy>(
+/// 同 [`run`]，但模擬使用者漏打聲調或打錯。
+pub fn run_typing<D: Dictionary + Copy>(
     dict: D,
     layers: &Layers,
-    tones: Tones,
+    typing: Typing,
     sentences: &[Sentence],
 ) -> RunResult {
-    let mut result = evaluate(sentences, |s| type_sentence(dict, layers, tones, s));
-    result.engine = match tones {
-        Tones::Typed => "typin",
-        Tones::Space => "typin（聲調都按空白鍵）",
-        Tones::Omitted => "typin（不打聲調）",
-    }
-    .to_owned();
+    let mut result = evaluate(sentences, |s| type_sentence(dict, layers, typing, s));
+    result.engine = "typin".to_owned();
+    result.engine.push_str(match typing.tones {
+        Tones::Typed => "",
+        Tones::Space => "（聲調都按空白鍵）",
+        Tones::Omitted => "（不打聲調）",
+    });
+    result.engine.push_str(match typing.mistakes {
+        Mistakes::None => "",
+        Mistakes::Slip => "（每句一個鍵按到隔壁）",
+        Mistakes::Fuzzy => "（分不清模糊音）",
+    });
     result
 }
 
@@ -831,7 +920,7 @@ mod tests {
         // 主題詞庫的詞在基礎模型沒有同音詞時是首選（ㄏㄠˇ ㄑㄧㄠˊ 沒有基礎詞）。
         let good = sentence("g", Status::Verified, "郝橋", "ㄏㄠˇ ㄑㄧㄠˊ");
         assert_ne!(
-            type_sentence(dict, &Layers::default(), Tones::Typed, &good).got,
+            type_sentence(dict, &Layers::default(), Typing::default(), &good).got,
             "郝橋"
         );
         let with_pack = Layers {
@@ -839,7 +928,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            type_sentence(dict, &with_pack, Tones::Typed, &good).got,
+            type_sentence(dict, &with_pack, Typing::default(), &good).got,
             "郝橋"
         );
 
@@ -852,7 +941,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            type_sentence(dict, &two_packs, Tones::Typed, &good).got,
+            type_sentence(dict, &two_packs, Typing::default(), &good).got,
             "郝僑"
         );
 
@@ -861,14 +950,20 @@ mod tests {
             packs: vec![layer(&[("ㄕˋ", "市")])],
             ..Default::default()
         };
-        assert_eq!(type_sentence(dict, &common, Tones::Typed, &s).got, "是");
+        assert_eq!(
+            type_sentence(dict, &common, Typing::default(), &s).got,
+            "是"
+        );
 
         // 使用者層永遠在所有主題詞庫之上。
         let with_user = Layers {
             user: Some(layer(&[("ㄕˋ", "士")])),
             ..two_packs
         };
-        assert_eq!(type_sentence(dict, &with_user, Tones::Typed, &s).got, "士");
+        assert_eq!(
+            type_sentence(dict, &with_user, Typing::default(), &s).got,
+            "士"
+        );
     }
 
     #[test]
@@ -877,11 +972,11 @@ mod tests {
         let dict = BaseDict::from_bytes(&bytes).unwrap();
         let s = sentence("b", Status::Verified, "市", "ㄕˋ");
         assert_eq!(
-            type_sentence(dict, &Layers::default(), Tones::Typed, &s).got,
+            type_sentence(dict, &Layers::default(), Typing::default(), &s).got,
             "是"
         );
         assert_eq!(
-            type_sentence(dict, &user_layer_with_shi(), Tones::Typed, &s).got,
+            type_sentence(dict, &user_layer_with_shi(), Typing::default(), &s).got,
             "市"
         );
     }
@@ -917,11 +1012,11 @@ mod tests {
         with_text.surrounding = "買菜".into();
         let without = sentence("c", Status::Verified, "是", "ㄕˋ");
         assert_eq!(
-            type_sentence(dict, &layers, Tones::Typed, &with_text).got,
+            type_sentence(dict, &layers, Typing::default(), &with_text).got,
             "市"
         );
         assert_eq!(
-            type_sentence(dict, &layers, Tones::Typed, &without).got,
+            type_sentence(dict, &layers, Typing::default(), &without).got,
             "是"
         );
 
@@ -941,7 +1036,10 @@ mod tests {
         let s = sentence("b", Status::Verified, "市", "ㄕˋ");
         let before = layers.user.as_ref().unwrap().as_ref().clone();
         for _ in 0..3 {
-            assert_eq!(type_sentence(dict, &layers, Tones::Typed, &s).got, "市");
+            assert_eq!(
+                type_sentence(dict, &layers, Typing::default(), &s).got,
+                "市"
+            );
         }
         assert_eq!(layers.user.as_ref().unwrap().as_ref(), &before);
     }
@@ -1016,10 +1114,58 @@ mod tests {
         let strict = EngineConfig::parse(r#"{"strict_tones": true}"#).unwrap();
         let strict = strict.load_layers().unwrap();
         for tones in [Tones::Space, Tones::Omitted] {
-            let guessed = type_sentence(dict, &Layers::default(), tones, &s);
+            let typing = Typing {
+                tones,
+                ..Default::default()
+            };
+            let guessed = type_sentence(dict, &Layers::default(), typing, &s);
             assert_eq!(guessed.got, "好市", "{tones:?}");
-            assert_ne!(type_sentence(dict, &strict, tones, &s).got, "好市");
+            assert_ne!(type_sentence(dict, &strict, typing, &s).got, "好市");
         }
-        assert_eq!(type_sentence(dict, &strict, Tones::Typed, &s).got, "好市");
+        assert_eq!(
+            type_sentence(dict, &strict, Typing::default(), &s).got,
+            "好市"
+        );
+    }
+
+    #[test]
+    fn simulated_slips_hit_one_neighbouring_key_and_repeat_exactly() {
+        let slip = Typing {
+            mistakes: Mistakes::Slip,
+            ..Default::default()
+        };
+        for id in ["a", "b", "c", "d"] {
+            let s = sentence(id, Status::Verified, "好市", "ㄏㄠˇ ㄕˋ");
+            let keys = slip.keys(&s);
+            assert_eq!(keys, slip.keys(&s));
+            let wrong: Vec<(char, char)> = "cl3g4"
+                .chars()
+                .zip(keys.chars())
+                .filter(|(right, typed)| right != typed)
+                .collect();
+            assert_eq!(wrong.len(), 1, "{keys}");
+            assert!(neighbouring_keys(wrong[0].0).contains(&wrong[0].1));
+        }
+    }
+
+    #[test]
+    fn someone_who_confuses_sounds_needs_fuzzy_sounds() {
+        let mut b = DictBuilder::new();
+        b.add_phrase("這", &syl("ㄓㄜˋ"), -2.4, Variant::Primary);
+        b.add_phrase("是", &syl("ㄕˋ"), -1.5, Variant::Primary);
+        let bytes = b.build();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let fuzzy = EngineConfig::parse(r#"{"fuzzy": true}"#).unwrap();
+        let fuzzy = fuzzy.load_layers().unwrap();
+        let typing = Typing {
+            mistakes: Mistakes::Fuzzy,
+            ..Default::default()
+        };
+        let sentences =
+            ["a", "b", "c", "d"].map(|id| sentence(id, Status::Verified, "這是", "ㄓㄜˋ ㄕˋ"));
+        let correct =
+            |layers| run_typing(dict, layers, typing, &sentences).subsets["verified"].correct;
+        assert_eq!(correct(&fuzzy), 4);
+        assert!(correct(&Layers::default()) < 4);
     }
 }

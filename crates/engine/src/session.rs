@@ -222,6 +222,8 @@ fn core_event(e: proto::KeyEvent) -> ime_core::KeyEvent {
         fullwidth: e.fullwidth,
         halfwidth_punctuation: e.halfwidth_punctuation,
         strict_tones: e.strict_tones,
+        strict_keys: e.strict_keys,
+        fuzzy: ime_core::FuzzySounds(e.fuzzy),
     }
 }
 

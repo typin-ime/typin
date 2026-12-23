@@ -162,7 +162,9 @@ cargo run --release -p ime-bench -- run --config data/bench/user-layer.json
   "dict": "data/base.dict",
   "packs": ["data/packs/anime.txt", "data/packs/places.txt"],
   "user_dict": "data/bench/user-after-a-month.txt",
-  "strict_tones": false
+  "strict_tones": false,
+  "strict_keys": false,
+  "fuzzy": false
 }
 ```
 
@@ -173,6 +175,8 @@ cargo run --release -p ime-bench -- run --config data/bench/user-layer.json
 | `packs` | 要掛上的主題詞庫檔，依序疊在基礎模型之上、使用者層之下：先列的在下面，後列的同音詞排在前面。格式見 [主題詞庫說明](../docs/phrase-packs.md)。檔案不存在或格式錯誤時報錯 |
 | `user_dict` | 使用者層的狀態，格式同引擎的使用者詞庫檔（`ime-learn`）。評測期間唯讀，每一句都從同一個狀態開始 |
 | `strict_tones` | `true` 關掉漏調容錯（設定介面的「自動補聲調」）。預設 `false`，和使用者拿到的一樣開著 |
+| `strict_keys` | `true` 關掉鄰鍵容錯。預設 `false`，和使用者拿到的一樣開著 |
+| `fuzzy` | `true` 打開所有模糊音。預設 `false`，和使用者拿到的一樣關著 |
 
 - 主題詞庫與使用者層檔都是 UTF-8 純文字，一行一詞：`詞彙 音節1 音節2 ...`（例：`坂本 ㄅㄢˇ ㄅㄣˇ`），`#` 開頭為註解，`-詞彙 音節...` 表示隱藏下層的詞。評測期間都是唯讀的。
 - 主題詞庫的加分相對於同讀音的基礎詞（ADR 0012 補充）：「版本」明顯比「坂本」常用，所以單獨打也不會被搶走首選；沒有常用同音詞的「伊拉橋」則會成為首選。
@@ -204,6 +208,18 @@ cargo run --release -p ime-bench -- compare --after gold/packs/gate-test.json
 cargo run --release -p ime-bench -- compare --before gold/strict-tones.json
 ```
 
+鄰鍵容錯也一樣，改動 `SLIP_PENALTY` 或鄰鍵表時一定要跑：
+
+```powershell
+cargo run --release -p ime-bench -- compare --before gold/strict-keys.json
+```
+
+模糊音預設關著，不受閘門約束（ADR 0008 的 2026-12-24 補充）：打開它本來就會改錯少數打對的句子。改動 `FUZZY_PENALTY` 或音組時，用下面的指令看錯了哪些：
+
+```powershell
+cargo run --release -p ime-bench -- compare --after gold/fuzzy.json
+```
+
 - `--before`／`--after` 至少指定一個，省略的那一邊是預設組態。
 - 預設只讀黃金集（`gold/`），因為閘門以黃金集把關；要看自動標註集的趨勢就加 `--gold data/gold`。
 - 兩次都經由組字狀態機打字，和 `ime-bench run` 是同一條程式路徑。
@@ -216,6 +232,15 @@ cargo run --release -p ime-bench -- compare --before gold/strict-tones.json
 ```powershell
 cargo run --release -p ime-bench -- run --tones omitted   # 完全不按聲調鍵
 cargo run --release -p ime-bench -- run --tones space     # 聲調一律按空白鍵
+```
+
+## 打錯的成績
+
+`run --mistakes` 模擬打錯的人，每一句錯在哪裡由句子編號決定，所以每次都一樣。可以和 `--tones` 一起用。第一次的結果見 [docs/experiments/2026-12-24-neighbouring-keys.md](../docs/experiments/2026-12-24-neighbouring-keys.md)。
+
+```powershell
+cargo run --release -p ime-bench -- run --mistakes slip                             # 每句一個鍵按到隔壁
+cargo run --release -p ime-bench -- run --mistakes fuzzy --config gold/fuzzy.json   # 分不清模糊音，並打開模糊音
 ```
 
 ## 選字天花板

@@ -21,6 +21,10 @@ pub struct Mode {
     pub halfwidth_punctuation: bool,
     /// 關掉了自動補聲調（見 `ime_options`）。
     pub strict_tones: bool,
+    /// 關掉了鄰鍵容錯。
+    pub strict_keys: bool,
+    /// 開著的模糊音，一組一個位元。
+    pub fuzzy: u8,
 }
 
 /// 輸入法不處理的鍵（修飾鍵本身、功能鍵、數字鍵盤……）回傳 `None`，直接交還宿主。
@@ -66,6 +70,8 @@ pub fn key_event(vk: u16, m: Modifiers, mode: Mode) -> Option<KeyEvent> {
         fullwidth: mode.fullwidth,
         halfwidth_punctuation: mode.halfwidth_punctuation,
         strict_tones: mode.strict_tones,
+        strict_keys: mode.strict_keys,
+        fuzzy: mode.fuzzy,
     })
 }
 
@@ -150,12 +156,16 @@ mod tests {
                 fullwidth: true,
                 halfwidth_punctuation: true,
                 strict_tones: true,
+                strict_keys: true,
+                fuzzy: 0b101,
             },
         )
         .unwrap();
         assert!(e.english && e.fullwidth && e.halfwidth_punctuation && e.strict_tones);
+        assert_eq!((e.strict_keys, e.fuzzy), (true, 0b101));
         let p = key_event(0x41, Modifiers::default(), Mode::default()).unwrap();
         assert!(!p.english && !p.fullwidth && !p.halfwidth_punctuation && !p.strict_tones);
+        assert_eq!((p.strict_keys, p.fuzzy), (false, 0));
     }
 
     #[test]

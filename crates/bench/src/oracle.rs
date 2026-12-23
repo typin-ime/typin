@@ -9,9 +9,9 @@
 //!   （[`MAX_PHRASES_PER_SPAN`]）之外，被網格裁掉
 //! - `missing`：詞庫查不到某個字的這個讀音（缺讀音、評測句標錯，或字形不同，例如床／牀）
 
-use ime_core::Dictionary;
 use ime_core::decoder::{Hypothesis, Lattice, MAX_PHRASES_PER_SPAN};
 use ime_core::gold::{Sentence, Status};
+use ime_core::{Dictionary, Tolerance};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -89,7 +89,7 @@ pub(crate) fn ranked_n_best(
     s: &Sentence,
     n: usize,
 ) -> (Lattice, Vec<Hypothesis>) {
-    let mut lattice = Lattice::new().with_tone_guessing(true);
+    let mut lattice = Lattice::new().with_tolerance(Tolerance::default());
     for &syl in &s.syllables {
         lattice.push(dict, syl);
     }

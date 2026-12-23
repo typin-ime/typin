@@ -4,7 +4,7 @@
 // 白話的解釋寫在說明（D16）；之後要加的功能，名稱已經在 D16 定好。
 
 import { api, type Layout, type Options } from "./api.js";
-import { attempt, h, toggle } from "./ui.js";
+import { attempt, expander, h, message, toast, toggle } from "./ui.js";
 
 export interface Row {
   id: string;
@@ -12,7 +12,13 @@ export interface Row {
   title: string;
   description: string;
   /** 詞庫、關於頁另外畫，那裡的項目沒有這個。 */
-  control?: (options: Options) => HTMLElement;
+  control?: (options: Options) => HTMLElement | Expandable;
+}
+
+/** 可以展開的控制項：`end` 在標題右邊，`panel` 在下面。 */
+export interface Expandable {
+  end: HTMLElement[];
+  panel: HTMLElement;
 }
 
 export interface Section {
@@ -52,6 +58,47 @@ function layoutSelect(options: Options): HTMLElement {
     }),
   );
   return select;
+}
+
+/** 每一組模糊音的例字，看到就知道自己會不會混。 */
+const examples: Record<string, string> = {
+  ㄣㄥ: "陳、程",
+  ㄢㄤ: "班、幫",
+  ㄓㄗ: "找、早",
+  ㄔㄘ: "超、操",
+  ㄕㄙ: "少、掃",
+  ㄈㄏ: "飛、灰",
+  ㄌㄋ: "藍、南",
+};
+
+/** 模糊音：開關，加上每一組各自的勾選。打開才展開；關閉時按箭頭仍看得到有哪些音（D18）。 */
+function fuzzyControl(options: Options): Expandable {
+  const pairs = h("fieldset", { class: "checks", "aria-label": "模糊音的組別", disabled: !options.fuzzySounds });
+  for (const pair of options.fuzzyPairs) {
+    const [a, b] = pair.sounds;
+    const example = examples[a + b];
+    const input = h("input", { type: "checkbox", "aria-label": `${a}與${b}${example ? `，例如${example}` : ""}` });
+    input.checked = pair.on;
+    input.addEventListener("change", async () => {
+      pair.on = input.checked;
+      try {
+        await api.setFuzzyPairs(options.fuzzyPairs.map((p) => p.on));
+      } catch (e) {
+        pair.on = input.checked = !pair.on;
+        toast(message(e));
+      }
+    });
+    pairs.append(h("label", {}, input, h("span", { class: "pair" }, `${a} ${b}`), example && h("span", { class: "eg" }, example)));
+  }
+  const panel = h("div", { class: "panel" }, pairs);
+  const more = expander("模糊音", panel, options.fuzzySounds, () => {});
+  const control = toggle("模糊音", options.fuzzySounds, async (on) => {
+    await api.setFuzzySounds(on);
+    options.fuzzySounds = on;
+    pairs.disabled = !on;
+    if (panel.hidden === on) more.click();
+  });
+  return { end: [control, more], panel };
 }
 
 /** 詞庫頁的項目；那一頁和搜尋都用這裡的字。 */
@@ -109,6 +156,24 @@ export const pages: Page[] = [
                 await api.setToneGuessing(on);
                 options.toneGuessing = on;
               }),
+          },
+          {
+            id: "keys",
+            icon: 0xe765,
+            title: "鄰鍵容錯",
+            description: "只在原本的讀音明顯不合理時才介入",
+            control: (options) =>
+              toggle("鄰鍵容錯", options.neighbouringKeys, async (on) => {
+                await api.setNeighbouringKeys(on);
+                options.neighbouringKeys = on;
+              }),
+          },
+          {
+            id: "fuzzy",
+            icon: 0xe8c1,
+            title: "模糊音",
+            description: "把容易混淆的音當成同一個音，例如ㄣ與ㄥ",
+            control: fuzzyControl,
           },
         ],
       },

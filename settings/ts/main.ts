@@ -15,12 +15,11 @@ const links = new Map(
 );
 document.getElementById("pages")!.append(...[...links.values()].map((a) => h("li", {}, a)));
 
-const rowCard = (row: Row, options: Options) =>
-  h(
-    "div",
-    { class: "card", id: `row-${row.id}` },
-    head(row.icon, row.title, row.description, row.control?.(options)),
-  );
+function rowCard(row: Row, options: Options) {
+  const control = row.control?.(options);
+  const { end, panel } = control instanceof HTMLElement ? { end: [control], panel: null } : (control ?? { end: [], panel: null });
+  return h("div", { class: "card", id: `row-${row.id}` }, head(row.icon, row.title, row.description, ...end), panel);
+}
 
 const sections = (page: Page, options: Options) =>
   page.sections.flatMap((s) => [s.title ? h("h2", {}, s.title) : null, ...s.rows.map((r) => rowCard(r, options))]);

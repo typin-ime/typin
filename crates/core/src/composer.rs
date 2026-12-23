@@ -22,6 +22,9 @@
 //! 漏調容錯（GLOSSARY）預設開著：沒按聲調鍵就打下一個音節、按 Enter、標點或方向鍵時，那個音節
 //! 由解碼器依整句判斷；按空白鍵的音節也可能是漏打聲調，但要明顯比第一聲合理才會改。
 //!
+//! 鄰鍵容錯也預設開著，模糊音預設關著：打的讀音明顯不合理時，解碼器改用鄰鍵或容易混淆的音。
+//! 改過的字，候選裡仍有照打的讀音。
+//!
 //! 整句首選先由 n-gram 決定，再交給 [`Reranker`] 對照周邊文字重排。周邊文字由平台殼在開始
 //! 組字之前設定，只活到這次組字結束（送出、清空、刪空或重置）。
 
@@ -33,6 +36,7 @@ use crate::keyboard::{KeyResult, Splits, SyllableEditor};
 use crate::rerank::{self, NoopReranker, Reranker};
 use crate::syllable::Syllable;
 use crate::symbols::SymbolTable;
+use crate::tolerance::{FuzzySounds, Tolerance};
 use crate::user_dict::{DictLayers, LayeredDict, NoopUserDict, UserDict, UserDictData};
 
 /// 組字區最多容納的音節數；超過時自動送出最前面的一段。
@@ -76,6 +80,10 @@ pub struct KeyEvent {
     pub halfwidth_punctuation: bool,
     /// 使用者關掉了漏調容錯（設定的「自動補聲調」）。組字中途改變時，下一次組字才生效。
     pub strict_tones: bool,
+    /// 使用者關掉了鄰鍵容錯。生效時機同 `strict_tones`。
+    pub strict_keys: bool,
+    /// 使用者開著的模糊音。生效時機同 `strict_tones`。
+    pub fuzzy: FuzzySounds,
 }
 
 impl KeyEvent {
@@ -91,6 +99,8 @@ impl KeyEvent {
             fullwidth: false,
             halfwidth_punctuation: false,
             strict_tones: false,
+            strict_keys: false,
+            fuzzy: FuzzySounds::NONE,
         }
     }
 
@@ -313,7 +323,7 @@ impl<D: Dictionary> Composer<D> {
             reranker: Arc::new(NoopReranker),
             surrounding: String::new(),
             editor: SyllableEditor::new().with_omitted_tones(true),
-            lattice: Lattice::new().with_tone_guessing(true),
+            lattice: Lattice::new().with_tolerance(Tolerance::default()),
             segments: Vec::new(),
             first_choice: Vec::new(),
             cursor: 0,
@@ -413,7 +423,11 @@ impl<D: Dictionary> Composer<D> {
         let event = event.into();
         let was_open = self.picker.is_some();
         if self.is_empty() {
-            self.set_tone_guessing(!event.strict_tones);
+            self.set_tolerance(Tolerance {
+                tones: !event.strict_tones,
+                keys: !event.strict_keys,
+                fuzzy: event.fuzzy,
+            });
         }
         let mut effects = self.handle(event);
         if was_open && self.picker.is_none() && effects != [Effect::PassThrough] {
@@ -422,10 +436,10 @@ impl<D: Dictionary> Composer<D> {
         effects
     }
 
-    /// 開關漏調容錯；只在組字區空著時呼叫。
-    fn set_tone_guessing(&mut self, on: bool) {
-        self.editor = SyllableEditor::new().with_omitted_tones(on);
-        self.lattice = Lattice::new().with_tone_guessing(on);
+    /// 設定開哪些容錯；只在組字區空著時呼叫。
+    fn set_tolerance(&mut self, tolerance: Tolerance) {
+        self.editor = SyllableEditor::new().with_omitted_tones(tolerance.tones);
+        self.lattice = Lattice::new().with_tolerance(tolerance);
     }
 
     /// 切換了中英模式（單按 Shift、點工作列指示器、Caps Lock）：關掉候選窗，清掉還不成音節的
@@ -799,16 +813,15 @@ impl<D: Dictionary> Composer<D> {
                 continue;
             }
             let words = self.lattice.candidates(&dict, start, start + n, &shown);
-            if n == 1 && words.is_empty() {
-                // 查不到的音節：唯一的候選就是注音本身。
-                items.push(Candidate {
+            // 查不到的音節：注音本身也是候選；靠容錯找到的字排在它前面。
+            let zhuyin =
+                (n == 1 && !self.lattice.spells_a_word(start, &words)).then(|| Candidate {
                     text: self.lattice.syllables()[start].to_string(),
                     hint: String::new(),
                     start,
                     syllables: 1,
                     reading: Vec::new(),
                 });
-            }
             items.extend(words.into_iter().map(|w| Candidate {
                 text: w.phrase.text.to_owned(),
                 hint: String::new(),
@@ -816,6 +829,7 @@ impl<D: Dictionary> Composer<D> {
                 syllables: n,
                 reading: w.reading,
             }));
+            items.extend(zhuyin);
         }
         items
     }
@@ -1541,6 +1555,7 @@ mod tests {
                         fullwidth: mods & 32 != 0,
                         halfwidth_punctuation: mods & 64 != 0,
                         strict_tones: mods & 128 != 0,
+                        ..KeyEvent::plain(key)
                     };
                     let mut c = Composer::new(dict);
                     press(&mut c, state);
@@ -2313,6 +2328,7 @@ mod tests {
                         fullwidth: mods & 32 != 0,
                         halfwidth_punctuation: mods & 64 != 0,
                         strict_tones: mods & 128 != 0,
+                        ..KeyEvent::plain(key)
                     };
                     let mut c = Composer::with_symbols(dict, Arc::clone(&symbols));
                     for ch in setup.chars() {
@@ -2958,6 +2974,151 @@ mod tests {
         c.reset();
         // 重新打開後，下一次組字就生效。
         assert_eq!(commit_keys(&mut c, "ek "), "個");
+    }
+
+    #[test]
+    fn a_sentence_with_one_neighbouring_key_hit_still_comes_out_right() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        assert_eq!(
+            commit_keys(&mut c, "ji3ap7au/6wu0 fm4w961o3"),
+            "我們明天去台北"
+        );
+        for (slip, keys) in [
+            ("ㄅ 按成 ㄆ", "ji3ap7au/6wu0 fm4w96qo3"),
+            ("ㄊ 按成 ㄍ，國語沒有 ㄍㄧㄢ", "ji3ap7au/6eu0 fm4w961o3"),
+            ("ㄞ 按成 ㄢ", "ji3ap7au/6wu0 fm4w061o3"),
+            ("ˇ 按成 ˋ", "ji3ap7au/6wu0 fm4w961o4"),
+            ("ㄩ 按成 ㄨ", "ji3ap7au/6wu0 fj4w961o3"),
+        ] {
+            assert_eq!(commit_keys(&mut c, keys), "我們明天去台北", "{slip}");
+        }
+    }
+
+    /// 用 `options` 的容錯選項打一串按鍵，按 Enter，回傳送出的文字。
+    fn commit_with_options(
+        c: &mut Composer<BaseDict<'_>>,
+        options: fn(&mut KeyEvent),
+        keys: &str,
+    ) -> String {
+        let keys = keys
+            .chars()
+            .map(|ch| if ch == ' ' { Key::Space } else { Key::Char(ch) })
+            .chain([Key::Enter]);
+        let mut committed = String::new();
+        for key in keys {
+            let mut event = KeyEvent::plain(key);
+            options(&mut event);
+            for effect in c.key(event) {
+                if let Effect::Commit(t) = effect {
+                    committed.push_str(&t);
+                }
+            }
+        }
+        committed
+    }
+
+    #[test]
+    fn a_reading_that_makes_sense_is_never_taken_for_a_neighbouring_key() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        // 「悶」「命」「杯」旁邊都有更常用的字，但照打的讀音說得通。
+        assert_eq!(commit_keys(&mut c, "ap au/41o "), "悶命杯");
+    }
+
+    #[test]
+    fn a_rare_reading_is_not_taken_for_a_neighbouring_key_either() {
+        // 「哈」唸 ㄏㄚˇ 是罕用讀音；旁邊的 ㄎㄚˇ 有更常用的「卡」。
+        // 同音的冷僻字不是罕用讀音，不能因此就當成說得通。
+        let mut b = DictBuilder::new();
+        b.add_phrase("哈", &syl("ㄏㄚˇ"), -3.8, Variant::Uncommon);
+        b.add_phrase("奤", &syl("ㄏㄚˇ"), -9.5, Variant::Primary);
+        b.add_phrase("卡", &syl("ㄎㄚˇ"), -3.6, Variant::Primary);
+        let bytes = b.build();
+        let mut c = omitted_tone_composer(&bytes);
+        assert_eq!(commit_keys(&mut c, "c83"), "哈");
+    }
+
+    #[test]
+    fn every_listed_candidate_can_be_chosen_after_two_corrections() {
+        // ㄊㄢˊ ㄆㄟˇ：兩格各有一個鍵按到隔壁。「臺北」要一個詞同時改兩格，不能用，所以不列。
+        let mut b = DictBuilder::new();
+        for (text, zhuyin, score) in [
+            ("台", "ㄊㄞˊ", -3.0),
+            ("北", "ㄅㄟˇ", -3.0),
+            ("臺北", "ㄊㄞˊ ㄅㄟˇ", -9.0),
+        ] {
+            b.add_phrase(text, &syl(zhuyin), score, Variant::Primary);
+        }
+        let bytes = b.build();
+        let mut c = omitted_tone_composer(&bytes);
+        press(&mut c, "w06qo3");
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list), ["北", "ㄆㄟˇ"]);
+        let picked = c.key(Key::Char('1'));
+        assert!(preedit(&picked).segments.iter().any(|s| s.pinned));
+    }
+
+    #[test]
+    fn neighbouring_keys_can_be_turned_off() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        let strict = |e: &mut KeyEvent| e.strict_keys = true;
+        assert_eq!(commit_with_options(&mut c, strict, "w96qo3"), "台ㄆㄟˇ");
+        // 關掉鄰鍵不影響自動補聲調；重新打開後，下一次組字就生效。
+        assert_eq!(commit_with_options(&mut c, strict, "ek "), "個");
+        assert_eq!(commit_keys(&mut c, "w96qo3"), "台北");
+    }
+
+    #[test]
+    fn what_was_really_typed_stays_a_candidate_after_a_correction() {
+        let bytes = omitted_tone_dict_bytes();
+        let user = Arc::new(crate::user_dict::MemoryUserDict::new());
+        let mut c =
+            omitted_tone_composer(&bytes).with_user_dict(Arc::clone(&user) as Arc<dyn UserDict>);
+        // 照打的 ㄆㄟˇ 沒有字：注音本身是最後一個候選，選了就固定。
+        press(&mut c, "w96qo3");
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list), ["台北", "北", "ㄆㄟˇ"]);
+        let picked = c.key(Key::Char('3'));
+        assert_eq!(preedit(&picked).text(), "台ㄆㄟˇ");
+        c.reset();
+        // 照打的 ㄅㄟ 有字：和換成鄰鍵的讀音一起列。
+        press(&mut c, "w91o4");
+        assert_eq!(
+            preedit(&c.key(Key::Home)).text(),
+            "台北",
+            "ˊ 漏打，ˇ 按成 ˋ"
+        );
+        c.reset();
+        // 存成自訂詞時用改正後的讀音。
+        press(&mut c, "w96qo3");
+        c.key(ctrl_char('2'));
+        assert_eq!(user.snapshot().phrases(&syl("ㄊㄞˊ ㄅㄟˇ")), ["台北"]);
+        c.reset();
+        // 沒有用到容錯時候選不變多。
+        press(&mut c, "1o ");
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list), ["杯"]);
+    }
+
+    #[test]
+    fn fuzzy_sounds_are_off_until_chosen_and_each_pair_is_separate() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        // ㄗㄜˋ ㄙˋ、ㄇㄧㄥˊ ㄊㄧㄤ。
+        assert_eq!(commit_keys(&mut c, "yk4n4"), "ㄗㄜˋㄙˋ");
+        let all = |e: &mut KeyEvent| e.fuzzy = FuzzySounds::ALL;
+        assert_eq!(commit_with_options(&mut c, all, "yk4n4"), "這是");
+        assert_eq!(commit_with_options(&mut c, all, "au/6wu; "), "明天");
+        // 只開 ㄓ／ㄗ。
+        let zh = |e: &mut KeyEvent| e.fuzzy = FuzzySounds(1 << 2);
+        assert_eq!(commit_with_options(&mut c, zh, "yk4n4"), "這ㄙˋ");
+        // 打對的音不受影響。
+        assert_eq!(
+            commit_with_options(&mut c, all, "ji3ap7au/6wu0 "),
+            "我們明天"
+        );
     }
 
     #[test]

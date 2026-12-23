@@ -8,7 +8,7 @@ use ime_core::{Syllable, Tone};
 pub enum Mark {
     /// 詞庫中這個詞最常用的讀音不只一個。
     Polyphone,
-    /// 「一」「不」：黃金集標本調，詞庫有時收錄變調。
+    /// 「一」「不」：「不」在第四聲前標 ㄅㄨˊ，「一」一律標 ㄧ；自動標註常給別的讀音。
     Sandhi,
     /// 句尾語氣詞。
     FinalParticle,

@@ -27,6 +27,9 @@ use crate::{FileStamp, UserDictError, format_entries, parse_user_dict_bytes, rea
 /// 開啟中的主題詞庫清單檔。
 const ENABLED_FILE: &str = "enabled.list";
 
+/// 移除的主題詞庫改成這個副檔名，復原時再改回來。
+const REMOVED_EXTENSION: &str = "removed";
+
 /// 主題詞庫的中繼資料；檔案沒寫的欄位是空字串。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackMeta {
@@ -131,6 +134,62 @@ impl PackStore {
         self.dir.join(format!("{id}.txt"))
     }
 
+    /// 寫入主題詞庫 `id` 的檔案（已存在就取代），資料夾不存在時一併建立。
+    pub fn write(&self, id: &str, text: &str) -> io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let path = self.path(id);
+        let tmp = path.with_extension("txt.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &path)
+    }
+
+    /// 移除一個主題詞庫，回傳移除前是否開啟。檔案先留著，讓 [`restore`](Self::restore)
+    /// 可以復原，直到 [`purge_removed`](Self::purge_removed)。
+    pub fn remove(&self, id: &str) -> io::Result<bool> {
+        let was_enabled = self.enabled_ids()?.iter().any(|x| same_id(x, id));
+        // `set_enabled` 會確認 `id` 真的是資料夾裡的主題詞庫。
+        self.set_enabled(id, false)?;
+        if let Err(e) = std::fs::rename(self.path(id), self.removed_path(id)) {
+            if was_enabled {
+                let _ = self.set_enabled(id, true);
+            }
+            return Err(e);
+        }
+        Ok(was_enabled)
+    }
+
+    /// 復原剛移除的主題詞庫。
+    pub fn restore(&self, id: &str, enabled: bool) -> io::Result<()> {
+        if !self.removed_ids().iter().any(|x| same_id(x, id)) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("找不到移除的主題詞庫 {id}"),
+            ));
+        }
+        if self.path(id).exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("已經有另一個主題詞庫叫做 {id}"),
+            ));
+        }
+        std::fs::rename(self.removed_path(id), self.path(id))?;
+        if enabled {
+            self.set_enabled(id, true)?;
+        }
+        Ok(())
+    }
+
+    /// 真正刪掉移除的主題詞庫，之後不能再復原。
+    pub fn purge_removed(&self) {
+        for id in self.removed_ids() {
+            let _ = std::fs::remove_file(self.removed_path(&id));
+        }
+    }
+
+    fn removed_path(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.{REMOVED_EXTENSION}"))
+    }
+
     /// 開啟中的主題詞庫，由下而上，直接交給組字狀態機。讀不進來的略過並印出原因。
     pub fn enabled(&self) -> Vec<Arc<UserDictData>> {
         self.enabled_ids()
@@ -162,12 +221,23 @@ impl PackStore {
 
     /// 資料夾裡所有主題詞庫的名稱，已排序。
     fn ids(&self) -> Vec<String> {
+        self.stems("txt")
+    }
+
+    fn removed_ids(&self) -> Vec<String> {
+        self.stems(REMOVED_EXTENSION)
+    }
+
+    fn stems(&self, extension: &str) -> Vec<String> {
         let mut ids: Vec<String> = std::fs::read_dir(&self.dir)
             .into_iter()
             .flatten()
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("txt")))
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case(extension))
+            })
             .filter_map(|p| Some(p.file_stem()?.to_str()?.to_owned()))
             .collect();
         ids.sort();
@@ -341,6 +411,39 @@ mod tests {
         assert!(store.list().iter().all(|e| e.enabled));
         store.set_enabled("Places", false).unwrap();
         assert_eq!(engine.enabled().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn removed_pack_can_be_restored_until_purged() {
+        let dir = temp_dir("packs-remove");
+        let store = PackStore::open(dir.join("new-folder"));
+        store.write("a", ANIME).unwrap();
+        store.write("b.v2", "下營 ㄒㄧㄚˋ ㄧㄥˊ\n").unwrap();
+        store.set_enabled("a", true).unwrap();
+
+        assert!(store.remove("a").unwrap());
+        assert!(!store.remove("b.v2").unwrap());
+        assert!(store.list().is_empty() && store.enabled().is_empty());
+        assert!(store.remove("a").is_err());
+        assert!(store.remove("../x").is_err());
+
+        // 復原後內容與開關都和移除前一樣。
+        store.restore("a", true).unwrap();
+        store.restore("b.v2", false).unwrap();
+        let list = store.list();
+        assert_eq!(list[0].pack.as_ref().unwrap().meta.name, "動漫與遊戲");
+        assert_eq!((list[0].enabled, list[1].enabled), (true, false));
+
+        // 同名的新主題詞庫不會被復原蓋掉。
+        store.remove("a").unwrap();
+        store.write("a", "坂本 ㄅㄢˇ ㄅㄣˇ\n").unwrap();
+        assert!(store.restore("a", true).is_err());
+        store.purge_removed();
+        store.remove("b.v2").unwrap();
+        store.purge_removed();
+        assert!(store.restore("b.v2", false).is_err());
+        assert_eq!(store.list().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

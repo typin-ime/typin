@@ -26,8 +26,8 @@ product：面向一般使用者，開源發布。
 三個形容詞：安靜、跟手、像系統內建 ／ 想要的感覺像：Windows 11 原生輸入法
 
 ## Tokens 與元件
-- Tokens：尚未建立；候選窗跟隨系統強調色、深淺色與對比佈景主題的系統色。
-- 共用元件：尚無。
+- Tokens：設定介面的色值在 `settings/web/styles.css` 的 `:root`（依 M2/M3 mockup 第 3 節）；候選窗跟隨系統強調色、深淺色與對比佈景主題的系統色。
+- 共用元件：設定介面的卡片列、開關、展開鈕、提示在 `settings/ts/ui.ts`；每頁有哪些選項在 `settings/ts/catalog.ts`。
 - UI 函式庫：候選窗以 Rust + Win32 + Direct2D/DirectWrite 自繪；設定介面（M3）用 Tauri（ADR 0011）。
 
 ## 畫面目錄

@@ -1,4 +1,4 @@
-# 移除開發用安裝：從使用者的輸入法清單拿掉、取消 TSF 與 COM 註冊、停掉引擎、刪除安裝目錄。
+# 移除開發用安裝：從使用者的輸入法清單拿掉、取消 TSF 與 COM 註冊、停掉引擎與設定介面、刪除安裝目錄。
 # 取消註冊需要系統管理員權限，會跳出一次 UAC。
 #
 #   pwsh scripts/tsf-uninstall.ps1
@@ -15,7 +15,8 @@ if ($Elevated) {
     Invoke-Elevated {
         $dll = Join-Path $InstallDir 'ime_tsf.dll'
         if (Test-Path $dll) { Invoke-Regsvr32 $dll -Unregister }
-        Get-Process -Name ime-engine -ErrorAction SilentlyContinue | Stop-Process -Force
+        Remove-Item $SettingsShortcut -ErrorAction SilentlyContinue
+        Get-Process -Name ime-engine, ime-settings -ErrorAction SilentlyContinue | Stop-Process -Force
         if (Test-Path $InstallDir) {
             # 還有程式載入著 DLL 時刪不掉；註冊已取消，新開的程式不會再載入它。
             Remove-Item $InstallDir -Recurse -Force -ErrorAction SilentlyContinue

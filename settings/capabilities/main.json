@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "畫面只能呼叫這個程式自己的指令；檔案、對話框與開啟網址都在 Rust 端做。",
+  "windows": ["main"],
+  "permissions": []
+}

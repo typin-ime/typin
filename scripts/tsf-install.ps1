@@ -1,10 +1,10 @@
-# 開發用安裝：建置 TSF 薄殼與引擎，裝到 Program Files，註冊成「中文（台灣）」的輸入法，
+# 開發用安裝：建置 TSF 薄殼、引擎與設定介面，裝到 Program Files，註冊成「中文（台灣）」的輸入法，
 # 並加進目前使用者的輸入法清單。複製與註冊需要系統管理員權限，會跳出一次 UAC。
 #
 #   pwsh scripts/tsf-install.ps1            # 建置 release 後安裝
 #   pwsh scripts/tsf-install.ps1 -NoBuild   # 直接用現有的 target/release 產物
 #
-# 需要先有 data/base.dict（cargo run -p ime-tools --release -- build-dict）。
+# 需要先有 data/base.dict（cargo run -p ime-tools --release -- build-dict），以及 Node.js（編譯設定介面的畫面）。
 # 只裝 64 位元 DLL：32 位元的程式暫時用不到這個輸入法。
 # 移除：pwsh scripts/tsf-uninstall.ps1
 
@@ -19,8 +19,8 @@ $ErrorActionPreference = 'Stop'
 
 if ($Elevated) {
     Invoke-Elevated {
-        # 舊的引擎還在跑的話先停掉，否則換不掉執行檔，新的 DLL 也會連到舊引擎。
-        Get-Process -Name ime-engine -ErrorAction SilentlyContinue | Stop-Process -Force
+        # 舊的引擎與設定介面還在跑的話先停掉，否則換不掉執行檔，新的 DLL 也會連到舊引擎。
+        Get-Process -Name ime-engine, ime-settings -ErrorAction SilentlyContinue | Stop-Process -Force
         New-Item -ItemType Directory -Force $InstallDir | Out-Null
         # 已載入的 DLL 不能覆蓋但可以改名：把舊的移開，下次安裝時再刪。
         Get-ChildItem $InstallDir -Filter 'ime_tsf.dll.old-*' | Remove-Item -ErrorAction SilentlyContinue
@@ -30,12 +30,19 @@ if ($Elevated) {
         }
         foreach ($f in $Artifacts) { Copy-Item $f $InstallDir -Force }
         Invoke-Regsvr32 $dll
+        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($SettingsShortcut)
+        $shortcut.TargetPath = Join-Path $InstallDir 'ime-settings.exe'
+        $shortcut.Save()
     }
     return
 }
 
 if (-not $NoBuild) {
     Invoke-Native cargo build --release -p ime-engine -p ime-tsf
+    $settings = Join-Path $Root 'settings'
+    Invoke-Native npm ci --prefix $settings
+    Invoke-Native npm run build --prefix $settings
+    Invoke-Native cargo build --release --manifest-path (Join-Path $settings 'Cargo.toml')
 }
 foreach ($f in $Artifacts) {
     if (-not (Test-Path $f)) { throw "找不到 $f" }
@@ -47,6 +54,7 @@ if (-not (Set-InputMethod -Install)) { throw 'InstallLayoutOrTip 失敗' }
 
 Write-Host "已安裝到 $InstallDir。"
 Write-Host '在記事本按 Win+Space 切到「Typin」即可打字；組字區按 Enter 送出。'
+Write-Host '選項與主題詞庫在開始功能表的「輸入法設定」。'
 
 # 剛換上新 DLL，所以現在還載著它的程式用的都是舊版（模組路徑不會因為改名而更新）。
 $stale = @(Get-StaleHosts)

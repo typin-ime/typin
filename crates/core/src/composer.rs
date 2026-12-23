@@ -336,6 +336,12 @@ impl<D: Dictionary> Composer<D> {
         self
     }
 
+    /// 換掉所有主題詞庫，由下而上。組字區有字時不該呼叫：已組好的字不會跟著重算。
+    pub fn set_phrase_packs(&mut self, packs: Vec<Arc<UserDictData>>) {
+        debug_assert!(self.is_empty());
+        self.packs = packs;
+    }
+
     /// 這一刻要疊在基礎模型上的各層（主題詞庫與使用者層快照），供 [`LayeredDict::stacked`] 使用。
     fn layers(&self) -> DictLayers {
         DictLayers {

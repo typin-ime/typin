@@ -17,7 +17,7 @@ pub struct Modifiers {
 pub struct Mode {
     pub english: bool,
     pub fullwidth: bool,
-    /// 半形標點設定（見 `settings`）。
+    /// 半形標點設定（見 `ime_options`）。
     pub halfwidth_punctuation: bool,
 }
 

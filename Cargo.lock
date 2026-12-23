@@ -129,6 +129,13 @@ name = "ime-neural"
 version = "0.0.1"
 
 [[package]]
+name = "ime-options"
+version = "0.0.1"
+dependencies = [
+ "windows-registry",
+]
+
+[[package]]
 name = "ime-protocol"
 version = "0.0.1"
 dependencies = [
@@ -159,6 +166,7 @@ name = "ime-tsf"
 version = "0.0.1"
 dependencies = [
  "embed-resource",
+ "ime-options",
  "ime-protocol",
  "windows",
  "windows-core",

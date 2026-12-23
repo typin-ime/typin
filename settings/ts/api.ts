@@ -1,0 +1,94 @@
+// Rust 端指令的型別（settings/src/*.rs）。畫面只透過這裡和系統打交道。
+
+export type Layout = "horizontal" | "vertical";
+
+export interface Options {
+  candidateLayout: Layout;
+  halfwidthPunctuation: boolean;
+}
+
+export interface Pack {
+  id: string;
+  name: string;
+  enabled: boolean;
+  error: string | null;
+  words: number;
+  samples: string[];
+  version: string;
+  source: string;
+  license: string;
+}
+
+export interface Changed {
+  packs: Pack[];
+  warning: string | null;
+}
+
+export interface Doubt {
+  index: number;
+  rare: boolean;
+  /** 可能的讀音，目前採用的排第一。 */
+  readings: string[];
+}
+
+export interface PendingWord {
+  text: string;
+  syllables: string[];
+  doubts: Doubt[];
+}
+
+export interface Preview {
+  title: string;
+  words: number;
+  columns: string[];
+  column: number;
+  header: boolean;
+  pending: PendingWord[];
+  unreadable: [word: string, chars: string][];
+  skipped: string[];
+}
+
+export interface ConfirmError {
+  message: string;
+  index: number | null;
+}
+
+export interface About {
+  version: string;
+  dictVersion: string | null;
+}
+
+export type Subject = "program" | "dict" | "symbols";
+
+export type Target =
+  | { kind: "dataFolder" | "userDict" | "source" | "issues" }
+  | { kind: "pack"; id: string };
+
+declare global {
+  interface Window {
+    __TAURI__: {
+      core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> };
+    };
+  }
+}
+
+const invoke = <T>(command: string, args?: Record<string, unknown>) =>
+  window.__TAURI__.core.invoke<T>(command, args);
+
+export const api = {
+  options: () => invoke<Options>("options"),
+  setCandidateLayout: (layout: Layout) => invoke<void>("set_candidate_layout", { layout }),
+  setHalfwidthPunctuation: (on: boolean) => invoke<void>("set_halfwidth_punctuation", { on }),
+  open: (target: Target) => invoke<void>("open", { target }),
+  about: () => invoke<About>("about"),
+  notice: (subject: Subject) => invoke<{ file: string; text: string }>("notice", { subject }),
+  packs: () => invoke<Pack[]>("packs"),
+  setPackEnabled: (id: string, on: boolean) => invoke<Changed>("set_pack_enabled", { id, on }),
+  removePack: (id: string) => invoke<Changed & { wasEnabled: boolean }>("remove_pack", { id }),
+  restorePack: (id: string, enabled: boolean) => invoke<Changed>("restore_pack", { id, enabled }),
+  chooseImport: () => invoke<Preview | null>("choose_import"),
+  chooseColumn: (column: number, header: boolean) => invoke<Preview>("choose_column", { column, header }),
+  reviewPack: (id: string) => invoke<Preview | null>("review_pack", { id }),
+  confirmReadings: (readings: string[]) => invoke<Changed>("confirm_readings", { readings }),
+  discardDraft: () => invoke<void>("discard_draft"),
+};

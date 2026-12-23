@@ -29,8 +29,6 @@ mod register;
 #[cfg(windows)]
 mod service;
 #[cfg(windows)]
-mod settings;
-#[cfg(windows)]
 mod surrounding;
 #[cfg(windows)]
 pub mod theme;

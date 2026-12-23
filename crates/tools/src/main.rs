@@ -1,6 +1,6 @@
 //! ime-tools：資料管線 CLI。
 
-use ime_learn::{PackMeta, PackStore, PhrasePack, default_user_dict_path, packs_dir_beside};
+use ime_learn::{PackStore, default_user_dict_path, packs_dir_beside};
 use ime_tools::{autogold, context, g2p::G2p, import_pack, libchewing, review};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -355,9 +355,9 @@ fn import_personal_pack(args: &[String]) -> Result<(), Error> {
             ("input", ""),
             ("name", ""),
             ("column", ""),
-            ("version", "1"),
+            ("version", ""),
             ("source", ""),
-            ("license", "僅供個人使用"),
+            ("license", ""),
             ("dict", "data/base.dict"),
             ("dir", ""),
         ],
@@ -371,23 +371,9 @@ fn import_personal_pack(args: &[String]) -> Result<(), Error> {
         "" => stem.trim(),
         name => name,
     };
-    // 名稱就是檔名；Windows 檔名不能用的字元換成底線。
-    let id: String = name
-        .chars()
-        .map(|c| match c {
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-    let id = id.trim_matches(['.', ' ']);
-    if id.is_empty() {
-        return Err("主題詞庫需要名稱，請用 --name 指定".into());
-    }
     let store = pack_store(&f["dir"])?;
-    let path = store.path(id);
+    let path = store.path(&import_pack::pack_id(name));
     if path.exists() {
-        // 使用者可能已經在裡面改過讀音，不能覆寫。
         return Err(format!(
             "已經有主題詞庫 {}；請用 --name 換一個名稱，或先移走這個檔案",
             path.display()
@@ -398,12 +384,10 @@ fn import_personal_pack(args: &[String]) -> Result<(), Error> {
     let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
     let text = import_pack::decode(&bytes).map_err(|e| format!("{}: {e}", input.display()))?;
     let column = Some(f["column"].as_str()).filter(|c| !c.is_empty());
-    let extension = input.extension().unwrap_or_default().to_ascii_lowercase();
-    let source = match extension.to_str() {
-        Some("csv") => import_pack::read_csv(&text, ',', column)?,
-        Some("tsv") => import_pack::read_csv(&text, '\t', column)?,
-        _ if column.is_some() => return Err("--column 只能用在 .csv 或 .tsv".into()),
-        _ => import_pack::read_text(&text),
+    let source = match import_pack::delimiter(input) {
+        Some(delimiter) => import_pack::read_csv(&text, delimiter, column)?,
+        None if column.is_some() => return Err("--column 只能用在 .csv 或 .tsv".into()),
+        None => import_pack::read_text(&text),
     };
 
     let dict_bytes = std::fs::read(&f["dict"]).map_err(|e| format!("{}: {e}", f["dict"]))?;
@@ -414,27 +398,18 @@ fn import_personal_pack(args: &[String]) -> Result<(), Error> {
         return Err("沒有可以匯入的詞".into());
     }
 
-    let file_name = input.file_name().unwrap_or_default().to_string_lossy();
-    let pack = PhrasePack {
-        meta: PackMeta {
-            name: name.to_owned(),
-            version: f["version"].clone(),
-            source: match f["source"].as_str() {
-                "" => format!("個人匯入（{file_name}）"),
-                source => source.to_owned(),
-            },
-            license: f["license"].clone(),
-        },
-        data: Arc::new(import.data),
-    };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    let mut meta = import_pack::personal_meta(name, input);
+    for (field, value) in [
+        (&mut meta.version, &f["version"]),
+        (&mut meta.source, &f["source"]),
+        (&mut meta.license, &f["license"]),
+    ] {
+        if !value.is_empty() {
+            field.clone_from(value);
+        }
     }
-    std::fs::write(
-        &path,
-        pack.to_text() + &import_pack::pending_comments(&import.pending),
-    )?;
-    store.set_enabled(id, true)?;
+    let comments = import_pack::pending_comments(&import.pending);
+    import_pack::save(&store, meta, import.data, &comments)?;
     println!("主題詞庫     {}（已開啟）", path.display());
     if !import.pending.is_empty() {
         println!("要更正注音，直接編輯這個檔案；待確認的詞也列在檔案最後");

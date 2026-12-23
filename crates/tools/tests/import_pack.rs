@@ -3,8 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use ime_core::{DictBuilder, Syllable, Variant};
-use ime_learn::PackStore;
+use ime_core::{BaseDict, DictBuilder, Syllable, Variant};
+use ime_learn::{PackStore, PhrasePack};
+use ime_tools::g2p::G2p;
+use ime_tools::import_pack::{self, Correction};
 
 fn syl(s: &str) -> Vec<Syllable> {
     s.split_whitespace().map(|x| x.parse().unwrap()).collect()
@@ -237,4 +239,87 @@ fn packs_can_be_listed_with_metadata_and_switched() {
     assert_eq!(env.store().enabled().len(), 1);
     let (ok, _, err) = env.run(&["enable-pack", "--name", "沒有這個"]);
     assert!(!ok && err.contains("沒有這個"), "{err}");
+}
+
+/// 設定介面的匯入流程：預覽 → 使用者確認讀音 → 存成主題詞庫。
+#[test]
+fn confirmed_readings_are_saved_and_can_be_reviewed_again() {
+    let env = Env::new("confirm");
+    let bytes = std::fs::read(env.dir.join("base.dict")).unwrap();
+    let g2p = G2p::from_base(&BaseDict::from_bytes(&bytes).unwrap());
+    let store = env.store();
+    let input = Path::new("我的清單.txt");
+
+    let mut import = import_pack::import(&g2p, &import_pack::read_text("重雲\n伊拉橋\n"));
+    assert_eq!(import.pending.len(), 1);
+    let guessed = import.pending[0].syllables.clone();
+    let other = import.pending[0].doubts[0].readings[1];
+    let corrected = vec![other, guessed[1]];
+    import.set_reading(0, corrected.clone());
+    let name = import_pack::unused_name(&store, "我的清單");
+    let meta = import_pack::personal_meta(&name, input);
+    let id = import_pack::save(&store, meta, import.data, "").unwrap();
+    assert_eq!(id, "我的清單");
+
+    let saved = store.list().remove(0);
+    assert!(saved.enabled);
+    let data = &saved.pack.as_ref().unwrap().data;
+    assert_eq!(data.phrases(&corrected), ["重雲"]);
+    assert!(data.phrases(&guessed).is_empty());
+
+    // 再確認一次時，預選的是存下來的讀音，不是自動標的那個。
+    let pending = import_pack::review(&g2p, data);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].syllables, corrected);
+    assert_eq!(pending[0].doubts[0].readings[0], other);
+    assert!(pending[0].doubts[0].readings.contains(&guessed[0]));
+
+    // 同名時換一個名稱，不覆寫；檔名不能用的字元會換掉。
+    assert_eq!(import_pack::unused_name(&store, "我的清單"), "我的清單 2");
+    assert_eq!(import_pack::pack_id("a/b: c."), "a_b_ c");
+}
+
+#[test]
+fn corrections_change_only_the_reading_and_drop_pending_notes() {
+    let file = "# 名稱：清單\n# 我的筆記\n重雲 ㄓㄨㄥˋ ㄩㄣˊ\n重雲 ㄔㄨㄥˊ ㄩㄥˊ\n-橋雲 ㄑㄧㄠˊ ㄩㄣˊ\n# 待確認：重雲  ㄓㄨㄥˋ ㄩㄣˊ\n";
+    let fixed = import_pack::apply_corrections(
+        file,
+        &[Correction {
+            text: "重雲".into(),
+            from: syl("ㄓㄨㄥˋ ㄩㄣˊ"),
+            to: syl("ㄔㄨㄥˊ ㄩㄣˊ"),
+        }],
+    );
+    assert_eq!(
+        fixed,
+        "# 名稱：清單\n# 我的筆記\n重雲 ㄔㄨㄥˊ ㄩㄣˊ\n重雲 ㄔㄨㄥˊ ㄩㄥˊ\n-橋雲 ㄑㄧㄠˊ ㄩㄣˊ\n"
+    );
+    assert!(PhrasePack::parse(fixed.as_bytes()).is_ok());
+}
+
+#[test]
+fn csv_columns_can_be_picked_by_position() {
+    let csv = "編號,角色\n1,重雲\n2,橋雲\n";
+    assert_eq!(import_pack::first_row(csv, ','), ["編號", "角色"]);
+    let words = |csv: &str, column, header| -> Vec<String> {
+        import_pack::read_csv_column(csv, ',', column, header)
+            .into_iter()
+            .map(|w| w.text)
+            .collect()
+    };
+    assert_eq!(words(csv, 1, true), ["重雲", "橋雲"]);
+    // 欄名不在常見標題裡時，由呼叫端說第一列是不是欄名。
+    let csv = "角色,作品\n重雲,原神\n";
+    assert_eq!(words(csv, 0, true), ["重雲"]);
+    assert_eq!(words(csv, 0, false), ["角色", "重雲"]);
+}
+
+#[test]
+fn the_likely_csv_column_is_the_one_whose_cells_are_words() {
+    // 說明欄可以切出更多詞，作品欄每格都是詞但一直重複，都不是要匯入的那一欄。
+    let csv =
+        "編號,作品,角色,說明\n1,原神,重雲,方士，練氣，吃冰\n2,原神,行秋,\"書香，世家，俠客\"\n";
+    assert_eq!(import_pack::likely_column(csv, ','), 2);
+    // 看不出來時是第一欄。
+    assert_eq!(import_pack::likely_column("1,2\n3,4\n", ','), 0);
 }

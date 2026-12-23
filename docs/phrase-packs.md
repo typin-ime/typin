@@ -4,6 +4,8 @@
 
 ## 匯入自己的清單
 
+最簡單的是設定介面的「主題詞庫」頁：選檔案、確認破音字與罕用字的讀音、匯入，馬上就能打。CSV 會先猜要匯入哪一欄，並把第一列當成欄名，兩者都可以改。以下是指令的做法。
+
 ```powershell
 cargo run --release -p ime-tools -- import-pack --input 我的動漫清單.txt
 cargo run --release -p ime-tools -- import-pack --input 名單.csv --column 名字 --name 同事
@@ -27,7 +29,7 @@ cargo run --release -p ime-tools -- disable-pack --name 我的動漫清單
 cargo run --release -p ime-tools -- enable-pack --name 我的動漫清單
 ```
 
-`--name` 是檔名（不含 `.txt`，不分大小寫）。開關與編輯不必重啟引擎，下一個輸入情境（例如切到另一個輸入框或重開程式）就生效。
+`--name` 是檔名（不含 `.txt`，不分大小寫）。用指令開關或直接編輯檔案時不必重啟引擎，下一個輸入情境（例如切到另一個輸入框或重開程式）就生效；在設定介面開關則立刻生效，已經開著的輸入框也一樣。
 
 ## 檔案
 

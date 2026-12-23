@@ -11,6 +11,7 @@ rust-version = "1.85"
 [workspace.dependencies]
 ime-core = { path = "crates/core" }
 ime-learn = { path = "crates/learn" }
+ime-options = { path = "crates/options" }
 ime-protocol = { path = "crates/protocol" }
 
 [workspace.lints.rust]

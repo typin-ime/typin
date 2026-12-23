@@ -1,0 +1,13 @@
+[package]
+name = "ime-options"
+description = "使用者選項：設定介面寫、TSF 薄殼讀的登錄值。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.101.0"
+
+[lints]
+workspace = true

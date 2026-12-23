@@ -301,6 +301,11 @@ pub enum Request {
         context: ContextId,
         text: String,
     },
+    /// 設定介面改了主題詞庫：請引擎重新讀取。所有連線的輸入情境都會在下一次開始組字時換上，
+    /// 正在組的字不受影響。不需要輸入情境，回應 [`Response::Ok`]。
+    ///
+    /// 薄殼不送這個請求，所以加入它時沒有升 [`VERSION`]；更舊的引擎會回 [`Response::Error`]。
+    Reload,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -370,6 +375,7 @@ mod tag {
     pub const KEY: u8 = 6;
     pub const MODE_CHANGED: u8 = 7;
     pub const SURROUNDING_TEXT: u8 = 8;
+    pub const RELOAD: u8 = 9;
 
     pub const R_HELLO: u8 = 101;
     pub const R_OK: u8 = 102;
@@ -422,6 +428,7 @@ pub fn encode_request(req: &Request) -> Vec<u8> {
             put_u32(&mut w, *context);
             put_str(&mut w, text);
         }
+        Request::Reload => w.push(tag::RELOAD),
     }
     w
 }
@@ -446,6 +453,7 @@ pub fn decode_request(buf: &[u8]) -> io::Result<Request> {
             context: r.u32()?,
             text: r.string()?,
         },
+        tag::RELOAD => Request::Reload,
         t => return Err(invalid_owned(format!("unknown request tag {t}"))),
     };
     r.finish()?;
@@ -780,6 +788,7 @@ mod tests {
                 context: 3,
                 text: String::new(),
             },
+            Request::Reload,
             Request::TestKey { context: 1, event },
             Request::Key {
                 context: 2,

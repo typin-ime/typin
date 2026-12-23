@@ -2,6 +2,7 @@
 //! 候選窗跟隨系統（context.md「Tokens 與元件」），這裡不寫死任何使用者看得到的顏色，
 //! 只有讀不到系統值時才退回 mockup 的 Windows 11 預設值。
 
+use ime_options::{CandidateOrientation, Options};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
     COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
@@ -272,17 +273,11 @@ pub fn effective_dpi(hwnd: HWND, monitor: HMONITOR) -> u32 {
     }
 }
 
-/// 使用者偏好的候選窗方向。M1 沒有設定介面，以登錄值切換：
-/// `HKCU\Software\Typin` 的字串值 `CandidateLayout` 設成 `vertical` 就是直式。
+/// 使用者偏好的候選窗方向。
 pub fn preferred_orientation() -> Orientation {
-    let vertical = CURRENT_USER
-        .open(r"Software\Typin")
-        .and_then(|k| k.get_string("CandidateLayout"))
-        .is_ok_and(|v| v.eq_ignore_ascii_case("vertical"));
-    if vertical {
-        Orientation::Vertical
-    } else {
-        Orientation::Horizontal
+    match Options::default().candidate_layout() {
+        CandidateOrientation::Vertical => Orientation::Vertical,
+        CandidateOrientation::Horizontal => Orientation::Horizontal,
     }
 }
 

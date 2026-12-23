@@ -1,0 +1,121 @@
+//! 使用者選項，存在 `HKCU\Software\Typin`。設定介面寫、TSF 薄殼讀，兩邊都經過這裡，
+//! 所以登錄值的名稱與格式只寫在這個檔案。
+//!
+//! 薄殼在宿主回到前景時重讀，所以改了之後切回正在打字的程式就生效。
+#![cfg(windows)]
+
+use windows_registry::CURRENT_USER;
+
+/// 選項所在的登錄機碼（在 `HKEY_CURRENT_USER` 底下）。
+pub const KEY: &str = r"Software\Typin";
+
+const CANDIDATE_LAYOUT: &str = "CandidateLayout";
+const HALFWIDTH_PUNCTUATION: &str = "HalfWidthPunctuation";
+
+/// 候選窗的排列方向。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CandidateOrientation {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+/// 一個登錄機碼裡的選項。讀不到、沒有設定或值不認得時都是預設值。
+#[derive(Debug, Clone)]
+pub struct Options {
+    key: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self::at(KEY)
+    }
+}
+
+impl Options {
+    /// 使用別的機碼（測試與預覽用），不碰使用者真正的設定。
+    pub fn at(key: impl Into<String>) -> Self {
+        Self { key: key.into() }
+    }
+
+    /// 字串值 `CandidateLayout`：`vertical` 是直式，其他都是橫式。
+    pub fn candidate_layout(&self) -> CandidateOrientation {
+        let vertical = CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_string(CANDIDATE_LAYOUT))
+            .is_ok_and(|v| v.eq_ignore_ascii_case("vertical"));
+        if vertical {
+            CandidateOrientation::Vertical
+        } else {
+            CandidateOrientation::Horizontal
+        }
+    }
+
+    pub fn set_candidate_layout(&self, layout: CandidateOrientation) -> std::io::Result<()> {
+        let value = match layout {
+            CandidateOrientation::Horizontal => "horizontal",
+            CandidateOrientation::Vertical => "vertical",
+        };
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_string(CANDIDATE_LAYOUT, value)?)
+    }
+
+    /// DWORD 值 `HalfWidthPunctuation`：非零時中文模式的部分標點改出半形。
+    pub fn halfwidth_punctuation(&self) -> bool {
+        CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_u32(HALFWIDTH_PUNCTUATION))
+            .is_ok_and(|v| v != 0)
+    }
+
+    pub fn set_halfwidth_punctuation(&self, on: bool) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_u32(HALFWIDTH_PUNCTUATION, on.into())?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempKey(String);
+
+    impl Drop for TempKey {
+        fn drop(&mut self) {
+            let _ = CURRENT_USER.remove_tree(&self.0);
+        }
+    }
+
+    #[test]
+    fn options_have_defaults_and_persist() {
+        let key = TempKey(format!(r"Software\Typin-test-{}", std::process::id()));
+        let options = Options::at(&key.0);
+        assert_eq!(options.candidate_layout(), CandidateOrientation::Horizontal);
+        assert!(!options.halfwidth_punctuation());
+
+        options
+            .set_candidate_layout(CandidateOrientation::Vertical)
+            .unwrap();
+        options.set_halfwidth_punctuation(true).unwrap();
+        // 另一個程序（薄殼）讀到同樣的值；值的格式和 README 手動設定的相同。
+        let shell = Options::at(&key.0);
+        assert_eq!(shell.candidate_layout(), CandidateOrientation::Vertical);
+        assert!(shell.halfwidth_punctuation());
+        let raw = CURRENT_USER.create(&key.0).unwrap();
+        assert_eq!(raw.get_string("CandidateLayout").unwrap(), "vertical");
+        assert_eq!(raw.get_u32("HalfWidthPunctuation").unwrap(), 1);
+
+        options
+            .set_candidate_layout(CandidateOrientation::Horizontal)
+            .unwrap();
+        options.set_halfwidth_punctuation(false).unwrap();
+        assert_eq!(shell.candidate_layout(), CandidateOrientation::Horizontal);
+        assert!(!shell.halfwidth_punctuation());
+
+        // 手動寫了不認得的值就當作沒設定。
+        raw.set_string("CandidateLayout", "diagonal").unwrap();
+        raw.set_string("HalfWidthPunctuation", "yes").unwrap();
+        assert_eq!(shell.candidate_layout(), CandidateOrientation::Horizontal);
+        assert!(!shell.halfwidth_punctuation());
+    }
+}

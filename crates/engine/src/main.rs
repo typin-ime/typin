@@ -108,7 +108,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let symbols = Arc::new(load_symbols(&args.symbols));
     let user_dict: Arc<dyn ime_core::UserDict> =
         Arc::new(ime_learn::UserDictFile::open(&args.user_dict));
-    let packs = Arc::new(ime_learn::PackStore::open(&args.packs_dir));
+    let packs = Arc::new(session::Packs::new(ime_learn::PackStore::open(
+        &args.packs_dir,
+    )));
 
     loop {
         match server.accept() {
@@ -157,7 +159,8 @@ fn describe(req: &ime_protocol::Request) -> String {
         | ime_protocol::Request::Reset { .. }
         | ime_protocol::Request::TestKey { .. }
         | ime_protocol::Request::Key { .. }
-        | ime_protocol::Request::ModeChanged { .. } => format!("{req:?}"),
+        | ime_protocol::Request::ModeChanged { .. }
+        | ime_protocol::Request::Reload => format!("{req:?}"),
     }
 }
 
@@ -167,7 +170,7 @@ fn serve(
     dict: ime_core::BaseDict<'static>,
     symbols: std::sync::Arc<ime_core::SymbolTable>,
     user_dict: std::sync::Arc<dyn ime_core::UserDict>,
-    packs: std::sync::Arc<ime_learn::PackStore>,
+    packs: std::sync::Arc<session::Packs>,
     trace: bool,
 ) {
     use ime_protocol::{Response, recv_request, send_response};

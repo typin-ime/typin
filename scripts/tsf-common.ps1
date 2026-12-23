@@ -8,9 +8,15 @@ $ProfileGuid = '{CBA806E1-1C14-48AB-B35D-5D1584AD0598}'
 $Artifacts = @(
     (Join-Path $Root 'target\release\ime_tsf.dll'),
     (Join-Path $Root 'target\release\ime-engine.exe'),
+    (Join-Path $Root 'settings\target\release\ime-settings.exe'),
     (Join-Path $Root 'data\base.dict'),
-    (Join-Path $Root 'data\symbols.txt')
+    # 詞庫散佈時必須附上授權與出處；設定介面的「關於」也從這裡讀。
+    (Join-Path $Root 'data\base.dict.NOTICE.txt'),
+    (Join-Path $Root 'data\symbols.txt'),
+    (Join-Path $Root 'data\symbols.NOTICE.txt')
 )
+# 開始功能表裡的設定介面，所有使用者共用。
+$SettingsShortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) '輸入法設定.lnk'
 
 function Invoke-Native {
     $exe, $rest = $args

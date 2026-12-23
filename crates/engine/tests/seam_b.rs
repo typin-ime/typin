@@ -558,6 +558,39 @@ fn phrase_pack_applies_to_new_contexts_while_enabled() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn reload_switches_packs_in_contexts_that_are_already_open() {
+    let dict = test_dict();
+    let dir = std::env::temp_dir().join(unique("reload"));
+    let packs = dir.join("packs");
+    std::fs::create_dir_all(&packs).unwrap();
+    std::fs::write(packs.join("test.txt"), "郝橋 ㄏㄠˇ ㄑㄧㄠˊ\n").unwrap();
+    let store = ime_learn::PackStore::open(&packs);
+    let engine = Engine::start_with_user_dict(&dict, &dir.join("user_dict.txt"));
+    let mut typing = engine.session();
+    assert_eq!(type_sentence(&mut typing, "cl3ful6"), "好ㄑㄧㄠˊ");
+
+    // 設定介面是另一條連線，不必建立輸入情境。
+    let mut settings = engine.connect();
+    settings.handshake().unwrap();
+    store.set_enabled("test", true).unwrap();
+    assert_eq!(settings.call(&Request::Reload).unwrap(), Response::Ok);
+    assert_eq!(type_sentence(&mut typing, "cl3ful6"), "郝橋");
+
+    // 正在組的字不會中途改變，送出之後才換。
+    for ch in "cl3ful".chars() {
+        key(&mut typing, Key::Char(ch));
+    }
+    store.set_enabled("test", false).unwrap();
+    assert_eq!(settings.call(&Request::Reload).unwrap(), Response::Ok);
+    assert_eq!(type_sentence(&mut typing, "6"), "郝橋");
+    assert_eq!(type_sentence(&mut typing, "cl3ful6"), "好ㄑㄧㄠˊ");
+
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// 打一句（先送周邊文字）後結束引擎，回傳它寫到 stderr 的紀錄。
 fn stderr_after_typing(extra: &[&str]) -> String {
     let dict = test_dict();

@@ -8,3 +8,7 @@
 *.arpa
 .venv/
 __pycache__/
+/settings/target
+/settings/gen
+/settings/node_modules
+/settings/web/js

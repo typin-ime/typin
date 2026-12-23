@@ -1,0 +1,240 @@
+//! 設定介面（ADR 0011）。
+//!
+//! 用法：`ime-settings [--dict PATH] [--user-dict PATH] [--pipe NAME] [--options-key KEY]`。
+//! 預設值和引擎相同：基礎詞庫在執行檔旁，使用者詞庫在 `%APPDATA%\Typin`，主題詞庫在它旁邊。
+//! 改動直接寫進引擎與薄殼會讀的檔案與登錄值；這個程式不連網（ADR 0007）。
+#![windows_subsystem = "windows"]
+
+mod about;
+mod import;
+mod packs;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use ime_core::BaseDict;
+use ime_learn::PackStore;
+use ime_options::{CandidateOrientation, Options};
+use ime_protocol::client::{Client, Handshake};
+use ime_protocol::{Request, Response};
+use ime_tools::g2p::G2p;
+use serde::{Deserialize, Serialize};
+use tauri::{Manager, State};
+
+/// 所有指令共用的狀態。
+struct App {
+    dict: PathBuf,
+    user_dict: PathBuf,
+    pipe: String,
+    options: Options,
+    store: PackStore,
+    g2p: OnceLock<G2p>,
+    /// 正在確認注音的匯入。
+    draft: Mutex<Option<import::Draft>>,
+    /// 改主題詞庫（含通知引擎）一次只做一件；指令在不同執行緒上跑，同時改會互相蓋掉。
+    changing: Mutex<()>,
+}
+
+impl App {
+    fn from_args() -> Result<Self, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut dict = exe.with_file_name("base.dict");
+        let mut user_dict = ime_learn::default_user_dict_path();
+        let mut pipe = ime_protocol::client::pipe_name();
+        let mut options = Options::default();
+        let mut args = std::env::args().skip(1);
+        while let Some(flag) = args.next() {
+            let value = args.next().ok_or_else(|| format!("{flag} 需要一個值"))?;
+            match flag.as_str() {
+                "--dict" => dict = value.into(),
+                "--user-dict" => user_dict = Some(value.into()),
+                "--pipe" => pipe = value,
+                "--options-key" => options = Options::at(value),
+                _ => return Err(format!("不認得的參數 {flag}")),
+            }
+        }
+        let user_dict = user_dict.ok_or("找不到 %APPDATA%，請用 --user-dict 指定使用者詞庫")?;
+        let store = PackStore::open(ime_learn::packs_dir_beside(&user_dict));
+        Ok(Self {
+            dict,
+            user_dict,
+            pipe,
+            options,
+            store,
+            g2p: OnceLock::new(),
+            draft: Mutex::default(),
+            changing: Mutex::default(),
+        })
+    }
+
+    /// 標注音要用的詞典；第一次匯入時才載入。
+    fn g2p(&self) -> Result<&G2p, String> {
+        if let Some(g2p) = self.g2p.get() {
+            return Ok(g2p);
+        }
+        let missing = |e: &dyn std::fmt::Display| {
+            format!("讀不到基礎詞庫，無法標注音（{}：{e}）", self.dict.display())
+        };
+        let bytes = std::fs::read(&self.dict).map_err(|e| missing(&e))?;
+        let dict = BaseDict::from_bytes(&bytes).map_err(|e| missing(&e))?;
+        Ok(self.g2p.get_or_init(|| G2p::from_base(&dict)))
+    }
+
+    /// 請引擎重新讀取主題詞庫。引擎沒在跑就不必通知：它啟動時會讀到新的。
+    /// 其他失敗回傳要告訴使用者的話；檔案已經存好，最晚下一個輸入框就會生效。
+    fn reload_engine(&self) -> Option<String> {
+        match self.send_reload() {
+            Ok(()) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => Some("已儲存，但輸入法沒有回應；切到別的輸入框後才會生效".into()),
+        }
+    }
+
+    fn send_reload(&self) -> std::io::Result<()> {
+        // 引擎會先讀完檔案才回應，所以等久一點。
+        let mut client = Client::connect(&self.pipe, Duration::from_millis(100))?
+            .with_timeout(Some(Duration::from_secs(5)));
+        match client.handshake()? {
+            Handshake::Ready { .. } => {}
+            other => return Err(std::io::Error::other(format!("{other:?}"))),
+        }
+        match client.call(&Request::Reload)? {
+            Response::Ok => Ok(()),
+            other => Err(std::io::Error::other(format!("{other:?}"))),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+enum Layout {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OptionValues {
+    candidate_layout: Layout,
+    halfwidth_punctuation: bool,
+}
+
+#[tauri::command(async)]
+fn options(app: State<App>) -> OptionValues {
+    OptionValues {
+        candidate_layout: match app.options.candidate_layout() {
+            CandidateOrientation::Horizontal => Layout::Horizontal,
+            CandidateOrientation::Vertical => Layout::Vertical,
+        },
+        halfwidth_punctuation: app.options.halfwidth_punctuation(),
+    }
+}
+
+#[tauri::command(async)]
+fn set_candidate_layout(app: State<App>, layout: Layout) -> Result<(), String> {
+    let layout = match layout {
+        Layout::Horizontal => CandidateOrientation::Horizontal,
+        Layout::Vertical => CandidateOrientation::Vertical,
+    };
+    let saved = app.options.set_candidate_layout(layout);
+    saved.map_err(|e| not_saved(&e))
+}
+
+#[tauri::command(async)]
+fn set_halfwidth_punctuation(app: State<App>, on: bool) -> Result<(), String> {
+    let saved = app.options.set_halfwidth_punctuation(on);
+    saved.map_err(|e| not_saved(&e))
+}
+
+fn not_saved(e: &dyn std::fmt::Display) -> String {
+    format!("沒有存成功：{e}")
+}
+
+/// 可以用系統預設程式打開的東西。畫面只能從這裡挑，不能給任意路徑或網址。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+enum Target {
+    /// 放基礎詞庫等資料檔的資料夾。
+    DataFolder,
+    UserDict,
+    Pack {
+        id: String,
+    },
+    Source,
+    Issues,
+}
+
+const REPOSITORY: &str = "https://github.com/typin-ime/typin";
+
+#[tauri::command(async)]
+fn open(app: State<App>, target: Target) -> Result<(), String> {
+    let path = |path: &Path| {
+        tauri_plugin_opener::open_path(path, None::<&str>)
+            .map_err(|e| format!("打不開 {}：{e}", path.display()))
+    };
+    let url = |url: &str| {
+        tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| format!("打不開 {url}：{e}"))
+    };
+    match target {
+        Target::DataFolder => path(app.dict.parent().unwrap_or(Path::new("."))),
+        Target::UserDict if app.user_dict.exists() => path(&app.user_dict),
+        Target::UserDict => {
+            Err("你還沒有加過詞。打字時按 Ctrl＋2 到 9 就能加詞，之後可以在這裡看到".into())
+        }
+        Target::Pack { id } => path(&packs::find(&app.store, &id).map(|p| app.store.path(&p.id))?),
+        Target::Source => url(REPOSITORY),
+        Target::Issues => url(&format!("{REPOSITORY}/issues/new")),
+    }
+}
+
+fn main() {
+    let app = match App::from_args() {
+        Ok(app) => app,
+        Err(e) => {
+            eprintln!("ime-settings: {e}");
+            std::process::exit(2);
+        }
+    };
+    // 上次移除的主題詞庫已經沒有「復原」可按了。
+    let purge = PackStore::open(ime_learn::packs_dir_beside(&app.user_dict));
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .manage(app)
+        .setup(move |_| {
+            // 第二個實例走不到這裡，不會刪掉第一個還能復原的檔案。
+            purge.purge_removed();
+            Ok(())
+        })
+        .on_page_load(|webview, payload| {
+            // 畫好才顯示，深色模式開啟時不會先閃一片白。
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                let _ = webview.window().show();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            options,
+            set_candidate_layout,
+            set_halfwidth_punctuation,
+            open,
+            about::about,
+            about::notice,
+            packs::packs,
+            packs::set_pack_enabled,
+            packs::remove_pack,
+            packs::restore_pack,
+            import::choose_import,
+            import::choose_column,
+            import::review_pack,
+            import::confirm_readings,
+            import::discard_draft,
+        ])
+        .run(tauri::generate_context!())
+        .expect("failed to start the settings window");
+}

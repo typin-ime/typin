@@ -3,9 +3,10 @@
 //! 這裡不碰 pipe，只把 [`Request`] 變成 [`Response`]，讓協定邏輯可以直接測試。
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
-use ime_core::{Composer, Dictionary, Reranker, SymbolTable, UserDict};
+use ime_core::{Composer, Dictionary, Reranker, SymbolTable, UserDict, UserDictData};
 use ime_learn::PackStore;
 use ime_protocol::{self as proto, ContextId, Request, Response, VERSION};
 
@@ -18,15 +19,48 @@ pub enum Flow {
     Close,
 }
 
+/// 所有連線共用的主題詞庫。
+///
+/// [`reload`](Self::reload) 在收到請求的那條連線上讀檔，打字的連線只比較一個編號，
+/// 所以重新載入大的主題詞庫也不會卡住按鍵。
+pub struct Packs {
+    store: PackStore,
+    generation: AtomicU64,
+    reloaded: RwLock<Vec<Arc<UserDictData>>>,
+}
+
+impl Packs {
+    pub fn new(store: PackStore) -> Self {
+        Self {
+            store,
+            generation: AtomicU64::new(0),
+            reloaded: RwLock::default(),
+        }
+    }
+
+    fn reload(&self) {
+        // 讀檔也在鎖裡：兩個同時的重新載入不會讓較舊的結果蓋掉較新的。
+        let mut reloaded = self.reloaded.write().expect("phrase packs lock");
+        *reloaded = self.store.enabled();
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// 一個輸入情境，以及它掛著的是第幾次載入的主題詞庫。
+struct Context<D> {
+    composer: Composer<D>,
+    generation: u64,
+}
+
 pub struct Session<D> {
     dict: D,
     symbols: Arc<SymbolTable>,
     user_dict: Arc<dyn UserDict>,
-    /// 主題詞庫；每個輸入情境建立時掛上當下開啟的那些。
-    packs: Arc<PackStore>,
+    /// 主題詞庫；每個輸入情境建立時掛上當下開啟的那些，重新載入後在下一次開始組字時換上。
+    packs: Arc<Packs>,
     reranker: Arc<dyn Reranker>,
     greeted: bool,
-    contexts: HashMap<ContextId, Composer<D>>,
+    contexts: HashMap<ContextId, Context<D>>,
 }
 
 impl<D: Dictionary + Copy> Session<D> {
@@ -36,7 +70,7 @@ impl<D: Dictionary + Copy> Session<D> {
             dict,
             Arc::new(SymbolTable::default()),
             Arc::new(ime_core::NoopUserDict::default()),
-            Arc::new(PackStore::open("no-packs-in-tests")),
+            Arc::new(Packs::new(PackStore::open("no-packs-in-tests"))),
             Arc::new(ime_core::NoopReranker),
         )
     }
@@ -45,7 +79,7 @@ impl<D: Dictionary + Copy> Session<D> {
         dict: D,
         symbols: Arc<SymbolTable>,
         user_dict: Arc<dyn UserDict>,
-        packs: Arc<PackStore>,
+        packs: Arc<Packs>,
         reranker: Arc<dyn Reranker>,
     ) -> Self {
         Self {
@@ -81,16 +115,21 @@ impl<D: Dictionary + Copy> Session<D> {
         let resp = match req {
             Request::Hello { .. } => Response::Error("already greeted".into()),
             Request::CreateContext { context } => {
+                let generation = self.packs.generation.load(Ordering::Acquire);
                 let mut composer = Composer::with_resources(
                     self.dict,
                     Arc::clone(&self.symbols),
                     Arc::clone(&self.user_dict),
                 )
                 .with_reranker(Arc::clone(&self.reranker));
-                for pack in self.packs.enabled() {
-                    composer = composer.with_phrase_pack(pack);
-                }
-                self.contexts.insert(context, composer);
+                composer.set_phrase_packs(self.packs.store.enabled());
+                self.contexts.insert(
+                    context,
+                    Context {
+                        composer,
+                        generation,
+                    },
+                );
                 Response::Ok
             }
             Request::DestroyContext { context } => {
@@ -99,39 +138,51 @@ impl<D: Dictionary + Copy> Session<D> {
             }
             Request::Reset { context } => match self.contexts.get_mut(&context) {
                 Some(c) => {
-                    c.reset();
+                    c.composer.reset();
                     Response::Ok
                 }
                 None => unknown(context),
             },
             Request::TestKey { context, event } => match self.contexts.get(&context) {
                 Some(c) => Response::TestKey {
-                    accepted: c.accepts(core_event(event)),
+                    accepted: c.composer.accepts(core_event(event)),
                 },
                 None => unknown(context),
             },
             Request::Key { context, event } => match self.contexts.get_mut(&context) {
+                Some(c) => {
+                    let generation = self.packs.generation.load(Ordering::Acquire);
+                    if c.generation != generation && c.composer.is_empty() {
+                        let packs = self.packs.reloaded.read().expect("phrase packs lock");
+                        c.composer.set_phrase_packs(packs.clone());
+                        c.generation = generation;
+                    }
+                    let effects = c.composer.key(core_event(event));
+                    Response::Effects(effects.into_iter().map(wire_effect).collect())
+                }
+                None => unknown(context),
+            },
+            Request::ModeChanged { context } => match self.contexts.get_mut(&context) {
                 Some(c) => Response::Effects(
-                    c.key(core_event(event))
+                    c.composer
+                        .mode_changed()
                         .into_iter()
                         .map(wire_effect)
                         .collect(),
                 ),
                 None => unknown(context),
             },
-            Request::ModeChanged { context } => match self.contexts.get_mut(&context) {
-                Some(c) => {
-                    Response::Effects(c.mode_changed().into_iter().map(wire_effect).collect())
-                }
-                None => unknown(context),
-            },
             Request::SurroundingText { context, text } => match self.contexts.get_mut(&context) {
                 Some(c) => {
-                    c.set_surrounding_text(&text);
+                    c.composer.set_surrounding_text(&text);
                     Response::Ok
                 }
                 None => unknown(context),
             },
+            Request::Reload => {
+                self.packs.reload();
+                Response::Ok
+            }
         };
         (resp, Flow::Continue)
     }
@@ -348,7 +399,7 @@ mod tests {
             BaseDict::from_bytes(&bytes).unwrap(),
             Arc::new(SymbolTable::default()),
             Arc::new(ime_core::NoopUserDict::default()),
-            Arc::new(PackStore::open("no-packs-in-tests")),
+            Arc::new(Packs::new(PackStore::open("no-packs-in-tests"))),
             reranker.clone(),
         );
         s.handle(Request::Hello { version: VERSION });

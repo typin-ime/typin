@@ -23,6 +23,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            settings
       - name: 格式
         run: cargo fmt --all --check
       - name: clippy
@@ -33,3 +37,10 @@ jobs:
       - name: 引擎不依賴網路 crate（ADR 0007）
         shell: pwsh
         run: ./scripts/check-engine-offline.ps1
+      - name: 設定介面（型別檢查、格式、clippy）
+        # 獨立 workspace（Tauri）；畫面的 TypeScript 要先編好，Rust 端才能打包它。
+        run: |
+          npm ci --prefix settings
+          npm run build --prefix settings
+          cargo fmt --manifest-path settings/Cargo.toml --check
+          cargo clippy --manifest-path settings/Cargo.toml --all-targets

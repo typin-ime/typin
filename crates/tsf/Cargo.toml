@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ime-protocol.workspace = true
+ime-options.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.101.0"

@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
+use ime_options::Options;
 use ime_protocol::{CandidateList, Effect, Preedit};
 use windows::Win32::Foundation::{E_INVALIDARG, FALSE, LPARAM, POINT, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -44,7 +45,6 @@ use crate::mode;
 use crate::password;
 use crate::pill::Pill;
 use crate::present::{self, Bounds, Marks};
-use crate::settings;
 use crate::surrounding;
 use crate::ui_element::UiElementController;
 
@@ -346,7 +346,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             s.cookies = cookies;
             s.english = english;
             s.fullwidth = fullwidth;
-            s.halfwidth_punctuation = settings::halfwidth_punctuation();
+            s.halfwidth_punctuation = Options::default().halfwidth_punctuation();
             s.password = hwnd_password;
             s.compartment = compartment;
             s.fullwidth_compartment = fullwidth_compartment;
@@ -394,7 +394,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             if let Some(slot) = &s.fullwidth_compartment {
                 s.fullwidth = mode::read(&slot.compartment);
             }
-            s.halfwidth_punctuation = settings::halfwidth_punctuation();
+            s.halfwidth_punctuation = Options::default().halfwidth_punctuation();
         });
         self.check_password(self.focused_context(), false);
         self.sync_standard_compartments();

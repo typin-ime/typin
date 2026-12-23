@@ -163,3 +163,14 @@ cargo run --release -p ime-bench -- oracle --n 50 --out data/bench/oracle.json
 ```
 
 列出正確句子落在解碼器前 N 名之內的比例（oracle 正確率），以及不在前 N 名的原因（分數輸了、被候選上限裁掉、詞庫查不到）。用來判斷該改打分還是該修網格；第一次的結果與結論見 [docs/experiments/2026-12-19-nbest-ceiling.md](../docs/experiments/2026-12-19-nbest-ceiling.md)。
+
+## 用外部模型重排
+
+`nbest` 匯出每一句的前 N 名候選句，外部模型打分後，`rerank` 依分數選出首選，存成和 `run` 同格式的結果檔，可以直接用 `diff` 做配對檢定。大模型老師就是這樣評選的，完整指令見 [docs/experiments/2026-12-23-teacher-selection.md](../docs/experiments/2026-12-23-teacher-selection.md)。
+
+```powershell
+cargo run --release -p ime-bench -- nbest --n 20 --out data/bench/nbest.jsonl
+cargo run --release -p ime-bench -- rerank --nbest data/bench/nbest.jsonl --scores data/bench/scores.jsonl --weight 0.8 --out data/bench/reranked.json
+```
+
+分數檔一行一句：`{"id": "句子編號", "scores": {"候選句": 對數機率}}`，用自然對數。`--weight` 是 n-gram 分數的權重（預設 0，只看外部模型），可以重複指定來一次比較多個值。結果檔沒有按鍵，延遲欄都是 0。

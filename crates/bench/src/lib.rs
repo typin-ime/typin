@@ -5,6 +5,7 @@
 pub mod config;
 pub mod oracle;
 pub mod paired;
+pub mod rerank;
 pub mod run;
 
 /// 預設的評測句位置：人工校對的黃金集放在 repo 裡，自動標註集由 ime-tools 產生在 data/。
@@ -29,5 +30,34 @@ pub fn write_result(
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(path, serde_json::to_string_pretty(result)?)?;
+    Ok(())
+}
+
+/// 讀取 JSONL：一行一筆，略過空行。
+pub fn read_jsonl<T: serde::de::DeserializeOwned>(path: &str) -> Result<Vec<T>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(i, line)| {
+            serde_json::from_str(line).map_err(|e| format!("{path} 第 {} 行: {e}", i + 1))
+        })
+        .collect()
+}
+
+/// 寫出 JSONL，必要時建立資料夾。
+pub fn write_jsonl(
+    path: &str,
+    rows: &[impl serde::Serialize],
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(dir) = std::path::Path::new(path).parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut out = String::new();
+    for row in rows {
+        out.push_str(&serde_json::to_string(row)?);
+        out.push('\n');
+    }
+    std::fs::write(path, out)?;
     Ok(())
 }

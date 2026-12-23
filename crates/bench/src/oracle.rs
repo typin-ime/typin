@@ -10,7 +10,7 @@
 //! - `missing`：詞庫查不到某個字的這個讀音（缺讀音、評測句標錯，或字形不同，例如床／牀）
 
 use ime_core::Dictionary;
-use ime_core::decoder::{Lattice, MAX_PHRASES_PER_SPAN};
+use ime_core::decoder::{Hypothesis, Lattice, MAX_PHRASES_PER_SPAN};
 use ime_core::gold::{Sentence, Status};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -83,12 +83,17 @@ struct Analysis {
     gap_log10: Option<f64>,
 }
 
-fn analyze(dict: &impl Dictionary, s: &Sentence, max_n: usize) -> Analysis {
+/// 一句的詞網格與前 `n` 名整句，第一名和組字狀態機的首選一致。
+pub(crate) fn ranked_n_best(
+    dict: &impl Dictionary,
+    s: &Sentence,
+    n: usize,
+) -> (Lattice, Vec<Hypothesis>) {
     let mut lattice = Lattice::new();
     for &syl in &s.syllables {
         lattice.push(dict, syl);
     }
-    let mut hyps = lattice.n_best(dict, max_n);
+    let mut hyps = lattice.n_best(dict, n);
     // 分數平手時，N-best 與首選（Viterbi）可能挑不同的句子；把首選排到平手者的最前面，
     // oracle @1 才會等於 `ime-bench run` 的首選正確率。
     let best: String = lattice.best().iter().map(|s| s.text.as_str()).collect();
@@ -99,6 +104,11 @@ fn analyze(dict: &impl Dictionary, s: &Sentence, max_n: usize) -> Analysis {
         let h = hyps.remove(i);
         hyps.insert(0, h);
     }
+    (lattice, hyps)
+}
+
+fn analyze(dict: &impl Dictionary, s: &Sentence, max_n: usize) -> Analysis {
+    let (lattice, hyps) = ranked_n_best(dict, s, max_n);
     let got = hyps.first().map(|h| h.text()).unwrap_or_default();
     let rank = hyps.iter().position(|h| h.text() == s.text).map(|i| i + 1);
     let gold_score = lattice.path_score(dict, &s.text);

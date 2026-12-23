@@ -10,10 +10,14 @@
 //! - `diff <前次.json> <這次.json>`：比較兩次評測結果，各子集分開做配對檢定
 //! - `oracle [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <最大名次>] [--out <結果.json>]`：
 //!   選字天花板實驗，正確句子在 N-best 中的名次
+//! - `nbest [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <名次>] --out <nbest.jsonl>`：
+//!   匯出每一句的前 N 名候選句，給外部模型打分
+//! - `rerank --nbest <nbest.jsonl> --scores <分數.jsonl> [--n <名次>] [--weight <n-gram 權重>]... [--out <結果.json>]`：
+//!   用外部模型的分數重排；多個 `--weight` 會各報一次
 
 use ime_bench::config::EngineConfig;
 use ime_bench::run::RunResult;
-use ime_bench::{DEFAULT_GOLD, read_result, run, write_result};
+use ime_bench::{DEFAULT_GOLD, read_jsonl, read_result, rerank, run, write_jsonl, write_result};
 use ime_core::gold::Sentence;
 use ime_core::{
     BaseDict, Composer, Dictionary, Effect, Key, KeyResult, Syllable, SyllableEditor, Variant,
@@ -28,7 +32,9 @@ const USAGE: &str = "usage:
   ime-bench run [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--show <錯例數>]
   ime-bench compare [--dict <詞庫檔>] [--before <組態.json>] [--after <組態.json>] [--gold <檔案或資料夾>]... [--out-before <結果.json>] [--out-after <結果.json>]
   ime-bench diff <前次.json> <這次.json>
-  ime-bench oracle [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <最大名次>] [--out <結果.json>] [--show <錯例數>]";
+  ime-bench oracle [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <最大名次>] [--out <結果.json>] [--show <錯例數>]
+  ime-bench nbest [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <名次>] --out <nbest.jsonl>
+  ime-bench rerank --nbest <nbest.jsonl> --scores <分數.jsonl> [--n <名次>] [--weight <n-gram 權重>]... [--out <結果.json>]";
 const DEFAULT_DICT: &str = "data/base.dict";
 /// `compare` 預設只看黃金集：「不得變錯」閘門以黃金集把關（ADR 0008 再補充）。
 const COMPARE_GOLD: &str = "gold";
@@ -49,6 +55,8 @@ fn main() -> ExitCode {
             Ok(false) => return ExitCode::FAILURE,
             Err(e) => Err(e),
         },
+        Some("nbest") => nbest_export(&args[1..]),
+        Some("rerank") => rerank_bench(&args[1..]),
         Some("oracle") => oracle_bench(&args[1..]),
         Some("diff") => match &args[1..] {
             [old, new] => diff_files(old, new),
@@ -261,6 +269,91 @@ fn oracle_bench(args: &[String]) -> Result<(), Error> {
     if let Some(path) = &out {
         write_result(path, &result)?;
         println!("結果已存到 {path}");
+    }
+    Ok(())
+}
+
+/// 匯出 N-best，給外部模型打分。
+fn nbest_export(args: &[String]) -> Result<(), Error> {
+    let mut dict_path = DEFAULT_DICT.to_owned();
+    let mut gold: Vec<String> = Vec::new();
+    let mut n = 20usize;
+    let mut out = None;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?
+            .clone();
+        match flag.as_str() {
+            "--dict" => dict_path = value,
+            "--gold" => gold.push(value),
+            "--n" => n = value.parse().map_err(|_| format!("--n: {value}"))?,
+            "--out" => out = Some(value),
+            _ => return Err(format!("unknown flag {flag}\n{USAGE}").into()),
+        }
+    }
+    let out = out.ok_or_else(|| format!("nbest 需要 --out\n{USAGE}"))?;
+    let (sentences, _) = load_sentences(&gold, &DEFAULT_GOLD)?;
+    let map = map_dict(&dict_path)?;
+    let entries = rerank::export(&BaseDict::from_bytes(&map)?, &sentences, n);
+    write_jsonl(&out, &entries)?;
+    let candidates: usize = entries.iter().map(|e| e.candidates.len()).sum();
+    println!("{} 句、{candidates} 個候選句已存到 {out}", entries.len());
+    Ok(())
+}
+
+/// 用外部模型的分數重排 N-best。
+fn rerank_bench(args: &[String]) -> Result<(), Error> {
+    let mut nbest = None;
+    let mut scores = None;
+    let mut n = 20usize;
+    let mut weights: Vec<f64> = Vec::new();
+    let mut out = None;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?
+            .clone();
+        match flag.as_str() {
+            "--nbest" => nbest = Some(value),
+            "--scores" => scores = Some(value),
+            "--n" => n = value.parse().map_err(|_| format!("--n: {value}"))?,
+            "--weight" => weights.push(value.parse().map_err(|_| format!("--weight: {value}"))?),
+            "--out" => out = Some(value),
+            _ => return Err(format!("unknown flag {flag}\n{USAGE}").into()),
+        }
+    }
+    let (Some(nbest), Some(scores_path)) = (nbest, scores) else {
+        return Err(format!("rerank 需要 --nbest 與 --scores\n{USAGE}").into());
+    };
+    if weights.is_empty() {
+        weights.push(0.0);
+    }
+    if out.is_some() && weights.len() > 1 {
+        return Err("--out 只能搭配一個 --weight".into());
+    }
+    let entries: Vec<rerank::NbestEntry> = read_jsonl(&nbest)?;
+    let scores: Vec<rerank::ScoreEntry> = read_jsonl(&scores_path)?;
+    for w in weights {
+        let mut result = rerank::rerank(&entries, &scores, n, w)?;
+        for (name, m) in &result.subsets {
+            println!(
+                "N = {n}、n-gram 權重 {w}　{}：首選正確率 {:.2}%（{}/{}）、字錯誤率 {:.2}%",
+                run::subset_label(name),
+                m.sentence_accuracy * 100.0,
+                m.correct,
+                m.sentences,
+                m.cer * 100.0
+            );
+        }
+        if let Some(path) = &out {
+            result.engine =
+                format!("rerank n={n} ngram-weight={w} nbest={nbest} scores={scores_path}");
+            write_result(path, &result)?;
+            println!("結果已存到 {path}");
+        }
     }
     Ok(())
 }

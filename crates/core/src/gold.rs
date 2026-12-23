@@ -29,6 +29,18 @@ impl Status {
     }
 }
 
+impl std::str::FromStr for Status {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "verified" => Ok(Status::Verified),
+            "auto" => Ok(Status::Auto),
+            other => Err(format!("unknown status {other:?}")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sentence {
     pub id: String,
@@ -92,11 +104,7 @@ pub fn parse(text: &str) -> Result<Vec<Sentence>, ParseError> {
                 fields.len()
             )));
         }
-        let status = match fields[1] {
-            "verified" => Status::Verified,
-            "auto" => Status::Auto,
-            other => return Err(error(format!("unknown status {other:?}"))),
-        };
+        let status = fields[1].parse().map_err(error)?;
         let syllables = fields[3]
             .split_whitespace()
             .map(|s| s.parse().map_err(|e| error(format!("{s}: {e}"))))

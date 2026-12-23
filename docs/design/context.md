@@ -1,4 +1,4 @@
-# 設計情境：Typin 注音（repo 代號 typin）
+# 設計情境：Typin 注音
 
 這個專案的設計情境。和 `decisions.md` 一起讀；無障礙與平台的硬規範優先。
 

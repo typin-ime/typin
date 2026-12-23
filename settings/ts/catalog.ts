@@ -175,7 +175,7 @@ export const pages: Page[] = [
             icon: 0xe8c1,
             title: "模糊音",
             description: "把容易混淆的音當成同一個音，例如ㄣ與ㄥ",
-            caution: "開啟反而可能選錯字",
+            caution: "可能降低選字準確度",
             control: fuzzyControl,
           },
         ],

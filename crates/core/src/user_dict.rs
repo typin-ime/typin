@@ -7,8 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 
-use crate::decoder::{best_as_phrase_score, phrase_score};
+use crate::decoder::{
+    best_as_phrase_score, combination_score_after, phrase_score, phrase_score_after,
+};
 use crate::dict::{BigramRange, Choice, Dictionary, Phrase, Variant, WordId};
+use crate::learned::{Learned, Observation};
 use crate::syllable::{Syllable, Tone};
 
 /// 使用者詞的 `WordId` 起始值（避開基礎詞庫的連續編號，且不參與基礎 bigram）。
@@ -187,6 +190,14 @@ pub trait UserDict: Send + Sync + std::fmt::Debug {
 
     /// 隱藏基礎詞。回傳是否造成變更。
     fn hide_phrase(&self, syllables: &[Syllable], text: &str) -> bool;
+
+    /// 目前從明確信號學到的偏好。預設不學習。
+    fn learned(&self) -> Arc<Learned> {
+        Arc::default()
+    }
+
+    /// 從一次送出學習。
+    fn learn(&self, _observations: &[Observation]) {}
 }
 
 /// 空的預設實作，不記錄任何詞。
@@ -217,6 +228,7 @@ impl UserDict for NoopUserDict {
 #[derive(Debug, Default)]
 pub struct MemoryUserDict {
     inner: RwLock<Arc<UserDictData>>,
+    learned: RwLock<Arc<Learned>>,
 }
 
 impl MemoryUserDict {
@@ -227,7 +239,20 @@ impl MemoryUserDict {
     pub fn from_data(data: UserDictData) -> Self {
         Self {
             inner: RwLock::new(Arc::new(data)),
+            learned: RwLock::default(),
         }
+    }
+
+    /// 讓時間過 `days` 天：學到的偏好跟著衰減。
+    pub fn pass_days(&self, days: u32) {
+        let mut guard = self.learned.write().expect("learned lock");
+        let today = guard.today() + days;
+        Arc::make_mut(&mut guard).set_today(today);
+    }
+
+    fn forget(&self, syllables: &[Syllable], text: &str) {
+        let mut guard = self.learned.write().expect("learned lock");
+        Arc::make_mut(&mut guard).forget(syllables, text);
     }
 
     fn mutate(&self, f: impl FnOnce(&mut UserDictData) -> bool) -> bool {
@@ -251,11 +276,22 @@ impl UserDict for MemoryUserDict {
     }
 
     fn remove_phrase(&self, syllables: &[Syllable], text: &str) -> bool {
+        self.forget(syllables, text);
         self.mutate(|d| d.remove_added(syllables, text))
     }
 
     fn hide_phrase(&self, syllables: &[Syllable], text: &str) -> bool {
+        self.forget(syllables, text);
         self.mutate(|d| d.insert_hidden(syllables.to_vec(), text.to_owned()))
+    }
+
+    fn learned(&self) -> Arc<Learned> {
+        Arc::clone(&self.learned.read().expect("learned lock"))
+    }
+
+    fn learn(&self, observations: &[Observation]) {
+        let mut guard = self.learned.write().expect("learned lock");
+        Arc::make_mut(&mut guard).learn(observations);
     }
 }
 
@@ -271,8 +307,10 @@ pub const MAX_LAYERS: usize = ((u32::MAX - USER_WORD_ID_BASE) / LAYER_ID_SPAN + 
 pub struct DictLayers {
     /// 主題詞庫，由下而上。
     pub packs: Vec<Arc<UserDictData>>,
-    /// 使用者層，在所有主題詞庫之上。
+    /// 使用者層的自訂詞與隱藏的詞，在所有主題詞庫之上。
     pub user: Arc<UserDictData>,
+    /// 使用者層學到的偏好，在最上面；只改變既有詞的先後，不會多出詞來。
+    pub learned: Arc<Learned>,
 }
 
 /// 依序把各層詞庫以有上限的加分疊加在唯讀基礎模型之上（ADR 0006、0012）：
@@ -289,8 +327,13 @@ pub struct LayeredDict<'a, D> {
 impl<'a, D> LayeredDict<'a, D> {
     /// 只有使用者層。
     pub fn new(base: &'a D, user: Arc<UserDictData>) -> Self {
-        let packs = Vec::new();
-        Self::stacked(base, DictLayers { packs, user })
+        Self::stacked(
+            base,
+            DictLayers {
+                user,
+                ..DictLayers::default()
+            },
+        )
     }
 
     /// 疊上主題詞庫與使用者層。
@@ -308,6 +351,11 @@ impl<'a, D> LayeredDict<'a, D> {
         let idx = data.word_id(text).0 - USER_WORD_ID_BASE;
         debug_assert!(idx < LAYER_ID_SPAN, "layer word index overflow");
         WordId(USER_WORD_ID_BASE + layer as u32 * LAYER_ID_SPAN + idx)
+    }
+
+    /// 使用者最近比較常手動選這個詞的程度；0 是沒有偏好。只給候選窗排序用，不影響首選。
+    pub(crate) fn favor(&self, reading: &[Syllable], text: &str) -> f32 {
+        self.layers.learned.favor(reading, text)
     }
 }
 
@@ -449,9 +497,59 @@ fn apply_user<'s>(
     out
 }
 
+/// 學到的詞原本是 `own` 分、最好的同音選擇是 `rival` 分時的加分：完全採用時比它高
+/// [`USER_BOOST`]，這也是上限；偏好淡掉時依比例減少。本來就排第一的詞不加分，以免改掉鄰近的斷詞。
+fn learned_bonus(own: f64, rival: f64, strength: f32) -> f64 {
+    if own >= rival {
+        return 0.0;
+    }
+    f64::from(strength) * (rival + f64::from(USER_BOOST) - own)
+}
+
+/// 把學到的偏好疊在其他各層的結果 `below` 之上。
+///
+/// 單字太依賴前後文（他／她、在／再），不管前文的偏好只用在兩個音節以上的詞；單字只靠
+/// [`Dictionary::context_bonus`]。
+fn apply_learned<'s>(
+    dict: &impl Dictionary,
+    learned: &Learned,
+    syllables: &[Syllable],
+    below: Vec<Phrase<'s>>,
+) -> Vec<Phrase<'s>> {
+    if learned.is_empty() || syllables.len() < 2 {
+        return below;
+    }
+    let Some((at, strength)) = below
+        .iter()
+        .map(|p| learned.strength_anywhere(syllables, p.text))
+        .enumerate()
+        .find(|(_, strength)| *strength > 0.0)
+    else {
+        return below;
+    };
+    let mut out = below;
+    let own = phrase_score(&out[at]);
+    // 較短的詞組合起來更好時也要勝過它，否則手動選了「雨水」下次還是「與水」。
+    let rival = out
+        .iter()
+        .map(phrase_score)
+        .fold(best_as_phrase_score(dict, syllables), f64::max);
+    let bonus = learned_bonus(own, rival, strength);
+    if bonus > 0.0 {
+        out[at].log_prob = (own + bonus) as f32;
+        out[at].variant = Variant::Primary;
+        out.sort_by(|a, b| phrase_score(b).total_cmp(&phrase_score(a)));
+    }
+    out
+}
+
 impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
     fn phrases(&self, syllables: &[Syllable]) -> Vec<Phrase<'_>> {
-        let DictLayers { packs, user } = &self.layers;
+        let DictLayers {
+            packs,
+            user,
+            learned,
+        } = &self.layers;
         let below = apply_packs(
             self.base,
             packs,
@@ -459,9 +557,10 @@ impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
             self.base.phrases(syllables),
             |k, text| Self::layer_word_id(k, &packs[k], text),
         );
-        apply_user(user, syllables, below, |text| {
+        let below = apply_user(user, syllables, below, |text| {
             Self::layer_word_id(packs.len(), user, text)
-        })
+        });
+        apply_learned(self.base, learned, syllables, below)
     }
 
     fn readings(&self, pattern: &[Vec<Choice>]) -> Vec<Vec<Syllable>> {
@@ -501,6 +600,42 @@ impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
                 .word(local)
         } else {
             self.base.word(id)
+        }
+    }
+
+    fn may_have_context_bonus(&self, reading: &[Syllable], word: WordId) -> bool {
+        let learned = &self.layers.learned;
+        !learned.is_empty() && learned.may_have_context_bonus(reading, self.word(word))
+    }
+
+    fn context_bonus(&self, prev: Option<WordId>, reading: &[Syllable], word: WordId) -> f64 {
+        let learned = &self.layers.learned;
+        if learned.is_empty() {
+            return 0.0;
+        }
+        let before = prev.map(|w| self.word(w));
+        let strength = learned.strength_after(before, reading, self.word(word));
+        if strength <= 0.0 {
+            return 0.0;
+        }
+        let after = prev.map_or_else(BigramRange::default, |w| self.bigrams_after(w));
+        let (mut own, mut rival) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for p in self.phrases(reading) {
+            let score = phrase_score_after(self, after, &p);
+            if p.word == word {
+                own = own.max(score);
+            } else {
+                rival = rival.max(score);
+            }
+        }
+        if reading.len() > 1 {
+            // 和不管前文時一樣，也要勝過較短的詞組合起來的結果。
+            rival = rival.max(combination_score_after(self.base, after, reading));
+        }
+        if own.is_finite() {
+            learned_bonus(own, rival, strength)
+        } else {
+            0.0
         }
     }
 }

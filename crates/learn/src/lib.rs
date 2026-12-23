@@ -1,9 +1,9 @@
-//! 使用者層（M1 先做使用者詞庫，M2 做分層學習），以及同一格式的主題詞庫檔（[`PackStore`]）。
+//! 使用者層（[`UserLayer`]：使用者詞庫與學習紀錄），以及和使用者詞庫同一格式的主題詞庫檔（[`PackStore`]）。
 //!
 //! 設計約束見 `docs/adr/0006-layered-capped-user-learning.md`：基礎模型永不修改；
 //! 只從明確信號學習；權重有上限並隨時間衰減。
 //!
-//! # 文字檔格式（UTF-8）
+//! # 使用者詞庫檔格式（UTF-8）
 //!
 //! ```text
 //! # Typin 注音使用者詞庫
@@ -13,6 +13,7 @@
 //! -坂本 ㄅㄢˇ ㄅㄣˇ
 //! ```
 
+mod learned;
 mod pack;
 
 use std::fmt;
@@ -24,6 +25,7 @@ use std::time::SystemTime;
 use ime_core::decoder::MAX_WORD_SYLLABLES;
 use ime_core::{Syllable, UserDict, UserDictData};
 
+pub use learned::{LearnedFile, UserLayer, format_learned, learned_path_beside, parse_learned};
 pub use pack::{PackEntry, PackMeta, PackStore, PhrasePack, packs_dir_beside};
 
 const FILE_HEADER: &str = "\
@@ -158,6 +160,35 @@ pub fn default_user_dict_path() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("Typin").join("user_dict.txt"))
 }
 
+/// 使用者層的檔案位置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserFiles {
+    /// 使用者詞庫；學習紀錄在 [`learned_path_beside`]。
+    pub user_dict: PathBuf,
+    /// 主題詞庫的資料夾。
+    pub packs_dir: PathBuf,
+}
+
+impl UserFiles {
+    /// 引擎與設定介面共用的規則：`explicit`（命令列的 `--user-dict`）優先，其次是使用者選的
+    /// `folder`，最後是預設位置（找不到 `%APPDATA%` 時是 `None`）。
+    ///
+    /// `folder` 只搬使用者層；主題詞庫留在預設位置，換資料夾時才不會全部不見。
+    pub fn locate(explicit: Option<PathBuf>, folder: Option<PathBuf>) -> Option<Self> {
+        if let Some(user_dict) = explicit {
+            return Some(Self {
+                packs_dir: packs_dir_beside(&user_dict),
+                user_dict,
+            });
+        }
+        let default = default_user_dict_path()?;
+        Some(Self {
+            packs_dir: packs_dir_beside(&default),
+            user_dict: folder.map_or(default, |f| f.join("user_dict.txt")),
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileStamp {
     modified: Option<SystemTime>,
@@ -218,13 +249,10 @@ pub struct UserDictFile {
 impl UserDictFile {
     pub fn open(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let state = load_or_quarantine(&path).unwrap_or_else(|| State {
-            data: Arc::new(UserDictData::new()),
-            stamp: None,
-        });
+        let loaded = load_or_quarantine(&path, parse_user_dict_bytes).unwrap_or_default();
         Self {
             path,
-            state: Mutex::new(state),
+            state: Mutex::new(loaded.into()),
         }
     }
 
@@ -232,24 +260,29 @@ impl UserDictFile {
         &self.path
     }
 
-    fn sync_locked(&self, state: &mut State) {
+    /// 檔案改過就重新載入。`false` 是現在讀不到，這時不能寫檔，否則會蓋掉沒讀到的內容。
+    fn sync_locked(&self, state: &mut State) -> bool {
         let current = read_stamp(&self.path);
         if current == state.stamp {
-            return;
+            return true;
         }
-        if let Some(next) = load_or_quarantine(&self.path) {
-            *state = next;
-        }
+        let Some(next) = load_or_quarantine(&self.path, parse_user_dict_bytes) else {
+            return false;
+        };
+        *state = next.into();
+        true
     }
 
     fn mutate(&self, f: impl FnOnce(&mut UserDictData) -> bool) -> bool {
         let mut state = self.state.lock().expect("user dict file lock");
-        self.sync_locked(&mut state);
+        if !self.sync_locked(&mut state) {
+            return false;
+        }
         let mut next = (*state.data).clone();
         if !f(&mut next) {
             return false;
         }
-        if save_atomic(&self.path, &next).is_ok() {
+        if write_atomic(&self.path, &format_user_dict(&next)).is_ok() {
             state.stamp = read_stamp(&self.path);
         }
         state.data = Arc::new(next);
@@ -277,56 +310,65 @@ impl UserDict for UserDictFile {
     }
 }
 
-/// 載入詞庫檔；若內容損毀則改名保留並回傳空詞庫。
+/// 從檔案載入的內容，以及載入當下的檔案狀態（檔案不存在時沒有）。
+#[derive(Debug, Default)]
+struct Loaded<T> {
+    data: T,
+    stamp: Option<FileStamp>,
+    /// 檔案損毀，已經改名保留；`data` 是空的。
+    corrupt: bool,
+}
+
+impl From<Loaded<UserDictData>> for State {
+    fn from(loaded: Loaded<UserDictData>) -> Self {
+        Self {
+            data: Arc::new(loaded.data),
+            stamp: loaded.stamp,
+        }
+    }
+}
+
+/// 載入使用者層的檔案；若內容損毀則改名保留並回傳空的內容。
 /// 若僅為暫時性 I/O 讀取錯誤（例如外部編輯器存檔瞬間鎖定）則回傳 `None`，保留舊快照待下次重試。
-fn load_or_quarantine(path: &Path) -> Option<State> {
+fn load_or_quarantine<T: Default>(
+    path: &Path,
+    parse: impl Fn(&[u8]) -> Result<T, UserDictError>,
+) -> Option<Loaded<T>> {
     let Some(stamp) = read_stamp(path) else {
-        return Some(State {
-            data: Arc::new(UserDictData::new()),
-            stamp: None,
-        });
+        return Some(Loaded::default());
     };
     let bytes = match fs::read(path) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Some(State {
-                data: Arc::new(UserDictData::new()),
-                stamp: None,
-            });
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Loaded::default()),
         Err(_) => return None,
     };
-    match parse_user_dict_bytes(&bytes) {
-        Ok(data) => Some(State {
-            data: Arc::new(data),
+    match parse(&bytes) {
+        Ok(data) => Some(Loaded {
+            data,
             stamp: Some(stamp),
+            corrupt: false,
         }),
         Err(_) => {
-            if let Some(backup) = quarantine_corrupt_file(path) {
-                eprintln!(
-                    "ime-learn: corrupt user dictionary moved to {}",
-                    backup.display()
-                );
-            }
-            Some(State {
-                data: Arc::new(UserDictData::new()),
-                stamp: None,
+            // 改不了名就當作暫時讀不到：留在原地的檔案不能被空的內容蓋掉。
+            let backup = quarantine_corrupt_file(path)?;
+            eprintln!("ime-learn: corrupt file moved to {}", backup.display());
+            Some(Loaded {
+                corrupt: true,
+                ..Loaded::default()
             })
         }
     }
 }
 
-fn save_atomic(path: &Path, data: &UserDictData) -> std::io::Result<()> {
+fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("txt.tmp");
-    let content = format_user_dict(data);
-    fs::write(&tmp, content.as_bytes())?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    fs::write(&tmp, content)?;
+    fs::rename(&tmp, path)
 }
 
 #[cfg(test)]

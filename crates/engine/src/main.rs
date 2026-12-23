@@ -1,8 +1,8 @@
 //! 常駐引擎程序（ADR 0003）：每個使用者工作階段一個，經 named pipe 服務所有 TSF 薄殼。
 //!
-//! 用法：`ime-engine [--dict PATH] [--symbols PATH] [--user-dict PATH] [--packs-dir PATH] [--pipe NAME] [--trace]`。
-//! 預設詞庫是執行檔旁的 `base.dict`，預設使用者詞庫是 `%APPDATA%\Typin\user_dict.txt`，
-//! 主題詞庫資料夾預設是使用者詞庫旁的 `packs`，
+//! 用法：`ime-engine [--dict PATH] [--symbols PATH] [--user-dict PATH] [--packs-dir PATH] [--pipe NAME] [--options-key KEY] [--trace]`。
+//! 預設詞庫是執行檔旁的 `base.dict`；使用者詞庫、學習紀錄與主題詞庫的位置見 [`ime_learn::UserFiles`]，
+//! 使用者選的資料夾從 `--options-key`（預設 [`ime_options::KEY`]）的選項讀取；
 //! 預設 pipe 是 [`ime_protocol::client::pipe_name`]。同一個 pipe 已經有引擎在跑時直接結束。
 //! `--trace` 把每個請求與回應寫到 stderr，只給宿主冒煙測試（Seam C）除錯用：裡面有打的字，
 //! 薄殼啟動引擎時不會帶這個旗標。周邊文字只記字數。
@@ -14,6 +14,9 @@ mod pipe;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+#[cfg(windows)]
+use ime_learn::UserFiles;
 
 #[cfg(windows)]
 fn main() -> ExitCode {
@@ -32,6 +35,7 @@ fn main() -> ExitCode {
     ExitCode::FAILURE
 }
 
+#[cfg(windows)]
 struct Args {
     dict: PathBuf,
     symbols: PathBuf,
@@ -41,12 +45,14 @@ struct Args {
     trace: bool,
 }
 
+#[cfg(windows)]
 fn parse_args() -> Result<Args, String> {
     let mut dict = None;
     let mut symbols = None;
     let mut user_dict = None;
     let mut packs_dir = None;
     let mut pipe = None;
+    let mut options = ime_options::Options::default();
     let mut trace = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -57,6 +63,7 @@ fn parse_args() -> Result<Args, String> {
             "--user-dict" => user_dict = Some(PathBuf::from(value()?)),
             "--packs-dir" => packs_dir = Some(PathBuf::from(value()?)),
             "--pipe" => pipe = Some(value()?),
+            "--options-key" => options = ime_options::Options::at(value()?),
             "--trace" => trace = true,
             _ => return Err(format!("unknown argument {flag}")),
         }
@@ -69,18 +76,15 @@ fn parse_args() -> Result<Args, String> {
         }
     };
     let symbols = symbols.unwrap_or_else(|| dict.with_file_name("symbols.txt"));
-    let user_dict = user_dict.unwrap_or_else(|| {
-        ime_learn::default_user_dict_path().unwrap_or_else(|| dict.with_file_name("user_dict.txt"))
-    });
-    let packs_dir = packs_dir.unwrap_or_else(|| ime_learn::packs_dir_beside(&user_dict));
-    #[cfg(windows)]
+    let files = UserFiles::locate(user_dict, options.user_folder())
+        .or_else(|| UserFiles::locate(Some(dict.with_file_name("user_dict.txt")), None))
+        .expect("an explicit path is always enough");
+    let packs_dir = packs_dir.unwrap_or(files.packs_dir);
     let pipe = pipe.unwrap_or_else(ime_protocol::client::pipe_name);
-    #[cfg(not(windows))]
-    let pipe = pipe.unwrap_or_default();
     Ok(Args {
         dict,
         symbols,
-        user_dict,
+        user_dict: files.user_dict,
         packs_dir,
         pipe,
         trace,
@@ -107,7 +111,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let dict = BaseDict::from_bytes(map)?;
     let symbols = Arc::new(load_symbols(&args.symbols));
     let user_dict: Arc<dyn ime_core::UserDict> =
-        Arc::new(ime_learn::UserDictFile::open(&args.user_dict));
+        Arc::new(ime_learn::UserLayer::open(&args.user_dict));
     let packs = Arc::new(session::Packs::new(ime_learn::PackStore::open(
         &args.packs_dir,
     )));

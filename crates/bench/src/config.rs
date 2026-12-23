@@ -11,13 +11,14 @@
 //!   "name": "一個月學習之後",
 //!   "dict": "data/base.dict",
 //!   "packs": ["data/packs/anime.txt", "data/packs/places.txt"],
-//!   "user_dict": "data/bench/user-after-a-month.txt"
+//!   "user_dict": "data/bench/user.txt",
+//!   "learned": "data/bench/user-after-a-month.learned.txt"
 //! }
 //! ```
 //!
 //! 之後的選項在功能完成時以新欄位加入。
 
-use ime_core::{FuzzySounds, Reranker, Syllable, Tolerance, UserDict, UserDictData};
+use ime_core::{FuzzySounds, Learned, Reranker, Syllable, Tolerance, UserDict, UserDictData};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -38,6 +39,10 @@ pub struct EngineConfig {
     /// 使用者層的狀態：`ime-learn` 格式的使用者詞庫檔。評測期間唯讀，每一句都從同一個狀態開始。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_dict: Option<String>,
+    /// 使用者層的學習紀錄（`ime-bench month --save` 存出來的，或使用者自己的檔案）。
+    /// 評測期間唯讀，「今天」固定是檔案裡最後更新的那一天，所以結果不隨執行日期改變。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learned: Option<String>,
     /// 關掉漏調容錯（設定的「自動補聲調」）。預設開著，所以預設組態不寫這一欄。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strict_tones: bool,
@@ -86,9 +91,11 @@ impl EngineConfig {
             .map(|path| load_layer_file(path))
             .collect::<Result<_, _>>()?;
         let user = self.user_dict.as_deref().map(load_layer_file).transpose()?;
+        let learned = self.learned.as_deref().map(load_learned).transpose()?;
         Ok(Layers {
             packs,
             user,
+            learned,
             reranker: None,
             tolerance: Tolerance {
                 tones: !self.strict_tones,
@@ -110,6 +117,12 @@ fn load_layer_file(path: &str) -> Result<Arc<UserDictData>, String> {
     Ok(Arc::new(data))
 }
 
+fn load_learned(path: &str) -> Result<Arc<Learned>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let learned = ime_learn::parse_learned(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    Ok(Arc::new(learned))
+}
+
 /// 組態載入後、基礎詞庫以外要掛上組字狀態機的東西。預設值什麼都不掛。
 ///
 /// 由 [`crate::run::type_sentence`] 依序交給組字狀態機：基礎模型 → 主題詞庫 → 使用者層。
@@ -119,6 +132,8 @@ pub struct Layers {
     pub packs: Vec<Arc<UserDictData>>,
     /// 使用者層的快照；`None` 等於空的使用者層（`Composer::new` 的預設）。
     pub user: Option<Arc<UserDictData>>,
+    /// 使用者層的學習紀錄；`None` 等於什麼都沒學過。
+    pub learned: Option<Arc<Learned>>,
     /// 重排器；`None` 等於不重排（`Composer::new` 的預設）。
     pub reranker: Option<Arc<dyn Reranker>>,
     /// 開哪些容錯；預設和使用者拿到的一樣。
@@ -128,11 +143,18 @@ pub struct Layers {
 /// 評測用的唯讀使用者層：組字狀態機看得到快照，但寫入一律忽略，
 /// 所以每一句都從組態指定的同一個狀態開始，評測順序不影響結果。
 #[derive(Debug)]
-pub(crate) struct FrozenUserDict(pub(crate) Arc<UserDictData>);
+pub(crate) struct FrozenUserDict {
+    pub(crate) data: Arc<UserDictData>,
+    pub(crate) learned: Arc<Learned>,
+}
 
 impl UserDict for FrozenUserDict {
     fn snapshot(&self) -> Arc<UserDictData> {
-        Arc::clone(&self.0)
+        Arc::clone(&self.data)
+    }
+
+    fn learned(&self) -> Arc<Learned> {
+        Arc::clone(&self.learned)
     }
 
     fn add_phrase(&self, _syllables: &[Syllable], _text: &str) -> bool {

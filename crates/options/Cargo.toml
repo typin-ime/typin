@@ -1,6 +1,6 @@
 [package]
 name = "ime-options"
-description = "使用者選項：設定介面寫、TSF 薄殼讀的登錄值。"
+description = "使用者選項：設定介面寫、TSF 薄殼與引擎讀的登錄值。"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -117,6 +117,18 @@ pub trait Dictionary {
 
     /// 詞的文字。
     fn word(&self, id: WordId) -> &str;
+
+    /// 讀成 `reading` 的 `word` 有沒有可能因為前文而加分；沒有時解碼器不必逐一問
+    /// [`context_bonus`](Self::context_bonus)。
+    fn may_have_context_bonus(&self, _reading: &[Syllable], _word: WordId) -> bool {
+        false
+    }
+
+    /// 讀成 `reading` 的 `word` 接在 `prev` 之後的加分（log10）；`prev` 為 `None` 是句首，
+    /// 或緊接在原樣字元之後。只有使用者層會給（ADR 0006）。
+    fn context_bonus(&self, _prev: Option<WordId>, _reading: &[Syllable], _word: WordId) -> f64 {
+        0.0
+    }
 }
 
 const MAGIC: &[u8; 8] = b"IMEDICT1";

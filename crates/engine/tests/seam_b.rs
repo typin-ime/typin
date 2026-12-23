@@ -631,3 +631,59 @@ fn trace_records_keys_and_effects_but_not_the_surrounding_text() {
 fn nothing_is_recorded_without_trace() {
     assert_eq!(stderr_after_typing(&[]), "");
 }
+
+/// 測試用的選項機碼，結束時刪掉。
+struct OptionsKey(String);
+
+impl Drop for OptionsKey {
+    fn drop(&mut self) {
+        let _ = windows_registry::CURRENT_USER.remove_tree(&self.0);
+    }
+}
+
+#[test]
+fn choices_are_kept_in_the_folder_the_user_chose_and_survive_a_restart() {
+    let dict = test_dict();
+    let dir = std::env::temp_dir().join(unique("user-folder"));
+    let key_name = OptionsKey(format!(r"Software\{}", unique("options")));
+    ime_options::Options::at(&key_name.0)
+        .set_user_folder(Some(&dir))
+        .unwrap();
+    // 不給 --user-dict：位置來自選項。APPDATA 也換掉，不碰使用者真正的資料。
+    let start = || {
+        let pipe = format!(r"\\.\pipe\{}", unique("engine"));
+        let child = Command::new(env!("CARGO_BIN_EXE_ime-engine"))
+            .arg("--dict")
+            .arg(&dict)
+            .args(["--options-key", &key_name.0, "--pipe", &pipe])
+            .env("APPDATA", dir.join("appdata"))
+            .spawn()
+            .unwrap();
+        Engine { child, pipe }
+    };
+
+    let engine = start();
+    let mut c = engine.session();
+    for ch in "su3cl3g4".chars() {
+        key(&mut c, Key::Char(ch));
+    }
+    key(&mut c, Key::Down);
+    key(&mut c, Key::Char('2'));
+    assert_eq!(type_sentence(&mut c, ""), "你好市");
+    assert_eq!(type_sentence(&mut c, "su3cl3g4"), "你好市");
+
+    // 幾秒內寫進檔案；之後引擎被強制結束也不會忘記。
+    let file = dir.join("user_dict.learned.txt");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !std::fs::read_to_string(&file).is_ok_and(|t| t.contains("市\tㄕˋ\t>你好\t1\t")) {
+        assert!(Instant::now() < deadline, "the choice was never saved");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(engine);
+    let engine = start();
+    assert_eq!(type_sentence(&mut engine.session(), "su3cl3g4"), "你好市");
+
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+    let _ = std::fs::remove_dir_all(dir);
+}

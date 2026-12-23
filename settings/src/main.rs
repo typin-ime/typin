@@ -1,7 +1,7 @@
 //! 設定介面（ADR 0011）。
 //!
 //! 用法：`ime-settings [--dict PATH] [--user-dict PATH] [--pipe NAME] [--options-key KEY]`。
-//! 預設值和引擎相同：基礎詞庫在執行檔旁，使用者詞庫在 `%APPDATA%\Typin`，主題詞庫在它旁邊。
+//! 預設值和引擎相同：基礎詞庫在執行檔旁，使用者詞庫與主題詞庫的位置見 [`ime_learn::UserFiles`]。
 //! 改動直接寫進引擎與薄殼會讀的檔案與登錄值；這個程式不連網（ADR 0007）。
 #![windows_subsystem = "windows"]
 
@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use ime_core::{BaseDict, FuzzySounds};
-use ime_learn::PackStore;
+use ime_learn::{PackStore, UserFiles};
 use ime_options::{CandidateOrientation, Options};
 use ime_protocol::client::{Client, Handshake};
 use ime_protocol::{Request, Response};
@@ -26,6 +26,7 @@ use tauri::{Manager, State};
 struct App {
     dict: PathBuf,
     user_dict: PathBuf,
+    packs_dir: PathBuf,
     pipe: String,
     options: Options,
     store: PackStore,
@@ -40,7 +41,7 @@ impl App {
     fn from_args() -> Result<Self, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut dict = exe.with_file_name("base.dict");
-        let mut user_dict = ime_learn::default_user_dict_path();
+        let mut user_dict = None;
         let mut pipe = ime_protocol::client::pipe_name();
         let mut options = Options::default();
         let mut args = std::env::args().skip(1);
@@ -54,11 +55,13 @@ impl App {
                 _ => return Err(format!("不認得的參數 {flag}")),
             }
         }
-        let user_dict = user_dict.ok_or("找不到 %APPDATA%，請用 --user-dict 指定使用者詞庫")?;
-        let store = PackStore::open(ime_learn::packs_dir_beside(&user_dict));
+        let files = UserFiles::locate(user_dict, options.user_folder())
+            .ok_or("找不到 %APPDATA%，請用 --user-dict 指定使用者詞庫")?;
+        let store = PackStore::open(&files.packs_dir);
         Ok(Self {
             dict,
-            user_dict,
+            user_dict: files.user_dict,
+            packs_dir: files.packs_dir,
             pipe,
             options,
             store,
@@ -248,7 +251,7 @@ fn main() {
         }
     };
     // 上次移除的主題詞庫已經沒有「復原」可按了。
-    let purge = PackStore::open(ime_learn::packs_dir_beside(&app.user_dict));
+    let purge = PackStore::open(&app.packs_dir);
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {

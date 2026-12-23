@@ -1,8 +1,10 @@
-//! 使用者選項，存在 `HKCU\Software\Typin`。設定介面寫、TSF 薄殼讀，兩邊都經過這裡，
+//! 使用者選項，存在 `HKCU\Software\Typin`。設定介面寫、TSF 薄殼與引擎讀，都經過這裡，
 //! 所以登錄值的名稱與格式只寫在這個檔案。
 //!
 //! 薄殼在宿主回到前景時重讀，所以改了之後切回正在打字的程式就生效。
 #![cfg(windows)]
+
+use std::path::{Path, PathBuf};
 
 use windows_registry::CURRENT_USER;
 
@@ -12,6 +14,7 @@ pub const KEY: &str = r"Software\Typin";
 const CANDIDATE_LAYOUT: &str = "CandidateLayout";
 const HALFWIDTH_PUNCTUATION: &str = "HalfWidthPunctuation";
 const TONE_GUESSING: &str = "ToneGuessing";
+const USER_FOLDER: &str = "UserFolder";
 const NEIGHBOURING_KEYS: &str = "NeighbouringKeys";
 const FUZZY_SOUNDS: &str = "FuzzySounds";
 const FUZZY_PAIRS: &str = "FuzzyPairs";
@@ -88,6 +91,22 @@ impl Options {
     pub fn set_tone_guessing(&self, on: bool) -> std::io::Result<()> {
         let key = CURRENT_USER.create(&self.key)?;
         Ok(key.set_u32(TONE_GUESSING, on.into())?)
+    }
+
+    /// 字串值 `UserFolder`：使用者層（自訂詞與學習紀錄）放在哪個資料夾，例如同步資料夾。
+    /// 必須是完整路徑；`None` 是預設位置。引擎啟動時讀取。
+    pub fn user_folder(&self) -> Option<PathBuf> {
+        let folder = CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_string(USER_FOLDER))
+            .ok()?;
+        Some(PathBuf::from(folder)).filter(|f| f.is_absolute())
+    }
+
+    pub fn set_user_folder(&self, folder: Option<&Path>) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        let folder = folder.map_or(String::new(), |f| f.display().to_string());
+        Ok(key.set_string(USER_FOLDER, folder)?)
     }
 
     /// DWORD 值 `NeighbouringKeys`（鄰鍵容錯）：預設開啟，零才是關閉。
@@ -197,6 +216,17 @@ mod tests {
         assert_eq!(shell.candidate_layout(), CandidateOrientation::Horizontal);
         assert!(!shell.halfwidth_punctuation());
         assert!(shell.tone_guessing());
+
+        // 存放位置：只接受完整路徑，清掉就回到預設。
+        assert_eq!(options.user_folder(), None);
+        options
+            .set_user_folder(Some(Path::new(r"D:\同步\輸入法")))
+            .unwrap();
+        assert_eq!(shell.user_folder(), Some(r"D:\同步\輸入法".into()));
+        raw.set_string("UserFolder", r"輸入法").unwrap();
+        assert_eq!(shell.user_folder(), None);
+        options.set_user_folder(None).unwrap();
+        assert_eq!(shell.user_folder(), None);
 
         // 手動寫了不認得的值就當作沒設定。
         raw.set_string("CandidateLayout", "diagonal").unwrap();

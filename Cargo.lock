@@ -112,8 +112,10 @@ version = "0.0.1"
 dependencies = [
  "ime-core",
  "ime-learn",
+ "ime-options",
  "ime-protocol",
  "memmap2",
+ "windows-registry",
  "windows-sys 0.101.0",
 ]
 

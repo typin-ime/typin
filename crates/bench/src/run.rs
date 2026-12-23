@@ -133,7 +133,7 @@ impl std::str::FromStr for Tones {
 
 impl Tones {
     /// 打出這串音節的大千按鍵。
-    fn keys(self, syllables: &[Syllable]) -> String {
+    pub(crate) fn keys(self, syllables: &[Syllable]) -> String {
         let mut keys = String::new();
         for s in syllables {
             keys.push_str(&daqian_keys(s));
@@ -246,8 +246,11 @@ pub fn type_sentence<D: Dictionary + Copy>(
     for pack in &layers.packs {
         composer = composer.with_phrase_pack(Arc::clone(pack));
     }
-    if let Some(user) = &layers.user {
-        composer = composer.with_user_dict(Arc::new(FrozenUserDict(Arc::clone(user))));
+    if layers.user.is_some() || layers.learned.is_some() {
+        composer = composer.with_user_dict(Arc::new(FrozenUserDict {
+            data: layers.user.clone().unwrap_or_default(),
+            learned: layers.learned.clone().unwrap_or_default(),
+        }));
     }
     if let Some(reranker) = &layers.reranker {
         composer = composer.with_reranker(Arc::clone(reranker));

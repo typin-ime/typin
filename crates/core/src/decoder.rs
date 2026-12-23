@@ -98,6 +98,7 @@ impl Pin {
 /// 詞網格中一個詞最多涵蓋的音節數。
 pub const MAX_WORD_SYLLABLES: usize = 10;
 /// 每段音節最多考慮幾個詞（依 unigram 取前幾名），限制網格大小以控制延遲。
+/// 使用者層在某個前文之後學過的詞不受限制。
 pub const MAX_PHRASES_PER_SPAN: usize = 24;
 /// 詞庫查不到任何單字時，用注音本身當作佔位詞的分數。
 const UNKNOWN_LOG_PROB: f32 = -20.0;
@@ -160,7 +161,7 @@ fn choice_penalty(typed: &Syllable, choices: &[Choice], reading: &Syllable) -> f
 }
 
 /// `choices` 這段音節的所有詞；`typed` 是使用者打的。靠容錯得到的讀音，每個最多取分數最高的
-/// `max_tolerated` 個詞。
+/// `max_tolerated` 個詞，加上在某個前文之後學過的詞。
 fn words<'d>(
     dict: &'d impl Dictionary,
     typed: &[Syllable],
@@ -185,7 +186,11 @@ fn words<'d>(
             let mut phrases = dict.phrases(&reading);
             if tolerated != 0.0 && phrases.len() > max_tolerated {
                 phrases.sort_by(|a, b| phrase_score(b).total_cmp(&phrase_score(a)));
-                phrases.truncate(max_tolerated);
+                let mut count = 0;
+                phrases.retain(|p| {
+                    count += 1;
+                    count <= max_tolerated || dict.may_have_context_bonus(&reading, p.word)
+                });
             }
             phrases.into_iter().map(move |phrase| Word {
                 phrase,
@@ -590,12 +595,13 @@ impl Lattice {
                     (&mut tolerated, MAX_TOLERATED_PER_SPAN)
                 };
                 *count += 1;
-                *count <= max
+                *count <= max || dict.may_have_context_bonus(&w.reading, w.phrase.word)
             });
             let prevs = predecessors(dict, &self.nodes[start]);
             for w in words {
                 let (word, log_prob) = (Some(w.phrase.word), w.phrase.log_prob);
-                let (best, back) = best_predecessor(dict, &prevs, start, word, log_prob);
+                let (best, back) =
+                    best_predecessor(dict, &prevs, start, word, &w.reading, log_prob);
                 let penalty = w.penalty();
                 column.push(Node {
                     start,
@@ -613,7 +619,7 @@ impl Lattice {
                 let text = syllable.to_string();
                 if self.allowed(start, end, &text) {
                     let log_prob = UNKNOWN_LOG_PROB;
-                    let (best, back) = best_predecessor(dict, &prevs, start, None, log_prob);
+                    let (best, back) = best_predecessor(dict, &prevs, start, None, &[], log_prob);
                     column.push(Node {
                         start,
                         text,
@@ -638,7 +644,7 @@ impl Lattice {
         let mut column = Vec::new();
         if self.allowed(start, end, &text) {
             let prevs = predecessors(dict, &self.nodes[start]);
-            let (best, back) = best_predecessor(dict, &prevs, start, None, 0.0);
+            let (best, back) = best_predecessor(dict, &prevs, start, None, &[], 0.0);
             column.push(Node {
                 start,
                 text,
@@ -811,6 +817,23 @@ impl Lattice {
         segments
     }
 
+    /// 從 `prev`（句首為 `None`）走到結尾在 `end` 的 `node` 的分數，含前文的加分。
+    fn step(&self, dict: &impl Dictionary, prev: Option<&Node>, node: &Node, end: usize) -> f64 {
+        let reading = node
+            .reading
+            .as_deref()
+            .unwrap_or(&self.syllables[node.start..end]);
+        let score = match prev {
+            Some(p) => transition(dict, bigrams_after(dict, p.word), node.word, node.log_prob),
+            None => f64::from(node.log_prob),
+        };
+        let before = prev.and_then(|p| p.word);
+        score
+            + node
+                .word
+                .map_or(0.0, |w| dict.context_bonus(before, reading, w))
+    }
+
     fn segment(&self, node: &Node, end: usize) -> Segment {
         let typed = &self.syllables[node.start..end];
         Segment {
@@ -870,13 +893,7 @@ impl Lattice {
                 continue;
             }
             for (pi, prev) in self.nodes[node.start].iter().enumerate() {
-                let g2 =
-                    g + transition(
-                        dict,
-                        bigrams_after(dict, prev.word),
-                        node.word,
-                        node.log_prob,
-                    ) + node.penalty;
+                let g2 = g + self.step(dict, Some(prev), node, e) + node.penalty;
                 links.push((node.start, pi, Some(link)));
                 heap.push(Partial {
                     f: prev.best + g2,
@@ -923,20 +940,13 @@ impl Lattice {
                         return None;
                     }
                     if node.start == 0 {
-                        return Some(f64::from(node.log_prob) + node.penalty);
+                        return Some(self.step(dict, None, node, end) + node.penalty);
                     }
                     self.nodes[node.start]
                         .iter()
                         .zip(&best[node.start])
                         .filter_map(|(prev, score)| {
-                            score.map(|s| {
-                                s + transition(
-                                    dict,
-                                    bigrams_after(dict, prev.word),
-                                    node.word,
-                                    node.log_prob,
-                                )
-                            })
+                            score.map(|s| s + self.step(dict, Some(prev), node, end))
                         })
                         .max_by(f64::total_cmp)
                         .map(|s| s + node.penalty)
@@ -979,11 +989,21 @@ impl Ord for Partial {
     }
 }
 
-/// 每個前一詞的最佳分數與它的 bigram。
-fn predecessors(dict: &impl Dictionary, nodes: &[Node]) -> Vec<(f64, BigramRange)> {
+/// 一個可能的前一詞：到它為止的最佳分數，以及它的 bigram。
+struct Predecessor {
+    best: f64,
+    word: Option<WordId>,
+    after: BigramRange,
+}
+
+fn predecessors(dict: &impl Dictionary, nodes: &[Node]) -> Vec<Predecessor> {
     nodes
         .iter()
-        .map(|n| (n.best, bigrams_after(dict, n.word)))
+        .map(|n| Predecessor {
+            best: n.best,
+            word: n.word,
+            after: bigrams_after(dict, n.word),
+        })
         .collect()
 }
 
@@ -993,20 +1013,48 @@ fn bigrams_after(dict: &impl Dictionary, word: Option<WordId>) -> BigramRange {
 
 fn best_predecessor(
     dict: &impl Dictionary,
-    prevs: &[(f64, BigramRange)],
+    prevs: &[Predecessor],
     start: usize,
     word: Option<WordId>,
+    reading: &[Syllable],
     log_prob: f32,
 ) -> (f64, Option<usize>) {
+    let learned = word.filter(|&w| dict.may_have_context_bonus(reading, w));
+    let bonus = |prev| learned.map_or(0.0, |w| dict.context_bonus(prev, reading, w));
     if start == 0 {
-        return (f64::from(log_prob), None);
+        return (f64::from(log_prob) + bonus(None), None);
     }
     prevs
         .iter()
         .enumerate()
-        .map(|(i, &(best, after))| (best + transition(dict, after, word, log_prob), Some(i)))
+        .map(|(i, prev)| {
+            (
+                prev.best + transition(dict, prev.after, word, log_prob) + bonus(prev.word),
+                Some(i),
+            )
+        })
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .expect("caller skips positions without predecessors")
+}
+
+/// `phrase` 接在 bigram 為 `after` 的前一詞之後的分數，加上讀音類別扣分；用來比較同一個位置的同音詞。
+pub(crate) fn phrase_score_after(
+    dict: &impl Dictionary,
+    after: BigramRange,
+    phrase: &Phrase<'_>,
+) -> f64 {
+    transition(dict, after, Some(phrase.word), phrase.log_prob) + variant_penalty(phrase.variant)
+}
+
+/// 這串音節最佳轉換接在 bigram 為 `after` 的前一詞之後的分數，可以直接和 [`phrase_score_after`] 比較。
+/// 不計前一詞和其中第一個詞的 bigram。
+pub(crate) fn combination_score_after(
+    dict: &impl Dictionary,
+    after: BigramRange,
+    syllables: &[Syllable],
+) -> f64 {
+    let score = best_as_phrase_score(dict, syllables);
+    transition(dict, after, None, score as f32)
 }
 
 /// 在 bigram 為 `after` 的前一詞之後接上一個 unigram 為 `log_prob` 的詞 `word` 的對數機率。

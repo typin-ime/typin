@@ -30,9 +30,10 @@
 
 use std::sync::Arc;
 
-use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Segment};
+use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Segment, Word};
 use crate::dict::Dictionary;
 use crate::keyboard::{KeyResult, Splits, SyllableEditor};
+use crate::learned::Observation;
 use crate::rerank::{self, NoopReranker, Reranker};
 use crate::syllable::Syllable;
 use crate::symbols::SymbolTable;
@@ -299,6 +300,8 @@ pub struct Composer<D> {
     picker: Option<Picker>,
     /// Tab 輪替到第幾個整句（0 = 首選）；網格一改變就歸零。
     alternative: usize,
+    /// 這次組字按過退格或 Delete：沒選過的字不算「未退格即送出」，不從它們學習。
+    erased: bool,
 }
 
 impl<D: Dictionary> Composer<D> {
@@ -329,6 +332,7 @@ impl<D: Dictionary> Composer<D> {
             cursor: 0,
             picker: None,
             alternative: 0,
+            erased: false,
         }
     }
 
@@ -365,6 +369,7 @@ impl<D: Dictionary> Composer<D> {
         DictLayers {
             packs: self.packs.clone(),
             user: self.user_dict.snapshot(),
+            learned: self.user_dict.learned(),
         }
     }
 
@@ -540,6 +545,7 @@ impl<D: Dictionary> Composer<D> {
                 effects
             }
             Key::Backspace => {
+                self.erased = true;
                 // 先刪未完成的注音符號，沒有時刪游標前的音節。
                 if !self.editor.backspace() && self.cursor > 0 {
                     self.cursor -= 1;
@@ -547,15 +553,16 @@ impl<D: Dictionary> Composer<D> {
                     self.lattice.remove(&dict, self.cursor);
                     self.refresh();
                 }
-                self.forget_surrounding_if_empty();
+                self.end_if_empty();
                 self.snapshot()
             }
             Key::Delete => {
+                self.erased = true;
                 let dict = LayeredDict::stacked(&self.dict, self.layers());
                 if self.lattice.remove(&dict, self.cursor).is_some() {
                     self.refresh();
                 }
-                self.forget_surrounding_if_empty();
+                self.end_if_empty();
                 self.snapshot()
             }
             Key::Esc => {
@@ -812,7 +819,10 @@ impl<D: Dictionary> Composer<D> {
                 }
                 continue;
             }
-            let words = self.lattice.candidates(&dict, start, start + n, &shown);
+            let mut words = self.lattice.candidates(&dict, start, start + n, &shown);
+            // 只選過一兩次的詞還不會到處變成首選，但在候選窗裡已經排到前面。
+            let favor = |w: &Word<'_>| dict.favor(&w.reading, w.phrase.text);
+            words.sort_by(|a, b| favor(b).total_cmp(&favor(a)));
             // 查不到的音節：注音本身也是候選；靠容錯找到的字排在它前面。
             let zhuyin =
                 (n == 1 && !self.lattice.spells_a_word(start, &words)).then(|| Candidate {
@@ -949,7 +959,55 @@ impl<D: Dictionary> Composer<D> {
         }
     }
 
+    /// 前 `count` 段就要送出：讓使用者層從中學習（ADR 0006）。
+    ///
+    /// 固定的段落與按 Tab 換出來的段落是手動選字；其他段落只有整次組字都沒按過退格才算數。
+    /// 沒送出就清掉、或被退格刪掉的選字走不到這裡，所以不會被學習。
+    fn learn(&self, count: usize) {
+        let spans = |segments: &[Segment]| -> Vec<(usize, String)> {
+            let mut start = 0;
+            let mut out = Vec::new();
+            for s in segments {
+                out.push((start, s.text.clone()));
+                start += s.syllables;
+            }
+            out
+        };
+        let first_choice = (self.alternative > 0).then(|| spans(&self.first_choice));
+        let pins = self.lattice.pins();
+        let mut start = 0;
+        let mut before = None;
+        let mut observations = Vec::new();
+        for s in &self.segments[..count] {
+            let picked = pins
+                .iter()
+                .any(|p| p.start == start && p.syllables == s.syllables)
+                || first_choice
+                    .as_ref()
+                    .is_some_and(|first| !first.contains(&(start, s.text.clone())));
+            start += s.syllables;
+            let Some(_) = s.word else {
+                // 原樣字元與查不到的注音不是詞，也不當前文。
+                before = None;
+                continue;
+            };
+            if picked || !self.erased {
+                observations.push(Observation {
+                    reading: s.reading.clone(),
+                    word: s.text.clone(),
+                    before,
+                    picked,
+                });
+            }
+            before = Some(s.text.clone());
+        }
+        if !observations.is_empty() {
+            self.user_dict.learn(&observations);
+        }
+    }
+
     fn commit_all(&mut self) -> Vec<Effect> {
+        self.learn(self.segments.len());
         let text = segments_text(&self.segments);
         self.clear();
         let mut effects = Vec::new();
@@ -961,6 +1019,7 @@ impl<D: Dictionary> Composer<D> {
     }
 
     fn commit_with(&mut self, tail: char) -> Vec<Effect> {
+        self.learn(self.segments.len());
         let mut text = segments_text(&self.segments);
         text.push(tail);
         self.clear();
@@ -970,6 +1029,7 @@ impl<D: Dictionary> Composer<D> {
     }
 
     fn commit_first_segment(&mut self) -> Effect {
+        self.learn(1);
         let first = self.segments.remove(0);
         // 送出的這段現在就在組字區前面，接著的重排要看得到它。
         let before = std::mem::take(&mut self.surrounding) + &first.text;
@@ -982,9 +1042,10 @@ impl<D: Dictionary> Composer<D> {
     }
 
     /// 組字區被逐格刪空也算組字結束。
-    fn forget_surrounding_if_empty(&mut self) {
+    fn end_if_empty(&mut self) {
         if self.is_empty() {
             self.surrounding.clear();
+            self.erased = false;
         }
     }
 
@@ -994,6 +1055,7 @@ impl<D: Dictionary> Composer<D> {
         self.segments.clear();
         self.first_choice.clear();
         self.surrounding.clear();
+        self.erased = false;
         self.cursor = 0;
         self.picker = None;
         self.alternative = 0;
@@ -3139,5 +3201,288 @@ mod tests {
         assert!(c.accepts(ctrl_char('2')));
         assert!(!c.accepts(ctrl_char('3')));
         assert_eq!(c.key(ctrl_char('3')), [Effect::PassThrough]);
+    }
+
+    /// 打一串按鍵後打開候選窗、選定第 `n` 個（1 起算），不送出。
+    fn pick(c: &mut Composer<BaseDict<'_>>, keys: &str, n: char) {
+        press(c, keys);
+        c.key(Key::Down);
+        c.key(Key::Char(n));
+    }
+
+    fn learning_composer(
+        bytes: &[u8],
+    ) -> (
+        Composer<BaseDict<'_>>,
+        Arc<crate::user_dict::MemoryUserDict>,
+    ) {
+        let user = Arc::new(crate::user_dict::MemoryUserDict::new());
+        let c = Composer::new(BaseDict::from_bytes(bytes).unwrap())
+            .with_user_dict(Arc::clone(&user) as Arc<dyn UserDict>);
+        (c, user)
+    }
+
+    #[test]
+    fn a_word_chosen_once_comes_first_next_time() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        assert_eq!(type_text(&mut c, "1031p3"), "版本");
+        pick(&mut c, "1031p3", '2');
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("坂本".into()));
+
+        press(&mut c, "1031p3");
+        let eff = c.key(Key::Down);
+        assert_eq!(preedit(&eff).text(), "坂本");
+        assert_eq!(texts(candidates(&eff).unwrap())[0], "坂本");
+    }
+
+    #[test]
+    fn a_learned_choice_fades_when_it_is_not_used() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, user) = learning_composer(&bytes);
+        pick(&mut c, "1031p3", '2');
+        c.key(Key::Enter);
+        user.pass_days(14);
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本", "two weeks later");
+        user.pass_days(166);
+        assert_eq!(type_text(&mut c, "1031p3"), "版本", "half a year later");
+        assert!(user.learned().is_empty(), "nothing is kept once it faded");
+    }
+
+    #[test]
+    fn a_learned_choice_stays_as_long_as_it_is_used() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, user) = learning_composer(&bytes);
+        pick(&mut c, "1031p3", '2');
+        c.key(Key::Enter);
+        for day in 0..400 {
+            user.pass_days(1);
+            press(&mut c, "1031p3");
+            assert_eq!(
+                c.key(Key::Enter)[0],
+                Effect::Commit("坂本".into()),
+                "day {day}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_learned_choice_never_outweighs_a_strong_context() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        // 選再多次，加分也不超過上限：「今天版本」的上下文仍然贏。
+        for _ in 0..50 {
+            press(&mut c, "1031p3");
+            c.key(Key::Down);
+            let list = candidates(&c.key(Key::Right)).unwrap().clone();
+            let at = texts(&list).iter().position(|t| *t == "坂本").unwrap();
+            c.key(Key::Char(char::from(b'1' + at as u8)));
+            c.key(Key::Enter);
+        }
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本");
+        assert_eq!(type_text(&mut c, "rup wu0 1031p3"), "今天版本");
+    }
+
+    #[test]
+    fn choosing_in_one_context_is_remembered_in_that_context() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        // 在「今天」之後手動選過一次，同樣的前文下次就對，即使基礎模型的 bigram 很強。
+        press(&mut c, "rup wu0 1031p3");
+        c.key(Key::Left);
+        c.key(Key::Left);
+        c.key(Key::Down);
+        c.key(Key::Char('2'));
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("今天坂本".into()));
+        assert_eq!(type_text(&mut c, "rup wu0 1031p3"), "今天坂本");
+    }
+
+    #[test]
+    fn a_chosen_character_is_only_preferred_where_it_was_chosen() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        // 「你」之後選「市」兩次；單獨打 ㄕˋ 或接在別的字之後仍是「是」，但候選窗把選過的字排前面。
+        pick(&mut c, "su3g4", '2');
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("你市".into()));
+        assert_eq!(
+            type_text(&mut c, "su3g4"),
+            "你是",
+            "once is not enough after 你"
+        );
+        pick(&mut c, "su3g4", '1'); // 選過的已經排到候選第一個
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("你市".into()));
+        assert_eq!(type_text(&mut c, "su3g4"), "你市");
+        assert_eq!(type_text(&mut c, "cl3g4"), "好是");
+        assert_eq!(preedit(&press(&mut c, "g4")).text(), "是");
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list), ["市", "是"]);
+    }
+
+    #[test]
+    fn a_rare_choice_is_remembered_even_when_its_tone_is_guessed() {
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        b.add_phrase("你", &syl("ㄋㄧˇ"), -2.5, p);
+        // 「柿」是最少用的，排在容錯讀音的名額之外。
+        let common = "是事市式世勢室視試示釋士氏逝適飾侍嗜拭誓";
+        for (i, ch) in common.chars().enumerate() {
+            b.add_phrase(&ch.to_string(), &syl("ㄕˋ"), -2.0 - 0.1 * i as f32, p);
+        }
+        b.add_phrase("柿", &syl("ㄕˋ"), -6.0, p);
+        let bytes = b.build();
+        let (mut c, user) = learning_composer(&bytes);
+        let picked = Observation {
+            reading: syl("ㄕˋ"),
+            word: "柿".into(),
+            before: Some("你".into()),
+            picked: true,
+        };
+        user.learn(&[picked.clone(), picked]);
+        assert_eq!(type_text(&mut c, "su3g4"), "你柿");
+        assert_eq!(type_text(&mut c, "su3g "), "你柿", "tone left out");
+    }
+
+    #[test]
+    fn choices_that_are_abandoned_or_erased_are_not_learned() {
+        let bytes = user_dict_fixture_bytes();
+        let abandon: [fn(&mut Composer<BaseDict<'_>>); 4] = [
+            |c| drop(c.key(Key::Esc)),
+            |c| c.reset(),
+            // 選了又刪掉重打，再送出。
+            |c| {
+                c.key(Key::Backspace);
+                c.key(Key::Backspace);
+                press(c, "1031p3");
+                c.key(Key::Enter);
+            },
+            // 選了又改選回來。
+            |c| {
+                c.key(Key::Down);
+                c.key(Key::Char('1'));
+                c.key(Key::Enter);
+            },
+        ];
+        for (i, end) in abandon.into_iter().enumerate() {
+            let (mut c, _) = learning_composer(&bytes);
+            pick(&mut c, "1031p3", '2');
+            end(&mut c);
+            assert_eq!(type_text(&mut c, "1031p3"), "版本", "case {i}");
+        }
+    }
+
+    #[test]
+    fn sending_the_other_word_without_erasing_wins_it_back() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, user) = learning_composer(&bytes);
+        // 沒選過字的讀音，送出再多次也不留紀錄。
+        for _ in 0..20 {
+            press(&mut c, "rup wu0 1031p3");
+            c.key(Key::Enter);
+        }
+        assert!(user.learned().is_empty());
+
+        // 在「你」之後選了三次「坂本」，別的地方也跟著優先。
+        for n in ['2', '1', '1'] {
+            assert_eq!(type_text(&mut c, "1031p3"), "版本");
+            pick(&mut c, "su31031p3", n);
+            assert_eq!(c.key(Key::Enter)[0], Effect::Commit("你坂本".into()));
+        }
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本");
+        // 按過退格的句子不算「未退格即送出」。
+        for _ in 0..20 {
+            press(&mut c, "rup wu0 1031p3su3");
+            c.key(Key::Backspace);
+            c.key(Key::Enter);
+        }
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本");
+        for _ in 0..20 {
+            press(&mut c, "rup wu0 1031p3");
+            c.key(Key::Enter);
+        }
+        assert_eq!(type_text(&mut c, "1031p3"), "版本");
+        assert_eq!(
+            type_text(&mut c, "su31031p3"),
+            "你坂本",
+            "never contradicted there"
+        );
+    }
+
+    #[test]
+    fn a_sentence_chosen_with_tab_counts_as_a_choice() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        press(&mut c, "1031p3");
+        while preedit(&c.key(Key::Tab)).text() != "坂本" {}
+        c.key(Key::Enter);
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本");
+    }
+
+    #[test]
+    fn choosing_a_word_over_a_combination_of_shorter_words_is_remembered() {
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        b.add_phrase("與", &syl("ㄩˇ"), -2.3, p);
+        b.add_phrase("水", &syl("ㄕㄨㄟˇ"), -2.4, p);
+        b.add_phrase("雨水", &syl("ㄩˇ ㄕㄨㄟˇ"), -5.9, p);
+        let bytes = b.build();
+        let (mut c, _) = learning_composer(&bytes);
+        assert_eq!(type_text(&mut c, "m3gjo3"), "與水");
+        pick(&mut c, "m3gjo3", '1');
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("雨水".into()));
+        assert_eq!(type_text(&mut c, "m3gjo3"), "雨水");
+    }
+
+    #[test]
+    fn a_new_word_picked_character_by_character_twice_comes_out_whole() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        assert_eq!(type_text(&mut c, "vup dj4up "), "心庫因");
+        for n in ['2', '1'] {
+            for keys in ["vup ", "dj4", "up "] {
+                for ch in keys.chars() {
+                    c.key(if ch == ' ' { Key::Space } else { Key::Char(ch) });
+                }
+                c.key(Key::Down);
+                c.key(Key::Char(n));
+            }
+            assert_eq!(c.key(Key::Enter)[0], Effect::Commit("欣酷音".into()));
+        }
+        assert_eq!(type_text(&mut c, "vup dj4up "), "欣酷音");
+    }
+
+    #[test]
+    fn removing_a_word_also_forgets_that_it_was_chosen() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, user) = learning_composer(&bytes);
+        pick(&mut c, "1031p3", '2');
+        c.key(Key::Enter);
+        press(&mut c, "1031p3");
+        c.key(Key::Down);
+        c.key(shift_delete());
+        assert!(user.learned().is_empty());
+    }
+
+    #[test]
+    fn the_first_segment_sent_on_overflow_is_learned() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        pick(&mut c, "1031p3", '2');
+        press(&mut c, &"g4".repeat(MAX_SYLLABLES - 1));
+        c.reset();
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本");
+    }
+
+    #[test]
+    fn n_best_agrees_with_the_first_choice_after_learning() {
+        let bytes = user_dict_fixture_bytes();
+        let fake = FakeReranker::picking("");
+        let (c, _) = learning_composer(&bytes);
+        let mut c = c.with_reranker(fake.clone());
+        for n in ['2', '1'] {
+            pick(&mut c, "su3g4", n);
+            c.key(Key::Enter);
+        }
+        press(&mut c, "su3g4");
+        assert_eq!(fake.last().1[0], "你市");
     }
 }

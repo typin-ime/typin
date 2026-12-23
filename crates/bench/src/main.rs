@@ -8,6 +8,8 @@
 //!   `--mistakes` 模擬每句一個鍵按到隔壁，或分不清模糊音
 //! - `compare [--dict <詞庫檔>] [--before <組態.json>] [--after <組態.json>] [--gold <檔案或資料夾>]...`：
 //!   「不得變錯」比較，兩種組態各跑一次，有任何一句原本對、後來錯就以非零結束
+//! - `month [--dict <詞庫檔>] [--usage <檔案或資料夾>]... [--personal <檔案>] [--gold <檔案或資料夾>]... [--days <天數>] [--per-day <句數>] [--sample <第幾份>] [--save <學習紀錄>]`：
+//!   模擬使用一個月讓使用者層學習，再做「不得變錯」比較，規則同 `compare`
 //! - `context [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out-without <結果.json>] [--out-with <結果.json>]`：
 //!   上下文評測集，同一份評測句分別報告沒有與有周邊文字的成績
 //! - `diff <前次.json> <這次.json>`：比較兩次評測結果，各子集分開做配對檢定
@@ -18,7 +20,8 @@
 //! - `rerank --nbest <nbest.jsonl> --scores <分數.jsonl> [--n <名次>] [--weight <n-gram 權重>]... [--out <結果.json>]`：
 //!   用外部模型的分數重排；多個 `--weight` 會各報一次
 
-use ime_bench::config::EngineConfig;
+use ime_bench::config::{EngineConfig, Layers};
+use ime_bench::month;
 use ime_bench::run::{RunResult, Typing};
 use ime_bench::{
     CONTEXT_GOLD, DEFAULT_GOLD, read_jsonl, read_result, rerank, run, write_jsonl, write_result,
@@ -36,6 +39,7 @@ const USAGE: &str = "usage:
   ime-bench type [--dict <詞庫檔>] <大千按鍵序列>
   ime-bench run [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--tones typed|space|omitted] [--mistakes none|slip|fuzzy] [--show <錯例數>]
   ime-bench compare [--dict <詞庫檔>] [--before <組態.json>] [--after <組態.json>] [--gold <檔案或資料夾>]... [--out-before <結果.json>] [--out-after <結果.json>]
+  ime-bench month [--dict <詞庫檔>] [--usage <檔案或資料夾>]... [--personal <檔案>] [--gold <檔案或資料夾>]... [--days <天數>] [--per-day <句數>] [--sample <第幾份>] [--save <學習紀錄>]
   ime-bench context [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out-without <結果.json>] [--out-with <結果.json>]
   ime-bench diff <前次.json> <這次.json>
   ime-bench oracle [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <最大名次>] [--out <結果.json>] [--show <錯例數>]
@@ -44,6 +48,10 @@ const USAGE: &str = "usage:
 const DEFAULT_DICT: &str = "data/base.dict";
 /// `compare` 預設只看黃金集：「不得變錯」閘門以黃金集把關（ADR 0008 再補充）。
 const COMPARE_GOLD: &str = "gold";
+/// `month` 的模擬使用紀錄：日常句子，以及自己常打的句子與每天打幾句。
+const EVERYDAY_USAGE: &str = "data/gold";
+const PERSONAL_USAGE: &str = "gold/usage/personal.tsv";
+const PERSONAL_PER_DAY: usize = 5;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -58,6 +66,11 @@ fn main() -> ExitCode {
         Some("compare") => match compare_bench(&args[1..]) {
             Ok(true) => Ok(()),
             // 報告已經印出變錯的句子；以非零結束讓閘門失敗。
+            Ok(false) => return ExitCode::FAILURE,
+            Err(e) => Err(e),
+        },
+        Some("month") => match month_bench(&args[1..]) {
+            Ok(true) => Ok(()),
             Ok(false) => return ExitCode::FAILURE,
             Err(e) => Err(e),
         },
@@ -235,6 +248,127 @@ fn run_bench(args: &[String]) -> Result<(), Error> {
         println!("結果已存到 {path}");
     }
     Ok(())
+}
+
+/// 模擬一個月的使用，再比較學習前後。回傳是否沒有任何一句變錯。
+fn month_bench(args: &[String]) -> Result<bool, Error> {
+    let mut dict_path = DEFAULT_DICT.to_owned();
+    let mut usage: Vec<String> = Vec::new();
+    let mut personal = PERSONAL_USAGE.to_owned();
+    let mut gold: Vec<String> = Vec::new();
+    let mut days = 30usize;
+    let mut per_day = 100usize;
+    let mut sample = 1usize;
+    let mut save = None;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?
+            .clone();
+        match flag.as_str() {
+            "--dict" => dict_path = value,
+            "--usage" => usage.push(value),
+            "--personal" => personal = value,
+            "--gold" => gold.push(value),
+            "--days" => days = value.parse().map_err(|_| format!("--days: {value}"))?,
+            "--per-day" => per_day = value.parse().map_err(|_| format!("--per-day: {value}"))?,
+            "--sample" => {
+                sample = value
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("--sample: {value}"))?;
+            }
+            "--save" => save = Some(value),
+            _ => return Err(format!("unknown flag {flag}\n{USAGE}").into()),
+        }
+    }
+    let (everyday, _) = load_sentences(&usage, &[EVERYDAY_USAGE])?;
+    let (personal, _) = load_sentences(&[personal], &[])?;
+    let (exam, files) = load_sentences(&gold, &[COMPARE_GOLD])?;
+    let map = map_dict(&dict_path)?;
+    let dict = BaseDict::from_bytes(&map)?;
+
+    let skip = (sample - 1) * days * per_day;
+    let diary = month::diary(
+        &everyday,
+        &personal,
+        &exam,
+        skip,
+        days,
+        per_day,
+        PERSONAL_PER_DAY,
+    );
+    if diary
+        .iter()
+        .any(|day| day.len() < per_day + PERSONAL_PER_DAY.min(personal.len()))
+    {
+        return Err(format!("日常句子不夠排第 {sample} 份 {days} 天的紀錄").into());
+    }
+    let start = Instant::now();
+    let lived = month::live(dict, &diary);
+    println!(
+        "模擬 {days} 天（第 {sample} 份紀錄）：{} 句，不選字就對 {} 句，選字 {} 次，錯著送出 {} 句；記住 {} 筆偏好，耗時 {:.1?}",
+        lived.sentences,
+        lived.first_try,
+        lived.choices,
+        lived.sent_wrong,
+        lived.learned.len(),
+        start.elapsed(),
+    );
+    if let Some(path) = &save {
+        if let Some(dir) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, ime_learn::format_learned(&lived.learned))?;
+        println!("學習紀錄已存到 {path}");
+    }
+
+    let after = Layers {
+        learned: Some(lived.learned),
+        ..Layers::default()
+    };
+    let compare = |sentences: &[Sentence]| {
+        let a = run::run(dict, &Layers::default(), sentences);
+        let mut b = run::run(dict, &after, sentences);
+        b.config = Some(EngineConfig {
+            name: format!("學習 {days} 天之後"),
+            ..EngineConfig::default()
+        });
+        (a, b)
+    };
+    // 學習有沒有用：自己常打的句子，以及這個月打過的日常句子，重打一次。
+    let typed: Vec<Sentence> = everyday
+        .iter()
+        .filter(|s| diary.iter().flatten().any(|d| d.id == s.id))
+        .cloned()
+        .collect();
+    for (title, sentences) in [
+        ("自己常打的句子", &personal),
+        ("這個月打過的日常句子", &typed),
+    ] {
+        let (a, b) = compare(sentences);
+        println!(
+            "{title}重打一次：{} 句中對 {} → {} 句（變錯 {} 句）",
+            sentences.len(),
+            sentences.len() - a.failures.len(),
+            sentences.len() - b.failures.len(),
+            run::regressions(&a, &b).len(),
+        );
+    }
+    let (a, b) = compare(&exam);
+    println!("\n{} 句（{}）", exam.len(), files.join("、"));
+    print!("{}", run::compare_report(&a, &b));
+    for (name, m) in &b.subsets {
+        println!(
+            "{}：學習後每鍵 p99 {:.1} µs（學習前 {:.1} µs）",
+            run::subset_label(name),
+            m.latency_p99_us,
+            a.subsets[name].latency_p99_us
+        );
+    }
+    Ok(run::regressions(&a, &b).is_empty())
 }
 
 /// 上下文評測集：同一份評測句不給、給周邊文字各跑一次，分開報告並做配對檢定。

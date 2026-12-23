@@ -464,6 +464,7 @@ impl Painter {
         };
         let mut items = Vec::new();
         let mut sizes = Vec::new();
+        let multi_page = list.has_previous_page() || list.has_next_page();
         let (geometry, orientation, header, stacked) = match &list.layout {
             CandidateLayout::SymbolGrid { title } => {
                 let header_layout = self.layout(title, &header_font)?;
@@ -533,7 +534,6 @@ impl Painter {
                         hint: h,
                     });
                 }
-                let multi_page = list.has_previous_page() || list.has_next_page();
                 let geometry = present::symbol_categories_geometry(
                     frame(Orientation::Vertical),
                     &sizes,
@@ -560,12 +560,14 @@ impl Painter {
                     });
                 }
                 let mut orientation = style.orientation;
-                let mut geometry = present::geometry(frame(orientation), &sizes, line_h);
+                let mut geometry =
+                    present::geometry(frame(orientation), &sizes, line_h, multi_page);
                 if orientation == Orientation::Horizontal {
                     orientation =
                         present::orientation(orientation, geometry.width, work.right - work.left);
                     if orientation == Orientation::Vertical {
-                        geometry = present::geometry(frame(orientation), &sizes, line_h);
+                        geometry =
+                            present::geometry(frame(orientation), &sizes, line_h, multi_page);
                     }
                 }
                 (geometry, orientation, None, false)
@@ -577,9 +579,8 @@ impl Painter {
         };
         let has_previous = list.has_previous_page();
         let has_next = list.has_next_page();
-        // 符號層超過一頁時在標題列右側同時顯示 `‹` / `›`，不可翻的方向淡化呈現。
-        let show_both = stacked && (has_previous || has_next);
-        let previous = (show_both || has_previous)
+        // 超過一頁時兩個箭頭都顯示，不可翻的方向淡化呈現（D14）。
+        let previous = multi_page
             .then(|| {
                 Ok::<_, windows_core::Error>(Arrow {
                     layout: self.layout(back, &icons)?,
@@ -587,7 +588,7 @@ impl Painter {
                 })
             })
             .transpose()?;
-        let next = (show_both || has_next)
+        let next = multi_page
             .then(|| {
                 Ok::<_, windows_core::Error>(Arrow {
                     layout: self.layout(forward, &icons)?,

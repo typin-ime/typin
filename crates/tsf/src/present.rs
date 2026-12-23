@@ -178,7 +178,8 @@ pub struct Geometry {
     /// 符號層頂端的分類名稱位置（一般選字與分類層為 `None`）。
     pub header: Option<Rect>,
     pub items: Vec<ItemBox>,
-    /// 上一頁、下一頁箭頭的位置；沒有那一頁時也保留（D4），換頁時候選不跳動。
+    /// 上一頁、下一頁箭頭的位置，並排在一處：橫式在最右邊、直式在最下面（D14）。
+    /// 超過一頁時兩格都在，換頁時候選不跳動；只有一頁時寬高為 0。
     pub previous: Rect,
     pub next: Rect,
     /// 第一個候選的字離窗左緣多遠；窗要往左移這麼多，字才對齊游標所在段（D6）。
@@ -199,6 +200,8 @@ mod dip {
     pub const NUMBER_MIN: f32 = 8.4;
     pub const ARROW_WIDTH: f32 = 18.0;
     pub const ARROW_HEIGHT: f32 = 16.0;
+    /// 直式並排在底部時每個箭頭的寬度。
+    pub const VERTICAL_ARROW_WIDTH: f32 = 24.0;
     pub const VERTICAL_MIN_WIDTH: f32 = 128.0;
     pub const CATEGORY_MIN_WIDTH: f32 = 220.0;
     pub const GRID_CELL_LEFT: f32 = 10.0;
@@ -210,13 +213,20 @@ mod dip {
     pub const HEADER_BOTTOM: f32 = 6.0;
 }
 
-/// 排版候選窗。`line_height` 是候選字一行的高度（實際像素）。
-pub fn geometry(frame: Frame, items: &[ItemSize], line_height: f32) -> Geometry {
-    geometry_with_min_width(frame, items, line_height, dip::VERTICAL_MIN_WIDTH, true)
+/// 排版候選窗。`line_height` 是候選字一行的高度（實際像素）；
+/// `multi_page` 為真時才留換頁箭頭的位置（D14）。
+pub fn geometry(frame: Frame, items: &[ItemSize], line_height: f32, multi_page: bool) -> Geometry {
+    geometry_with_min_width(
+        frame,
+        items,
+        line_height,
+        dip::VERTICAL_MIN_WIDTH,
+        multi_page,
+    )
 }
 
 /// 排版符號表分類層（直式、最小寬度 220 DIP，每列可帶代表符號）。
-/// 只有單頁時不預留上下換頁箭頭槽，超過一頁時保留以維持翻頁不跳動（D4）。
+/// 換頁箭頭同直式候選窗（D14）。
 pub fn symbol_categories_geometry(
     frame: Frame,
     items: &[ItemSize],
@@ -240,7 +250,7 @@ fn geometry_with_min_width(
     items: &[ItemSize],
     line_height: f32,
     vertical_min_width: f32,
-    reserve_arrows: bool,
+    multi_page: bool,
 ) -> Geometry {
     let s = frame.scale;
     let inset = (frame.border + dip::PAD) * s;
@@ -271,8 +281,12 @@ fn geometry_with_min_width(
     let mut boxes = Vec::with_capacity(items.len());
     let (width, height, previous, next) = match frame.orientation {
         Orientation::Horizontal => {
-            let arrow = dip::ARROW_WIDTH * s;
-            let mut x = inset + arrow;
+            let arrow = if multi_page {
+                dip::ARROW_WIDTH * s
+            } else {
+                0.0
+            };
+            let mut x = inset;
             for i in items {
                 let w = item_width(i);
                 boxes.push(item_box(
@@ -287,30 +301,29 @@ fn geometry_with_min_width(
                 x += w;
             }
             let previous = Rect {
-                x: inset,
-                y: inset,
-                w: arrow,
-                h: item_height,
-            };
-            let next = Rect {
                 x,
                 y: inset,
                 w: arrow,
                 h: item_height,
             };
-            (x + arrow + inset, item_height + 2.0 * inset, previous, next)
+            let next = Rect {
+                x: x + arrow,
+                ..previous
+            };
+            let width = x + 2.0 * arrow + inset;
+            (width, item_height + 2.0 * inset, previous, next)
         }
         Orientation::Vertical => {
-            let arrow = if reserve_arrows {
-                dip::ARROW_HEIGHT * s
+            let (arrow_w, arrow_h) = if multi_page {
+                (dip::VERTICAL_ARROW_WIDTH * s, dip::ARROW_HEIGHT * s)
             } else {
-                0.0
+                (0.0, 0.0)
             };
             let w = items
                 .iter()
                 .map(item_width)
                 .fold(vertical_min_width * s, f32::max);
-            let mut y = inset + arrow;
+            let mut y = inset;
             for i in items {
                 boxes.push(item_box(
                     Rect {
@@ -323,19 +336,17 @@ fn geometry_with_min_width(
                 ));
                 y += item_height;
             }
-            let previous = Rect {
-                x: inset,
-                y: inset,
-                w,
-                h: arrow,
-            };
             let next = Rect {
-                x: inset,
+                x: inset + w / 2.0,
                 y,
-                w,
-                h: arrow,
+                w: arrow_w,
+                h: arrow_h,
             };
-            (w + 2.0 * inset, y + arrow + inset, previous, next)
+            let previous = Rect {
+                x: next.x - arrow_w,
+                ..next
+            };
+            (w + 2.0 * inset, y + arrow_h + inset, previous, next)
         }
     };
     let first_word_x = boxes.first().map_or(0.0, |b| b.rect.x + b.word_x);
@@ -687,39 +698,54 @@ mod tests {
     ];
 
     #[test]
-    fn horizontal_strip_reserves_both_arrow_cells() {
+    fn horizontal_strip_puts_both_arrows_after_the_last_candidate() {
         let frame = Frame {
             orientation: Orientation::Horizontal,
             scale: 1.0,
             border: 1.0,
         };
-        let g = geometry(frame, &TWO, 24.0);
+        let g = geometry(frame, &TWO, 24.0, true);
         // 每個候選：左 12 + 數字格（至少 8.4）+ 6 + 字 + 右 10 = 72.4。
-        assert_rect(g.items[0].rect, 23.0, 5.0, 72.4, 34.0);
-        assert_rect(g.items[1].rect, 95.4, 5.0, 72.4, 34.0);
-        assert_rect(g.previous, 5.0, 5.0, 18.0, 34.0);
+        assert_rect(g.items[0].rect, 5.0, 5.0, 72.4, 34.0);
+        assert_rect(g.items[1].rect, 77.4, 5.0, 72.4, 34.0);
+        assert_rect(g.previous, 149.8, 5.0, 18.0, 34.0);
         assert_rect(g.next, 167.8, 5.0, 18.0, 34.0);
         assert!(approx(g.width, 190.8) && approx(g.height, 44.0), "{g:?}");
         // D6：第一個候選的字離窗左緣多遠。
-        assert!(approx(g.first_word_x, 49.4), "{}", g.first_word_x);
+        assert!(approx(g.first_word_x, 31.4), "{}", g.first_word_x);
         assert!(approx(g.items[0].number_x, 12.0) && approx(g.items[0].word_x, 26.4));
     }
 
     #[test]
-    fn vertical_list_stacks_items_between_arrows() {
+    fn vertical_list_puts_both_arrows_side_by_side_at_the_bottom() {
         let frame = Frame {
             orientation: Orientation::Vertical,
             scale: 1.0,
             border: 1.0,
         };
-        let g = geometry(frame, &TWO, 24.0);
+        let g = geometry(frame, &TWO, 24.0, true);
         // 直式至少 128 寬，候選撐滿寬度。
-        assert_rect(g.previous, 5.0, 5.0, 128.0, 16.0);
-        assert_rect(g.items[0].rect, 5.0, 21.0, 128.0, 34.0);
-        assert_rect(g.items[1].rect, 5.0, 55.0, 128.0, 34.0);
-        assert_rect(g.next, 5.0, 89.0, 128.0, 16.0);
-        assert!(approx(g.width, 138.0) && approx(g.height, 110.0), "{g:?}");
+        assert_rect(g.items[0].rect, 5.0, 5.0, 128.0, 34.0);
+        assert_rect(g.items[1].rect, 5.0, 39.0, 128.0, 34.0);
+        // 兩個箭頭各 24 寬，以窗的中線為界。
+        assert_rect(g.previous, 45.0, 73.0, 24.0, 16.0);
+        assert_rect(g.next, 69.0, 73.0, 24.0, 16.0);
+        assert!(approx(g.width, 138.0) && approx(g.height, 94.0), "{g:?}");
         assert!(approx(g.first_word_x, 31.4), "{}", g.first_word_x);
+    }
+
+    #[test]
+    fn a_single_page_has_no_arrow_space() {
+        // D14：只有一頁時不留箭頭的位置，候選前後左右只剩窗的內距。
+        let frame = |orientation| Frame {
+            orientation,
+            scale: 1.0,
+            border: 1.0,
+        };
+        let h = geometry(frame(Orientation::Horizontal), &TWO, 24.0, false);
+        assert!(approx(h.width, 154.8) && approx(h.height, 44.0), "{h:?}");
+        let v = geometry(frame(Orientation::Vertical), &TWO, 24.0, false);
+        assert!(approx(v.width, 138.0) && approx(v.height, 78.0), "{v:?}");
     }
 
     #[test]
@@ -735,9 +761,9 @@ mod tests {
             word: i.word * 2.0,
             hint: i.hint * 2.0,
         });
-        let g = geometry(frame, &doubled, 48.0);
+        let g = geometry(frame, &doubled, 48.0, true);
         assert!(approx(g.width, 381.6) && approx(g.height, 88.0), "{g:?}");
-        assert!(approx(g.first_word_x, 98.8), "{}", g.first_word_x);
+        assert!(approx(g.first_word_x, 62.8), "{}", g.first_word_x);
     }
 
     #[test]
@@ -841,8 +867,8 @@ mod tests {
 
         let multi = symbol_categories_geometry(frame, &TWO, 24.0, true);
         assert!(approx(multi.previous.h, 16.0) && approx(multi.next.h, 16.0));
-        assert!(approx(multi.items[0].rect.y, 21.0));
-        assert!(approx(multi.height, 110.0), "{multi:?}");
+        assert!(approx(multi.items[0].rect.y, 5.0));
+        assert!(approx(multi.height, 94.0), "{multi:?}");
     }
 
     #[test]
@@ -946,6 +972,7 @@ mod tests {
             },
             &ten,
             20.0 * s,
+            true,
         );
         assert!(horiz.width > 1920.0);
         assert_eq!(
@@ -960,6 +987,7 @@ mod tests {
             },
             &ten,
             20.0 * s,
+            true,
         );
         assert!(vert.width < 1920.0);
     }

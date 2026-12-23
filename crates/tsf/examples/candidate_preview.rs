@@ -89,7 +89,7 @@ mod preview {
             },
             "1g" => Frame {
                 text_scale: 2.0,
-                size: (1360, 260),
+                size: (1400, 260),
                 ..base
             },
             "1h" => Frame {
@@ -325,11 +325,12 @@ mod preview {
         };
         let palette = if f.high_contrast {
             // 對比佈景主題「水生」(Aquatic) 的系統色；裝成輸入法時由 GetSysColor 取得。
-            Palette::contrast(
+            Palette::contrast_with_disabled(
                 Color::rgb(0x202020),
                 Color::rgb(0xffffff),
                 Color::rgb(0x8ee3f0),
                 Color::rgb(0x263b50),
+                Color::rgb(0xa6a6a6),
             )
         } else if f.dark {
             Palette::dark(None)

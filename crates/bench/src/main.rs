@@ -7,6 +7,8 @@
 //!   評測黃金集與自動標註集
 //! - `compare [--dict <詞庫檔>] [--before <組態.json>] [--after <組態.json>] [--gold <檔案或資料夾>]...`：
 //!   「不得變錯」比較，兩種組態各跑一次，有任何一句原本對、後來錯就以非零結束
+//! - `context [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out-without <結果.json>] [--out-with <結果.json>]`：
+//!   上下文評測集，同一份評測句分別報告沒有與有周邊文字的成績
 //! - `diff <前次.json> <這次.json>`：比較兩次評測結果，各子集分開做配對檢定
 //! - `oracle [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <最大名次>] [--out <結果.json>]`：
 //!   選字天花板實驗，正確句子在 N-best 中的名次
@@ -17,7 +19,9 @@
 
 use ime_bench::config::EngineConfig;
 use ime_bench::run::RunResult;
-use ime_bench::{DEFAULT_GOLD, read_jsonl, read_result, rerank, run, write_jsonl, write_result};
+use ime_bench::{
+    CONTEXT_GOLD, DEFAULT_GOLD, read_jsonl, read_result, rerank, run, write_jsonl, write_result,
+};
 use ime_core::gold::Sentence;
 use ime_core::{
     BaseDict, Composer, Dictionary, Effect, Key, KeyResult, Syllable, SyllableEditor, Variant,
@@ -31,6 +35,7 @@ const USAGE: &str = "usage:
   ime-bench type [--dict <詞庫檔>] <大千按鍵序列>
   ime-bench run [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--show <錯例數>]
   ime-bench compare [--dict <詞庫檔>] [--before <組態.json>] [--after <組態.json>] [--gold <檔案或資料夾>]... [--out-before <結果.json>] [--out-after <結果.json>]
+  ime-bench context [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out-without <結果.json>] [--out-with <結果.json>]
   ime-bench diff <前次.json> <這次.json>
   ime-bench oracle [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <最大名次>] [--out <結果.json>] [--show <錯例數>]
   ime-bench nbest [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <名次>] --out <nbest.jsonl>
@@ -55,6 +60,7 @@ fn main() -> ExitCode {
             Ok(false) => return ExitCode::FAILURE,
             Err(e) => Err(e),
         },
+        Some("context") => context_bench(&args[1..]),
         Some("nbest") => nbest_export(&args[1..]),
         Some("rerank") => rerank_bench(&args[1..]),
         Some("oracle") => oracle_bench(&args[1..]),
@@ -120,10 +126,6 @@ fn bench_config(
     let effective = config.as_ref().unwrap_or(&default);
     let dict_path = effective.dict_path(dict_flag).to_owned();
     let layers = effective.load_layers()?;
-    let unknown = layers.unknown_surrounding_ids(sentences);
-    if unknown > 0 {
-        eprintln!("警告：周邊文字檔有 {unknown} 個句子編號不在這次的評測句裡");
-    }
     let map = map_dict(&dict_path)?;
     let dict = BaseDict::from_bytes(&map)?;
 
@@ -225,6 +227,71 @@ fn run_bench(args: &[String]) -> Result<(), Error> {
         write_result(path, &result)?;
         println!("結果已存到 {path}");
     }
+    Ok(())
+}
+
+/// 上下文評測集：同一份評測句不給、給周邊文字各跑一次，分開報告並做配對檢定。
+fn context_bench(args: &[String]) -> Result<(), Error> {
+    let mut dict_flag = DEFAULT_DICT.to_owned();
+    let mut config = None;
+    let mut gold: Vec<String> = Vec::new();
+    let mut out_without = None;
+    let mut out_with = None;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?
+            .clone();
+        match flag.as_str() {
+            "--dict" => dict_flag = value,
+            "--config" => config = Some(EngineConfig::load(&value)?),
+            "--gold" => gold.push(value),
+            "--out-without" => out_without = Some(value),
+            "--out-with" => out_with = Some(value),
+            _ => return Err(format!("unknown flag {flag}\n{USAGE}").into()),
+        }
+    }
+    let (mut sentences, files) = load_sentences(&gold, &CONTEXT_GOLD)?;
+    let total = sentences.len();
+    sentences.retain(|s| !s.surrounding.is_empty());
+    if sentences.is_empty() {
+        return Err(format!("{} 裡沒有任何一句有周邊文字", files.join("、")).into());
+    }
+    let effective = config.clone().unwrap_or_default();
+    let dict_path = effective.dict_path(&dict_flag).to_owned();
+    let layers = effective.load_layers()?;
+    let map = map_dict(&dict_path)?;
+    let (mut without, mut with) =
+        run::run_context(BaseDict::from_bytes(&map)?, &layers, &sentences);
+
+    println!(
+        "詞庫 {dict_path}；{} 句有周邊文字（{}）",
+        sentences.len(),
+        files.join("、")
+    );
+    if total > sentences.len() {
+        println!("略過 {} 句沒有周邊文字的句子", total - sentences.len());
+    }
+    if layers.reranker.is_none() {
+        println!("這份組態沒有重排器，不會讀周邊文字，兩邊的選字必然相同");
+    }
+    for (title, result, out) in [
+        ("沒有上下文", &mut without, &out_without),
+        ("有上下文", &mut with, &out_with),
+    ] {
+        result.dict.clone_from(&dict_path);
+        result.config.clone_from(&config);
+        result.gold_files.clone_from(&files);
+        println!("\n【{title}】");
+        print!("{}", run::report(result, 0));
+        if let Some(path) = out {
+            write_result(path, result)?;
+            println!("結果已存到 {path}");
+        }
+    }
+    println!("\n【上下文的效果】沒有 → 有");
+    print!("{}", run::diff(&without, &with));
     Ok(())
 }
 

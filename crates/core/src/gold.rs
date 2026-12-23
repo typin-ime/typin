@@ -1,11 +1,12 @@
 //! 評測句檔的格式（`gold/README.md` 有完整說明）。
 //!
-//! 每行一句，欄位以 Tab 分隔，依序為 `id`、`status`、`text`、`zhuyin`、`source`、`note`：
+//! 每行一句，欄位以 Tab 分隔，依序為 `id`、`status`、`text`、`zhuyin`、`source`、`note`、`surrounding`：
 //!
 //! - `status`：`verified`（人工校對，屬於黃金集）或 `auto`（自動標註集）
 //! - `text`：只含漢字，一字一音節
 //! - `zhuyin`：以空白分隔的音節，數量與 `text` 的字數相同
 //! - `note`：可省略
+//! - `surrounding`：可省略；打這一句之前游標前已有的文字（GLOSSARY「周邊文字」），上下文評測集才有
 //!
 //! 空行與 `#` 開頭的行略過。
 
@@ -49,6 +50,8 @@ pub struct Sentence {
     pub syllables: Vec<Syllable>,
     pub source: String,
     pub note: String,
+    /// 周邊文字；空字串表示沒有。
+    pub surrounding: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,8 +81,11 @@ impl fmt::Display for Sentence {
             zhuyin.join(" "),
             self.source
         )?;
-        if !self.note.is_empty() {
+        if !self.note.is_empty() || !self.surrounding.is_empty() {
             write!(f, "\t{}", self.note)?;
+        }
+        if !self.surrounding.is_empty() {
+            write!(f, "\t{}", self.surrounding)?;
         }
         Ok(())
     }
@@ -98,9 +104,9 @@ pub fn parse(text: &str) -> Result<Vec<Sentence>, ParseError> {
             message,
         };
         let fields: Vec<&str> = line.split('\t').collect();
-        if !(5..=6).contains(&fields.len()) {
+        if !(5..=7).contains(&fields.len()) {
             return Err(error(format!(
-                "expected 5 or 6 fields, got {}",
+                "expected 5 to 7 fields, got {}",
                 fields.len()
             )));
         }
@@ -123,6 +129,7 @@ pub fn parse(text: &str) -> Result<Vec<Sentence>, ParseError> {
             syllables,
             source: fields[4].to_owned(),
             note: fields.get(5).copied().unwrap_or("").to_owned(),
+            surrounding: fields.get(6).copied().unwrap_or("").to_owned(),
         });
     }
     Ok(sentences)
@@ -145,6 +152,20 @@ mod tests {
             lines.join("\n") + "\n",
             file.lines().skip(2).collect::<Vec<_>>().join("\n") + "\n"
         );
+    }
+
+    #[test]
+    fn surrounding_text_is_an_optional_last_field() {
+        let file = "a\tauto\t你好\tㄋㄧˇ ㄏㄠˇ\tsrc\t\t他走進門。\nb\tauto\t你好\tㄋㄧˇ ㄏㄠˇ\tsrc\t備註\t她說，\nc\tauto\t你好\tㄋㄧˇ ㄏㄠˇ\tsrc";
+        let sentences = parse(file).unwrap();
+        let fields: Vec<_> = sentences
+            .iter()
+            .map(|s| (s.note.as_str(), s.surrounding.as_str()))
+            .collect();
+        assert_eq!(fields, [("", "他走進門。"), ("備註", "她說，"), ("", "")]);
+        let lines: Vec<String> = sentences.iter().map(Sentence::to_string).collect();
+        assert_eq!(lines.join("\n"), file);
+        assert!(parse(&format!("{}\t多一欄", lines[0])).is_err());
     }
 
     #[test]

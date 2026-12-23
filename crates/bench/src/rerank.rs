@@ -30,6 +30,9 @@ pub struct NbestEntry {
     /// `verified` 或 `auto`。
     pub status: String,
     pub expected: String,
+    /// 周邊文字，打分的模型可以拿來當前文；沒有時不寫這一欄。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub surrounding: String,
     pub candidates: Vec<Candidate>,
 }
 
@@ -50,6 +53,7 @@ pub fn export(dict: &impl Dictionary, sentences: &[Sentence], n: usize) -> Vec<N
             id: s.id.clone(),
             status: s.status.as_str().to_owned(),
             expected: s.text.clone(),
+            surrounding: s.surrounding.clone(),
             candidates: ranked_n_best(dict, s, n)
                 .1
                 .iter()
@@ -103,6 +107,7 @@ pub fn rerank(
             syllables: Vec::new(),
             source: String::new(),
             note: String::new(),
+            surrounding: String::new(),
         });
     }
     Ok(run::evaluate(&sentences, |s| Outcome {
@@ -122,6 +127,7 @@ mod tests {
             id: id.into(),
             status: "auto".into(),
             expected: expected.into(),
+            surrounding: String::new(),
             candidates: candidates
                 .iter()
                 .map(|(text, score)| Candidate {
@@ -163,6 +169,7 @@ mod tests {
             syllables: zhuyin,
             source: "test".into(),
             note: String::new(),
+            surrounding: "出了什麼".into(),
         };
         let entries = export(&dict, &[sentence], 2);
         assert_eq!(entries.len(), 1);
@@ -171,6 +178,7 @@ mod tests {
             ("a", "verified")
         );
         assert_eq!(entries[0].expected, "事");
+        assert_eq!(entries[0].surrounding, "出了什麼");
         let texts: Vec<&str> = entries[0]
             .candidates
             .iter()

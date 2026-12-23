@@ -127,8 +127,8 @@ pub fn type_sentence<D: Dictionary + Copy>(
     if let Some(reranker) = &layers.reranker {
         composer = composer.with_reranker(Arc::clone(reranker));
     }
-    if let Some(text) = layers.surrounding.get(&sentence.id) {
-        composer.set_surrounding_text(text);
+    if !sentence.surrounding.is_empty() {
+        composer.set_surrounding_text(&sentence.surrounding);
     }
     let keys: String = sentence.syllables.iter().map(daqian_keys).collect();
     let events = keys
@@ -155,6 +155,19 @@ pub fn run<D: Dictionary + Copy>(dict: D, layers: &Layers, sentences: &[Sentence
     let mut result = evaluate(sentences, |s| type_sentence(dict, layers, s));
     result.engine = "typin".to_owned();
     result
+}
+
+/// 對同一份評測句各評測一次：先不給周邊文字，再給每句自己的周邊文字。回傳（沒有、有）。
+pub fn run_context<D: Dictionary + Copy>(
+    dict: D,
+    layers: &Layers,
+    sentences: &[Sentence],
+) -> (RunResult, RunResult) {
+    let mut bare = sentences.to_vec();
+    for s in &mut bare {
+        s.surrounding.clear();
+    }
+    (run(dict, layers, &bare), run(dict, layers, sentences))
 }
 
 /// 用任意引擎評測：`engine` 打完一句並按 Enter，回傳送出的文字與每鍵延遲。
@@ -501,6 +514,7 @@ mod tests {
             syllables: syl(zhuyin),
             source: "test".into(),
             note: String::new(),
+            surrounding: String::new(),
         }
     }
 
@@ -819,14 +833,20 @@ mod tests {
         let bytes = dict_bytes();
         let dict = BaseDict::from_bytes(&bytes).unwrap();
         let layers = Layers {
-            surrounding: [("b".to_owned(), "買菜".to_owned())].into(),
             reranker: Some(Arc::new(MarketReranker)),
             ..Default::default()
         };
-        let with_text = sentence("b", Status::Verified, "市", "ㄕˋ");
+        let mut with_text = sentence("b", Status::Verified, "市", "ㄕˋ");
+        with_text.surrounding = "買菜".into();
         let without = sentence("c", Status::Verified, "是", "ㄕˋ");
         assert_eq!(type_sentence(dict, &layers, &with_text).got, "市");
         assert_eq!(type_sentence(dict, &layers, &without).got, "是");
+
+        // 同一份評測句分開報告：拿掉周邊文字後「市」打不對，其他句不受影響。
+        let (bare, context) = run_context(dict, &layers, &[with_text, without]);
+        assert_eq!(bare.subsets["verified"].correct, 1);
+        assert_eq!(context.subsets["verified"].correct, 2);
+        assert_eq!(bare.evaluated, context.evaluated);
     }
 
     #[test]

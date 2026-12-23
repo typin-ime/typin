@@ -305,6 +305,21 @@
       color: var(--danger);
     }
 
+    /* 前文只供判斷讀音，不能改；比要校對的字小一級、淡一級。 */
+    .surrounding {
+      margin: 0;
+      font-size: 16px;
+      line-height: 1.7;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+
+    .surrounding .label {
+      margin-right: 8px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
     .chars-grid {
       display: flex;
       flex-wrap: wrap;
@@ -727,6 +742,7 @@
         marks: item.marks,
         source: item.source,
         note: item.note,
+        surrounding: item.surrounding,
       };
       // 聚焦第一個標記；沒有標記時不聚焦任何字，看過整句即可確認。
       state.focusChar = state.draft.marks.findIndex(Boolean);
@@ -839,6 +855,8 @@
           </div>
           <button type="button" id="btn-edit-text">修改文字 <kbd>E</kbd></button>
         </div>
+
+        ${d.surrounding ? `<p class="surrounding"><span class="label">前文</span>${escapeHtml(d.surrounding)}</p>` : ''}
 
         <div class="chars-grid" id="chars-grid">${tilesHtml}</div>
 

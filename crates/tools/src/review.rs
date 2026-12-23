@@ -45,6 +45,8 @@ pub struct ReviewItem {
     pub syllables: Vec<Syllable>,
     pub source: String,
     pub note: String,
+    /// 周邊文字，只供校對時參考；上下文評測集才有。
+    pub surrounding: String,
     /// 每個字在詞典中的所有候選讀音（不含空清單時至少包含目前讀音）。
     pub options: Vec<Vec<String>>,
     /// 每個字需要人工留意的原因；沒有標記的字隨整句一次確認。
@@ -61,17 +63,20 @@ impl ReviewItem {
             syllables: s.syllables,
             source: s.source,
             note: s.note,
+            surrounding: s.surrounding,
             options,
             marks,
         }
     }
 
     fn to_verified_sentence(&self) -> Sentence {
-        // 避免與自動標註集 `data/gold/auto-commonvoice.tsv` 的 `cv-` 編號衝突。
+        // 避免與自動標註集 `data/gold/auto-commonvoice.tsv` 的 `cv-`、上下文評測集的 `cx-` 編號衝突。
         let id = self
             .id
             .strip_prefix("cv-")
-            .map_or_else(|| self.id.clone(), |rest| format!("g-{rest}"));
+            .map(|rest| format!("g-{rest}"))
+            .or_else(|| self.id.strip_prefix("cx-").map(|rest| format!("gx-{rest}")))
+            .unwrap_or_else(|| self.id.clone());
         Sentence {
             id,
             status: Status::Verified,
@@ -79,6 +84,7 @@ impl ReviewItem {
             syllables: self.syllables.clone(),
             source: self.source.clone(),
             note: self.note.clone(),
+            surrounding: self.surrounding.clone(),
         }
     }
 }
@@ -325,6 +331,7 @@ impl ReviewStore {
             syllables,
             source: clean_source,
             note: clean_note,
+            surrounding: String::new(),
             options,
             marks,
         };
@@ -344,7 +351,7 @@ impl ReviewStore {
             .collect();
         let mut by_source: BTreeMap<&str, usize> = BTreeMap::new();
         for it in &verified {
-            *by_source.entry(it.source.as_str()).or_default() += 1;
+            *by_source.entry(source_group(&it.source)).or_default() += 1;
         }
 
         let mut out = String::new();
@@ -357,7 +364,12 @@ impl ReviewStore {
                 .collect();
             let _ = writeln!(out, "# 來源分布：{}", summary.join(", "));
         }
-        let _ = writeln!(out, "# 欄位：id\tstatus\ttext\tzhuyin\tsource\tnote");
+        let context = verified.iter().any(|it| !it.surrounding.is_empty());
+        let _ = writeln!(
+            out,
+            "# 欄位：id\tstatus\ttext\tzhuyin\tsource\tnote{}",
+            if context { "\tsurrounding" } else { "" }
+        );
         for it in verified {
             let _ = writeln!(out, "{}", it.to_verified_sentence());
         }
@@ -410,7 +422,7 @@ impl ReviewStore {
                 ReviewStatus::Pending => pending += 1,
                 ReviewStatus::Verified => {
                     verified += 1;
-                    *by_source.entry(it.source.as_str()).or_default() += 1;
+                    *by_source.entry(source_group(&it.source)).or_default() += 1;
                 }
                 ReviewStatus::Rejected => rejected += 1,
             }
@@ -428,6 +440,14 @@ impl ReviewStore {
             let _ = write!(out, ":{n}");
         }
         out.push_str("}}");
+    }
+}
+
+/// 來源分布的分組：逐條目標示出處的來源（`zhwiki/條目@版本`）合併成一項，否則會有幾百項。
+fn source_group(source: &str) -> &str {
+    match source.split_once('/') {
+        Some((site, article)) if article.contains('@') => site,
+        _ => source,
     }
 }
 
@@ -812,6 +832,8 @@ fn push_item_json(out: &mut String, it: &ReviewItem) {
     out.push(',');
     push_kv_str(out, "note", &it.note);
     out.push(',');
+    push_kv_str(out, "surrounding", &it.surrounding);
+    out.push(',');
     push_marks_json(out, &it.marks);
     out.push_str(",\"syllables\":[");
     for (i, s) in it.syllables.iter().enumerate() {
@@ -1130,7 +1152,41 @@ mod tests {
                 .collect(),
             source: source.into(),
             note: String::new(),
+            surrounding: String::new(),
         }
+    }
+
+    #[test]
+    fn surrounding_text_survives_review_and_is_shown() {
+        let dir = std::env::temp_dir().join(format!("review-context-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = sentence("cx-1", "銀行", "ㄧㄣˊ ㄏㄤˊ", "zhwiki/臺灣銀行@123");
+        s.surrounding = "他走進「大門」。".into();
+        let out = dir.join("verified.tsv");
+        let mut store = ReviewStore::load(
+            sample_g2p(),
+            vec![s],
+            out.clone(),
+            dir.join("rejected.txt"),
+            10,
+        )
+        .unwrap();
+        assert!(
+            store
+                .state_json()
+                .contains("\"surrounding\":\"他走進「大門」。\"")
+        );
+        let zhuyin = ["ㄧㄣˊ".to_owned(), "ㄏㄤˊ".to_owned()];
+        store
+            .verify("cx-1", "銀行", &zhuyin, "zhwiki/臺灣銀行@123", "")
+            .unwrap();
+        let tsv = std::fs::read_to_string(&out).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(tsv.contains("# 來源分布：zhwiki=1"), "{tsv}");
+        assert!(tsv.contains("\tnote\tsurrounding\n"), "{tsv}");
+        let saved = gold::parse(&tsv).unwrap();
+        assert_eq!(saved[0].id, "gx-1");
+        assert_eq!(saved[0].surrounding, "他走進「大門」。");
     }
 
     #[test]

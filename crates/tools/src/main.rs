@@ -1,7 +1,7 @@
 //! ime-tools：資料管線 CLI。
 
 use ime_learn::{PackMeta, PackStore, PhrasePack, default_user_dict_path, packs_dir_beside};
-use ime_tools::{autogold, g2p::G2p, import_pack, libchewing, review};
+use ime_tools::{autogold, context, g2p::G2p, import_pack, libchewing, review};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use std::time::Instant;
 const USAGE: &str = "usage:
   ime-tools build-dict [--source <dict/chewing_v4 資料夾>] [--out <詞庫檔>] [--rev <來源 commit>]
   ime-tools build-gold [--lexicon <dict/chewing_v4 資料夾>] [--corpus <Common Voice zh-TW 資料夾>] [--out <評測句檔>] [--rev <語料 commit>]
+  ime-tools build-context [--lexicon <dict/chewing_v4 資料夾>] [--list <條目清單>] [--corpus <條目文字資料夾>] [--out <評測句檔>] [--per-article <每篇最多幾句>]
   ime-tools review-gold [--lexicon <dict/chewing_v4 資料夾>] [--input <自動標註集 TSV>] [--out <黃金集 TSV>] [--rejected <略過清單>] [--sample <目標句數>] [--port <埠號>]
   ime-tools import-pack --input <文字檔、CSV 或 TSV> [--name <名稱>] [--column <欄名或第幾欄>] [--version <版本>] [--source <來源>] [--license <授權>] [--dict <基礎詞庫檔>] [--dir <主題詞庫資料夾>]
   ime-tools packs [--dir <主題詞庫資料夾>]
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("build-dict") => build_dict(&args[1..]),
         Some("build-gold") => build_gold(&args[1..]),
+        Some("build-context") => build_context(&args[1..]),
         Some("review-gold") => review_gold(&args[1..]),
         Some("import-pack") => import_personal_pack(&args[1..]),
         Some("packs") => list_packs(&args[1..]),
@@ -103,6 +105,17 @@ fn build_dict(args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+/// 由新酷音 v4 詞庫建立 G2P，並回傳詞庫版本。
+fn load_g2p(lexicon: &str) -> Result<(G2p, String), Error> {
+    let lexicon = Path::new(lexicon);
+    let mut lex_report = libchewing::Report::default();
+    let entries = libchewing::read_entries(&lexicon.join("dictionary"), &mut lex_report)?;
+    let unigrams = libchewing::read_unigrams(&lexicon.join("tsi_unigram.arpa"))?;
+    let floor = unigrams.values().copied().fold(0.0, f32::min) - 1.0;
+    let g2p = G2p::new(&entries, &unigrams, floor);
+    Ok((g2p, lex_report.lexicon_version))
+}
+
 fn build_gold(args: &[String]) -> Result<(), Error> {
     let f = flags(
         args,
@@ -114,12 +127,7 @@ fn build_gold(args: &[String]) -> Result<(), Error> {
         ],
     )?;
     let start = Instant::now();
-    let lexicon = Path::new(&f["lexicon"]);
-    let mut lex_report = libchewing::Report::default();
-    let entries = libchewing::read_entries(&lexicon.join("dictionary"), &mut lex_report)?;
-    let unigrams = libchewing::read_unigrams(&lexicon.join("tsi_unigram.arpa"))?;
-    let floor = unigrams.values().copied().fold(0.0, f32::min) - 1.0;
-    let g2p = G2p::new(&entries, &unigrams, floor);
+    let (g2p, lexicon_version) = load_g2p(&f["lexicon"])?;
 
     // 所有 .txt，略過 singleword-benchmark（單字清單，沒有句子）。
     let corpus = Path::new(&f["corpus"]);
@@ -162,7 +170,7 @@ fn build_gold(args: &[String]) -> Result<(), Error> {
     writeln!(
         out,
         "# 注音：ime-tools build-gold，以新酷音 v4 詞庫（{}）做斷詞與讀音；未經人工校對",
-        lex_report.lexicon_version
+        lexicon_version
     )?;
     writeln!(out, "# 欄位：id\tstatus\ttext\tzhuyin\tsource\tnote")?;
     for s in &sentences {
@@ -192,6 +200,79 @@ fn build_gold(args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+fn build_context(args: &[String]) -> Result<(), Error> {
+    let f = flags(
+        args,
+        &[
+            ("lexicon", "data/libchewing-data/dict/chewing_v4"),
+            ("list", "gold/context/zhwiki-revisions.txt"),
+            ("corpus", "data/corpora/zhwiki"),
+            ("out", "data/context/auto-zhwiki.tsv"),
+            ("per-article", "10"),
+        ],
+    )?;
+    let per_article: usize = f["per-article"]
+        .parse()
+        .map_err(|_| format!("--per-article 須為正整數：{}", f["per-article"]))?;
+    let start = Instant::now();
+    let (g2p, lexicon_version) = load_g2p(&f["lexicon"])?;
+    let list = std::fs::read_to_string(&f["list"]).map_err(|e| format!("{}: {e}", f["list"]))?;
+    let articles = context::parse_list(&list).map_err(|e| format!("{}: {e}", f["list"]))?;
+
+    let mut seen = HashSet::new();
+    let mut report = context::Report::default();
+    let mut sentences = Vec::new();
+    for a in &articles {
+        let path = Path::new(&f["corpus"]).join(format!("{}.txt", a.revision));
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            format!(
+                "{}: {e}（先執行 python scripts/fetch-context-corpus.py）",
+                path.display()
+            )
+        })?;
+        sentences.extend(context::build(
+            &g2p,
+            &text,
+            &a.source(),
+            per_article,
+            &mut seen,
+            &mut report,
+        ));
+    }
+
+    let mut out = String::from(
+        "# 上下文評測集（自動標註）：中文維基百科優良條目，台灣正體\n\
+         # 授權：CC BY-SA 4.0；每句的 source 欄是「zhwiki/條目名稱@修訂版本」\n",
+    );
+    writeln!(
+        out,
+        "# 注音：ime-tools build-context，以新酷音 v4 詞庫（{lexicon_version}）標註；未經人工校對"
+    )?;
+    writeln!(
+        out,
+        "# 欄位：id\tstatus\ttext\tzhuyin\tsource\tnote\tsurrounding"
+    )?;
+    for s in &sentences {
+        writeln!(out, "{s}")?;
+    }
+    let out_path = PathBuf::from(&f["out"]);
+    if let Some(dir) = out_path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&out_path, out)?;
+
+    println!("條目         {}", articles.len());
+    println!("可用子句     {}", report.eligible);
+    println!(
+        "略過         重複 {}、含詞典沒有的字 {}",
+        report.duplicates, report.unknown_chars
+    );
+    println!("寫入         {}", sentences.len());
+    println!("輸出         {}", out_path.display());
+    println!("耗時         {:.1?}", start.elapsed());
+    Ok(())
+}
+
 fn review_gold(args: &[String]) -> Result<(), Error> {
     let f = flags(
         args,
@@ -213,12 +294,7 @@ fn review_gold(args: &[String]) -> Result<(), Error> {
         .map_err(|_| format!("--port 須為 0–65535：{}", f["port"]))?;
 
     let start = Instant::now();
-    let lexicon = Path::new(&f["lexicon"]);
-    let mut lex_report = libchewing::Report::default();
-    let entries = libchewing::read_entries(&lexicon.join("dictionary"), &mut lex_report)?;
-    let unigrams = libchewing::read_unigrams(&lexicon.join("tsi_unigram.arpa"))?;
-    let floor = unigrams.values().copied().fold(0.0, f32::min) - 1.0;
-    let g2p = G2p::new(&entries, &unigrams, floor);
+    let (g2p, _) = load_g2p(&f["lexicon"])?;
 
     let input_path = Path::new(&f["input"]);
     let candidates = if input_path.exists() {

@@ -298,6 +298,7 @@ mod tests {
             syllables: syl(zhuyin),
             source: "test".into(),
             note: String::new(),
+            surrounding: String::new(),
         }
     }
 

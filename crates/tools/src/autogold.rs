@@ -56,6 +56,7 @@ pub fn build<'a>(
                 syllables: labeled.syllables,
                 source: source.to_owned(),
                 note: String::new(),
+                surrounding: String::new(),
             });
         }
     }
@@ -63,7 +64,7 @@ pub fn build<'a>(
 }
 
 /// 64 位元 FNV-1a，用來產生穩定的句子編號。
-fn fnv1a(text: &str) -> u64 {
+pub(crate) fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
     })

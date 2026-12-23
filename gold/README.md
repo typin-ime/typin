@@ -23,6 +23,7 @@ UTF-8 純文字，副檔名 `.tsv`。每行一句，欄位以 Tab 分隔：
 | `zhuyin` | 是 | 以空白分隔的音節，一字一音節，數量必須與 `text` 的字數相同。第一聲不標，輕聲符號放在最後（例：`ㄇㄚ˙`） |
 | `source` | 是 | 句子出處，必須是可散佈的授權 |
 | `note` | 否 | 備註，例如有爭議的讀音以教育部辭典查證的結果 |
+| `surrounding` | 否 | **周邊文字**：打這一句之前游標前已有的文字，可含標點與英數字。只有[上下文評測集](#上下文評測集)有這一欄；沒有這一欄的檔案照常可讀 |
 
 空行與 `#` 開頭的行會略過，可以用來寫檔頭說明。
 
@@ -81,6 +82,49 @@ cargo run --release -p ime-tools -- review-gold
 
 每次確認即時寫入 `gold/verified.tsv`（略過句另存於 `data/gold/review-rejected.txt`），可用 `Enter`／`Space` 確認整句、`Tab`／`Shift+Tab` 在標記之間跳、`←`／`→` 逐字移動、`1`–`9` 切換讀音、`D` 略過、`A` 新增自訂句。
 
+## 上下文評測集
+
+量重排讀**周邊文字**的效果（ADR 0008 再補充）。和黃金集、自動標註集分開存放、分開報告，`ime-bench run` 預設不會讀到它：
+
+| | 位置 |
+|---|---|
+| 條目清單（修訂版本、標題、雜湊） | `gold/context/zhwiki-revisions.txt`（進版控） |
+| 自動標註 | `data/context/auto-zhwiki.tsv`（由指令產生，不進版控） |
+| 人工確認過標記位置 | `gold/context/verified.tsv`（進版控） |
+
+### 產生
+
+```powershell
+python scripts/fetch-context-corpus.py
+cargo run --release -p ime-tools -- build-context
+```
+
+- **語料**：中文維基百科的優良條目中提到臺灣的 300 篇，以台灣正體（`zh-tw`）呈現。Common Voice 是獨立單句，沒有前文，不適用。
+- **授權**：[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/deed.zh-hant)。每句的 `source` 欄是 `zhwiki/條目名稱@修訂版本`，原文在 `https://zh.wikipedia.org/w/index.php?oldid=<修訂版本>`。`data/context/` 與 `gold/context/` 下的評測句沿用同一授權，不適用引擎的 MIT／Apache-2.0。
+- **重現**：條目固定在修訂版本。維基百科的模板與字詞轉換表仍可能改變，所以清單另外記了文字的雜湊，對不上時下載腳本會列出條目並以非零結束。
+- **取句**：句子是段落中的一個子句（4–40 字、全是漢字、兩側都是標點），每篇最多 10 句，全域去重。周邊文字是同一段裡它前面的一到兩句，加上本句在它之前的部分，最多 128 字，和引擎實際讀到的長度相同。段落的第一句沒有前文，不取。
+
+### 人工確認
+
+**還沒做，延後到重排模型有結果之後**：上下文評測集比的是同一句有、無前文的差距，讀音標錯對差距的影響比對絕對分數小。差距明顯就不必校對；差距小到看不清楚時，再校對 100–300 句排除雜訊。在那之前，成績只看趨勢。
+
+沿用校對工具，只看被標記的位置；卡片上方會顯示前文：
+
+```powershell
+cargo run --release -p ime-tools -- review-gold --input data/context/auto-zhwiki.tsv `
+  --out gold/context/verified.tsv --rejected data/context/review-rejected.txt --sample 300
+```
+
+### 評測
+
+```powershell
+cargo run --release -p ime-bench -- context --out-without data/bench/ctx-without.json --out-with data/bench/ctx-with.json
+```
+
+同一份評測句先不給、再給周邊文字各跑一次，分開列出兩邊的指標，最後是「沒有 → 有」的配對檢定。引擎還沒有重排器時兩邊必然相同。
+
+外部模型也能這樣比：`nbest --gold data/context` 匯出的每一筆會帶 `surrounding` 欄，模型不讀、讀這一欄各打一次分，分別 `rerank` 後用 `diff` 比較。
+
 ## 比較兩次評測
 
 ```powershell
@@ -132,7 +176,7 @@ cargo run --release -p ime-bench -- run --config data/bench/user-layer.json
 - 主題詞庫的加分相對於同讀音的基礎詞（ADR 0012 補充）：「版本」明顯比「坂本」常用，所以單獨打也不會被搶走首選；沒有常用同音詞的「伊拉橋」則會成為首選。
 - 所有欄位都可省略；`{}` 等於不指定組態。未知的欄位會報錯，避免打錯字卻默默跑了預設組態。
 - 路徑相對於執行 `ime-bench` 的目錄。
-- 容錯開關等選項在功能完成時加入新欄位；每句的周邊文字屬於評測句本身（上下文評測集），不放在組態裡。
+- 容錯開關等選項在功能完成時加入新欄位；每句的周邊文字屬於評測句本身（`surrounding` 欄），不放在組態裡。
 - 有指定組態時，結果檔多一個 `config` 欄記下組態內容；不指定時沒有這一欄。
 
 ## 「不得變錯」比較

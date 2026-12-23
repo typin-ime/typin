@@ -11,6 +11,9 @@ pub mod run;
 /// 預設的評測句位置：人工校對的黃金集放在 repo 裡，自動標註集由 ime-tools 產生在 data/。
 pub const DEFAULT_GOLD: [&str; 2] = ["gold", "data/gold"];
 
+/// 上下文評測集的位置。和上面分開放，才不會混進黃金集與自動標註集的分數。
+pub const CONTEXT_GOLD: [&str; 2] = ["gold/context", "data/context"];
+
 /// 讀取 `ime-bench run --out` 寫出的結果檔，並檢查格式版本。
 pub fn read_result(path: &str) -> Result<run::RunResult, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;

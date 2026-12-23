@@ -89,7 +89,7 @@ pub(crate) fn ranked_n_best(
     s: &Sentence,
     n: usize,
 ) -> (Lattice, Vec<Hypothesis>) {
-    let mut lattice = Lattice::new();
+    let mut lattice = Lattice::new().with_tone_guessing(true);
     for &syl in &s.syllables {
         lattice.push(dict, syl);
     }

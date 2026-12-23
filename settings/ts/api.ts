@@ -5,6 +5,7 @@ export type Layout = "horizontal" | "vertical";
 export interface Options {
   candidateLayout: Layout;
   halfwidthPunctuation: boolean;
+  toneGuessing: boolean;
 }
 
 export interface Pack {
@@ -79,6 +80,7 @@ export const api = {
   options: () => invoke<Options>("options"),
   setCandidateLayout: (layout: Layout) => invoke<void>("set_candidate_layout", { layout }),
   setHalfwidthPunctuation: (on: boolean) => invoke<void>("set_halfwidth_punctuation", { on }),
+  setToneGuessing: (on: boolean) => invoke<void>("set_tone_guessing", { on }),
   open: (target: Target) => invoke<void>("open", { target }),
   about: () => invoke<About>("about"),
   notice: (subject: Subject) => invoke<{ file: string; text: string }>("notice", { subject }),

@@ -221,6 +221,7 @@ fn core_event(e: proto::KeyEvent) -> ime_core::KeyEvent {
         english: e.english,
         fullwidth: e.fullwidth,
         halfwidth_punctuation: e.halfwidth_punctuation,
+        strict_tones: e.strict_tones,
     }
 }
 

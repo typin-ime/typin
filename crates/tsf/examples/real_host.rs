@@ -158,6 +158,7 @@ fn dry(script: &str) {
                         english,
                         fullwidth: false,
                         halfwidth_punctuation: false,
+                        strict_tones: false,
                     },
                 )
                 .expect("不認得的鍵"),

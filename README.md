@@ -80,7 +80,7 @@ cargo run --manifest-path settings/Cargo.toml -- --dict data/base.dict
 第一次用時薄殼會在背景啟動 `ime-engine.exe`，之後同一個登入工作階段的所有程式共用它。
 方向鍵 ↓ 打開候選窗，數字鍵 1–0 選字，Space／PageDown 翻頁。只裝 64 位元 DLL。
 
-候選窗方向、半形標點、自訂詞與主題詞庫在開始功能表的「Typin 設定」裡調整。選項在切回打字的視窗時生效，主題詞庫立刻生效。
+候選窗方向、半形標點、自動補聲調、自訂詞與主題詞庫在開始功能表的「Typin 設定」裡調整。選項在切回打字的視窗時生效，主題詞庫立刻生效。
 
 不安裝也能看候選窗長什麼樣子：`cargo run -p ime-tsf --example candidate_preview -- 1a`
 （參數是 mockup 的 frame 代碼 `1a`–`1h`，見 `docs/design/mockups/README.md`）。

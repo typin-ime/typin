@@ -9,7 +9,7 @@ use std::sync::{Arc, RwLock};
 
 use crate::decoder::{best_as_phrase_score, phrase_score};
 use crate::dict::{Dictionary, Phrase, Variant, WordId};
-use crate::syllable::Syllable;
+use crate::syllable::{Syllable, Tone};
 
 /// 使用者詞的 `WordId` 起始值（避開基礎詞庫的連續編號，且不參與基礎 bigram）。
 const USER_WORD_ID_BASE: u32 = 0x8000_0000;
@@ -75,6 +75,35 @@ impl UserDictData {
     /// 查詢這段音節的使用者詞。
     pub fn phrases(&self, syllables: &[Syllable]) -> &[String] {
         self.added.get(syllables).map_or(&[], Vec::as_slice)
+    }
+
+    /// 使用者詞的讀音中符合 `pattern` 的，規則同 [`Dictionary::readings`]。
+    fn collect_readings(
+        &self,
+        pattern: &[Syllable],
+        prefix: &mut Vec<Syllable>,
+        out: &mut Vec<Vec<Syllable>>,
+    ) {
+        use std::ops::Bound::{Included, Unbounded};
+        let Some(&syllable) = pattern.get(prefix.len()) else {
+            if self.added.contains_key(prefix.as_slice()) {
+                out.push(prefix.clone());
+            }
+            return;
+        };
+        let typed = syllable.tone.as_slice();
+        for &tone in if typed.is_empty() { Tone::ALL } else { typed } {
+            prefix.push(Syllable {
+                tone: Some(tone),
+                ..syllable
+            });
+            let from = (Included(prefix.as_slice()), Unbounded);
+            let next = self.added.range::<[Syllable], _>(from).next();
+            if next.is_some_and(|(reading, _)| reading.starts_with(prefix)) {
+                self.collect_readings(pattern, prefix, out);
+            }
+            prefix.pop();
+        }
     }
 
     /// 查詢這個 `(音節, 詞)` 是否已被隱藏。
@@ -430,6 +459,17 @@ impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
         apply_user(user, syllables, below, |text| {
             Self::layer_word_id(packs.len(), user, text)
         })
+    }
+
+    fn readings(&self, pattern: &[Syllable]) -> Vec<Vec<Syllable>> {
+        let mut out = self.base.readings(pattern);
+        let layers = self.layers.packs.iter().chain([&self.layers.user]);
+        for layer in layers.filter(|l| !l.added.is_empty()) {
+            layer.collect_readings(pattern, &mut Vec::new(), &mut out);
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     fn bigram(&self, prev: WordId, next: WordId) -> Option<f32> {

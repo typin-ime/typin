@@ -1,7 +1,7 @@
 //! 引擎組態：評測時組字狀態機掛了哪些東西。
 //!
 //! `ime-bench run --config` 與 `ime-bench compare` 讀這份組態。不指定組態時等於
-//! [`EngineConfig::default`]：只有基礎詞庫、沒有使用者層，和加上組態之前完全相同。
+//! [`EngineConfig::default`]：只有基礎詞庫、沒有使用者層，選項都是使用者拿到的預設值。
 //!
 //! 組態檔是 JSON；欄位都可省略，未知的欄位一律報錯，避免打錯字卻默默跑了預設組態。
 //! 路徑相對於執行 `ime-bench` 的目錄。
@@ -15,7 +15,7 @@
 //! }
 //! ```
 //!
-//! 之後的選項（容錯開關等）在功能完成時以新欄位加入。
+//! 之後的選項在功能完成時以新欄位加入。
 
 use ime_core::{Reranker, Syllable, UserDict, UserDictData};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,9 @@ pub struct EngineConfig {
     /// 使用者層的狀態：`ime-learn` 格式的使用者詞庫檔。評測期間唯讀，每一句都從同一個狀態開始。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_dict: Option<String>,
+    /// 關掉漏調容錯（設定的「自動補聲調」）。預設開著，所以預設組態不寫這一欄。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_tones: bool,
 }
 
 impl EngineConfig {
@@ -81,6 +84,7 @@ impl EngineConfig {
             packs,
             user,
             reranker: None,
+            strict_tones: self.strict_tones,
         })
     }
 }
@@ -103,6 +107,8 @@ pub struct Layers {
     pub user: Option<Arc<UserDictData>>,
     /// 重排器；`None` 等於不重排（`Composer::new` 的預設）。
     pub reranker: Option<Arc<dyn Reranker>>,
+    /// 關掉漏調容錯。
+    pub strict_tones: bool,
 }
 
 /// 評測用的唯讀使用者層：組字狀態機看得到快照，但寫入一律忽略，

@@ -17,7 +17,7 @@ pub use composer::{
     PreeditSegment,
 };
 pub use dict::{BaseDict, DictBuilder, DictError, Dictionary, Phrase, Variant, WordId};
-pub use keyboard::{KeyResult, SyllableEditor, daqian_keys};
+pub use keyboard::{KeyResult, Splits, SyllableEditor, daqian_keys};
 pub use rerank::{NoopReranker, Reranker};
 pub use syllable::{Final, Initial, Medial, ParseSyllableError, Syllable, Tone};
 pub use symbols::{SymbolCategory, SymbolError, SymbolTable};

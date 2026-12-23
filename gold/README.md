@@ -161,7 +161,8 @@ cargo run --release -p ime-bench -- run --config data/bench/user-layer.json
   "name": "一個月學習之後",
   "dict": "data/base.dict",
   "packs": ["data/packs/anime.txt", "data/packs/places.txt"],
-  "user_dict": "data/bench/user-after-a-month.txt"
+  "user_dict": "data/bench/user-after-a-month.txt",
+  "strict_tones": false
 }
 ```
 
@@ -171,12 +172,13 @@ cargo run --release -p ime-bench -- run --config data/bench/user-layer.json
 | `dict` | 基礎詞庫檔；省略時用 `--dict`（預設 `data/base.dict`） |
 | `packs` | 要掛上的主題詞庫檔，依序疊在基礎模型之上、使用者層之下：先列的在下面，後列的同音詞排在前面。格式見 [主題詞庫說明](../docs/phrase-packs.md)。檔案不存在或格式錯誤時報錯 |
 | `user_dict` | 使用者層的狀態，格式同引擎的使用者詞庫檔（`ime-learn`）。評測期間唯讀，每一句都從同一個狀態開始 |
+| `strict_tones` | `true` 關掉漏調容錯（設定介面的「自動補聲調」）。預設 `false`，和使用者拿到的一樣開著 |
 
 - 主題詞庫與使用者層檔都是 UTF-8 純文字，一行一詞：`詞彙 音節1 音節2 ...`（例：`坂本 ㄅㄢˇ ㄅㄣˇ`），`#` 開頭為註解，`-詞彙 音節...` 表示隱藏下層的詞。評測期間都是唯讀的。
 - 主題詞庫的加分相對於同讀音的基礎詞（ADR 0012 補充）：「版本」明顯比「坂本」常用，所以單獨打也不會被搶走首選；沒有常用同音詞的「伊拉橋」則會成為首選。
 - 所有欄位都可省略；`{}` 等於不指定組態。未知的欄位會報錯，避免打錯字卻默默跑了預設組態。
 - 路徑相對於執行 `ime-bench` 的目錄。
-- 容錯開關等選項在功能完成時加入新欄位；每句的周邊文字屬於評測句本身（`surrounding` 欄），不放在組態裡。
+- 之後的選項在功能完成時加入新欄位；每句的周邊文字屬於評測句本身（`surrounding` 欄），不放在組態裡。
 - 有指定組態時，結果檔多一個 `config` 欄記下組態內容；不指定時沒有這一欄。
 
 ## 「不得變錯」比較
@@ -196,10 +198,25 @@ cargo run --release -p ime-bench -- compare --before a.json --after b.json --out
 cargo run --release -p ime-bench -- compare --after gold/packs/gate-test.json
 ```
 
+漏調容錯預設開著，所以閘門反過來比：A 關掉、B 用預設組態。改動 `OMITTED_TONE_PENALTY` 或解碼的分數時一定要跑：
+
+```powershell
+cargo run --release -p ime-bench -- compare --before gold/strict-tones.json
+```
+
 - `--before`／`--after` 至少指定一個，省略的那一邊是預設組態。
 - 預設只讀黃金集（`gold/`），因為閘門以黃金集把關；要看自動標註集的趨勢就加 `--gold data/gold`。
 - 兩次都經由組字狀態機打字，和 `ime-bench run` 是同一條程式路徑。
 - 報告也列出各子集的首選正確率與「原本錯、後來對」的句數，但只有「原本對、後來錯」決定結束碼：整體正確率沒變，也可能是一句改對、一句改錯。
+
+## 漏打聲調的成績
+
+`run --tones` 用同一份評測句模擬漏打聲調，量漏調容錯猜得回多少。第一次的結果見 [docs/experiments/2026-12-24-omitted-tones.md](../docs/experiments/2026-12-24-omitted-tones.md)。
+
+```powershell
+cargo run --release -p ime-bench -- run --tones omitted   # 完全不按聲調鍵
+cargo run --release -p ime-bench -- run --tones space     # 聲調一律按空白鍵
+```
 
 ## 選字天花板
 

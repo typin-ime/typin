@@ -97,6 +97,22 @@ export const pages: Page[] = [
         ],
       },
       {
+        title: "容錯",
+        rows: [
+          {
+            id: "tones",
+            icon: 0xe8d2,
+            title: "自動補聲調",
+            description: "漏打聲調時，依整句判斷最可能的字",
+            control: (options) =>
+              toggle("自動補聲調", options.toneGuessing, async (on) => {
+                await api.setToneGuessing(on);
+                options.toneGuessing = on;
+              }),
+          },
+        ],
+      },
+      {
         title: "快捷鍵",
         rows: [
           {

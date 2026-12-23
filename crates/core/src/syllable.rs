@@ -92,6 +92,27 @@ impl Tone {
     }
 }
 
+/// 每個聲母（最前面是沒有聲母）能接的介音與韻母：國語的標準音節表，不分聲調。
+/// 這是語音規則，不取自任何詞庫（ADR 0002：詞庫資料不編譯進引擎）。
+/// 只有 ㄓ–ㄙ 可以單獨成音節（空字串）。
+#[rustfmt::skip]
+const RIMES: &[(&str, &str)] = &[
+    ("", "ㄚ ㄛ ㄜ ㄝ ㄞ ㄟ ㄠ ㄡ ㄢ ㄣ ㄤ ㄦ ㄧ ㄧㄚ ㄧㄛ ㄧㄝ ㄧㄞ ㄧㄠ ㄧㄡ ㄧㄢ ㄧㄣ ㄧㄤ ㄧㄥ ㄨ ㄨㄚ ㄨㄛ ㄨㄞ ㄨㄟ ㄨㄢ ㄨㄣ ㄨㄤ ㄨㄥ ㄩ ㄩㄝ ㄩㄢ ㄩㄣ ㄩㄥ"),
+    ("ㄅ", "ㄚ ㄛ ㄞ ㄟ ㄠ ㄢ ㄣ ㄤ ㄥ ㄧ ㄧㄝ ㄧㄠ ㄧㄢ ㄧㄣ ㄧㄥ ㄨ"),
+    ("ㄆ", "ㄚ ㄛ ㄞ ㄟ ㄠ ㄡ ㄢ ㄣ ㄤ ㄥ ㄧ ㄧㄝ ㄧㄠ ㄧㄢ ㄧㄣ ㄧㄥ ㄨ"),
+    ("ㄇ", "ㄚ ㄛ ㄜ ㄞ ㄟ ㄠ ㄡ ㄢ ㄣ ㄤ ㄥ ㄧ ㄧㄝ ㄧㄠ ㄧㄡ ㄧㄢ ㄧㄣ ㄧㄥ ㄨ"),
+    ("ㄈ", "ㄚ ㄛ ㄟ ㄡ ㄢ ㄣ ㄤ ㄥ ㄨ"),
+    ("ㄉ", "ㄚ ㄜ ㄞ ㄟ ㄠ ㄡ ㄢ ㄣ ㄤ ㄥ ㄧ ㄧㄚ ㄧㄝ ㄧㄠ ㄧㄡ ㄧㄢ ㄧㄥ ㄨ ㄨㄛ ㄨㄟ ㄨㄢ ㄨㄣ ㄨㄥ"),
+    ("ㄊ", "ㄚ ㄜ ㄞ ㄠ ㄡ ㄢ ㄤ ㄥ ㄧ ㄧㄝ ㄧㄠ ㄧㄢ ㄧㄥ ㄨ ㄨㄛ ㄨㄟ ㄨㄢ ㄨㄣ ㄨㄥ"),
+    ("ㄋ", "ㄚ ㄜ ㄞ ㄟ ㄠ ㄡ ㄢ ㄣ ㄤ ㄥ ㄧ ㄧㄝ ㄧㄠ ㄧㄡ ㄧㄢ ㄧㄣ ㄧㄤ ㄧㄥ ㄨ ㄨㄛ ㄨㄢ ㄨㄣ ㄨㄥ ㄩ ㄩㄝ"),
+    ("ㄌ", "ㄚ ㄛ ㄜ ㄞ ㄟ ㄠ ㄡ ㄢ ㄤ ㄥ ㄧ ㄧㄚ ㄧㄝ ㄧㄠ ㄧㄡ ㄧㄢ ㄧㄣ ㄧㄤ ㄧㄥ ㄨ ㄨㄛ ㄨㄢ ㄨㄣ ㄨㄥ ㄩ ㄩㄝ ㄩㄢ"),
+    ("ㄍㄎㄏ", "ㄚ ㄜ ㄞ ㄟ ㄠ ㄡ ㄢ ㄣ ㄤ ㄥ ㄨ ㄨㄚ ㄨㄛ ㄨㄞ ㄨㄟ ㄨㄢ ㄨㄣ ㄨㄤ ㄨㄥ"),
+    ("ㄐㄑㄒ", "ㄧ ㄧㄚ ㄧㄝ ㄧㄠ ㄧㄡ ㄧㄢ ㄧㄣ ㄧㄤ ㄧㄥ ㄩ ㄩㄝ ㄩㄢ ㄩㄣ ㄩㄥ"),
+    ("ㄓㄔㄕ", " ㄚ ㄜ ㄞ ㄟ ㄠ ㄡ ㄢ ㄣ ㄤ ㄥ ㄨ ㄨㄚ ㄨㄛ ㄨㄞ ㄨㄟ ㄨㄢ ㄨㄣ ㄨㄤ ㄨㄥ"),
+    ("ㄖ", " ㄜ ㄠ ㄡ ㄢ ㄣ ㄤ ㄥ ㄨ ㄨㄛ ㄨㄟ ㄨㄢ ㄨㄣ ㄨㄥ"),
+    ("ㄗㄘㄙ", " ㄚ ㄜ ㄞ ㄟ ㄠ ㄡ ㄢ ㄣ ㄤ ㄥ ㄨ ㄨㄛ ㄨㄟ ㄨㄢ ㄨㄣ ㄨㄥ"),
+];
+
 /// 一個漢字的讀音。
 ///
 /// `tone` 為 `None` 表示使用者沒打聲調（漏調容錯的輸入）；在文字表示中，
@@ -108,6 +129,35 @@ impl Syllable {
     /// 聲母、介音、韻母都沒有。
     pub const fn is_empty(&self) -> bool {
         self.initial.is_none() && self.medial.is_none() && self.final_.is_none()
+    }
+
+    /// 不管聲調，國語有沒有這個音節。
+    pub fn is_pronounceable(&self) -> bool {
+        self.rimes()
+            .any(|(m, f)| (m, f) == (self.medial, self.final_))
+    }
+
+    /// 不管聲調，再補上介音或韻母之後（或現在就）能不能成為國語的音節。
+    pub fn can_become_pronounceable(&self) -> bool {
+        self.rimes().any(|(m, f)| {
+            (self.medial.is_none() || self.medial == m)
+                && (self.final_.is_none() || self.final_ == f)
+        })
+    }
+
+    /// 這個聲母能接的所有（介音、韻母）。
+    fn rimes(&self) -> impl Iterator<Item = (Option<Medial>, Option<Final>)> {
+        let initial = self.initial.map(Initial::symbol);
+        let (_, rimes) = RIMES
+            .iter()
+            .find(|(initials, _)| initial.map_or(initials.is_empty(), |c| initials.contains(c)))
+            .expect("every initial is listed");
+        rimes.split(' ').map(|rime| {
+            (
+                rime.chars().find_map(Medial::from_symbol),
+                rime.chars().find_map(Final::from_symbol),
+            )
+        })
     }
 
     /// 壓成 14 位元的代碼，用於詞庫檔。

@@ -19,14 +19,17 @@
 //! 剛打完字直接按方向鍵下就能改最後一個詞。長詞在前，同長度依分數排序。
 //! 候選窗開著時，與選字無關的鍵會先關掉候選窗，再照一般方式處理。
 //!
+//! 漏調容錯（GLOSSARY）預設開著：沒按聲調鍵就打下一個音節、按 Enter、標點或方向鍵時，那個音節
+//! 由解碼器依整句判斷；按空白鍵的音節也可能是漏打聲調，但要明顯比第一聲合理才會改。
+//!
 //! 整句首選先由 n-gram 決定，再交給 [`Reranker`] 對照周邊文字重排。周邊文字由平台殼在開始
 //! 組字之前設定，只活到這次組字結束（送出、清空、刪空或重置）。
 
 use std::sync::Arc;
 
-use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Segment, phrase_score};
+use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Segment};
 use crate::dict::Dictionary;
-use crate::keyboard::{KeyResult, SyllableEditor};
+use crate::keyboard::{KeyResult, Splits, SyllableEditor};
 use crate::rerank::{self, NoopReranker, Reranker};
 use crate::syllable::Syllable;
 use crate::symbols::SymbolTable;
@@ -71,6 +74,8 @@ pub struct KeyEvent {
     pub fullwidth: bool,
     /// 使用者選了半形標點：中文模式的 `？！：；（）` 改出半形。和 `fullwidth` 互不影響。
     pub halfwidth_punctuation: bool,
+    /// 使用者關掉了漏調容錯（設定的「自動補聲調」）。組字中途改變時，下一次組字才生效。
+    pub strict_tones: bool,
 }
 
 impl KeyEvent {
@@ -85,6 +90,7 @@ impl KeyEvent {
             english: false,
             fullwidth: false,
             halfwidth_punctuation: false,
+            strict_tones: false,
         }
     }
 
@@ -164,6 +170,8 @@ pub struct Candidate {
     pub hint: String,
     pub start: usize,
     pub syllables: usize,
+    /// 這個詞採用的讀音；沒有對應的詞（符號、英文、查不到的注音）時是空的。
+    pub reading: Vec<Syllable>,
 }
 
 /// 候選窗的版面種類。
@@ -304,8 +312,8 @@ impl<D: Dictionary> Composer<D> {
             user_dict,
             reranker: Arc::new(NoopReranker),
             surrounding: String::new(),
-            editor: SyllableEditor::new(),
-            lattice: Lattice::new(),
+            editor: SyllableEditor::new().with_omitted_tones(true),
+            lattice: Lattice::new().with_tone_guessing(true),
             segments: Vec::new(),
             first_choice: Vec::new(),
             cursor: 0,
@@ -371,7 +379,7 @@ impl<D: Dictionary> Composer<D> {
     pub fn accepts(&self, event: impl Into<KeyEvent>) -> bool {
         let event = event.into();
         if let Some(n) = add_phrase_length(event) {
-            return self.add_phrase_target(n).is_some();
+            return self.editor.can_finish() || self.add_phrase_target(n).is_some();
         }
         if event.ctrl || event.alt {
             return false;
@@ -404,6 +412,9 @@ impl<D: Dictionary> Composer<D> {
     pub fn key(&mut self, event: impl Into<KeyEvent>) -> Vec<Effect> {
         let event = event.into();
         let was_open = self.picker.is_some();
+        if self.is_empty() {
+            self.set_tone_guessing(!event.strict_tones);
+        }
         let mut effects = self.handle(event);
         if was_open && self.picker.is_none() && effects != [Effect::PassThrough] {
             effects.push(Effect::HideCandidates);
@@ -411,18 +422,23 @@ impl<D: Dictionary> Composer<D> {
         effects
     }
 
-    /// 切換了中英模式（單按 Shift、點工作列指示器、Caps Lock）：關掉候選窗，清掉尚未完成的
-    /// 注音符號，保留已組好的組字區文字。沒有東西要重畫時回傳空的。
+    /// 開關漏調容錯；只在組字區空著時呼叫。
+    fn set_tone_guessing(&mut self, on: bool) {
+        self.editor = SyllableEditor::new().with_omitted_tones(on);
+        self.lattice = Lattice::new().with_tone_guessing(on);
+    }
+
+    /// 切換了中英模式（單按 Shift、點工作列指示器、Caps Lock）：關掉候選窗，清掉還不成音節的
+    /// 注音符號，保留組字區文字；只差聲調的音節當作漏打聲調，也留在組字區。沒有東西要重畫時回傳空的。
     pub fn mode_changed(&mut self) -> Vec<Effect> {
-        let cleared_pending = !self.editor.pending().is_empty();
-        if cleared_pending {
-            self.editor = SyllableEditor::new();
-        }
+        let had_pending = !self.editor.pending().is_empty();
+        let mut effects = self.finish_pending();
+        self.editor.clear();
         let hid_candidates = self.picker.take().is_some();
-        if !cleared_pending && !hid_candidates {
+        if !had_pending && !hid_candidates {
             return Vec::new();
         }
-        let mut effects = self.snapshot();
+        effects.extend(self.snapshot());
         if hid_candidates {
             effects.push(Effect::HideCandidates);
         }
@@ -431,11 +447,15 @@ impl<D: Dictionary> Composer<D> {
 
     fn handle(&mut self, event: KeyEvent) -> Vec<Effect> {
         if let Some(n) = add_phrase_length(event) {
-            return if let Some((syllables, text)) = self.add_phrase_target(n) {
-                self.add_user_phrase(&syllables, &text)
-            } else {
-                vec![Effect::PassThrough]
-            };
+            // 最後一個音節只差聲調時先放進組字區；那時音節不夠也吞下，不讓宿主當成快捷鍵。
+            let finished = self.editor.can_finish();
+            let mut effects = self.finish_pending();
+            effects.extend(match self.add_phrase_target(n) {
+                Some((syllables, text)) => self.add_user_phrase(&syllables, &text),
+                None if finished => self.snapshot(),
+                None => vec![Effect::PassThrough],
+            });
+            return effects;
         }
         // 其餘 Ctrl、Alt 組合鍵是宿主的快捷鍵，組字中也照常交給宿主。
         if event.ctrl || event.alt {
@@ -471,7 +491,9 @@ impl<D: Dictionary> Composer<D> {
                     } else {
                         punct
                     };
-                    return self.commit_with(punct);
+                    let mut effects = self.finish_pending();
+                    effects.extend(self.commit_with(punct));
+                    return effects;
                 }
                 return self.ignore(empty);
             }
@@ -485,17 +507,24 @@ impl<D: Dictionary> Composer<D> {
         }
         match event.key {
             Key::Char('`') => {
+                let mut effects = self.finish_pending();
                 if self.editor.pending().is_empty() && !self.symbols.is_empty() {
                     self.picker = Some(Picker::SymbolCategories { selected: 0 });
-                    self.snapshot()
+                    effects.extend(self.snapshot());
                 } else {
-                    self.ignore(empty)
+                    effects.extend(self.ignore(empty));
                 }
+                effects
             }
             Key::Char(c) => self.zhuyin_key(c, empty),
             Key::Space => self.zhuyin_key(' ', empty),
             _ if empty => vec![Effect::PassThrough],
-            Key::Enter => self.commit_all(),
+            Key::Enter | Key::Left | Key::Right | Key::Home | Key::End | Key::Down | Key::Tab => {
+                // 這些鍵都不會再補聲調：正在組的音節完整的話，先當作漏打聲調放進組字區。
+                let mut effects = self.finish_pending();
+                effects.extend(self.leave_syllable(event.key));
+                effects
+            }
             Key::Backspace => {
                 // 先刪未完成的注音符號，沒有時刪游標前的音節。
                 if !self.editor.backspace() && self.cursor > 0 {
@@ -519,31 +548,28 @@ impl<D: Dictionary> Composer<D> {
                 self.clear();
                 self.snapshot()
             }
-            Key::Left | Key::Right | Key::Home | Key::End => {
-                if self.editor.pending().is_empty() {
-                    self.cursor = match event.key {
-                        Key::Left => self.cursor.saturating_sub(1),
-                        Key::Right => (self.cursor + 1).min(self.lattice.len()),
-                        Key::Home => 0,
-                        _ => self.lattice.len(),
-                    };
-                }
-                self.snapshot()
-            }
-            Key::Down => {
-                if self.editor.pending().is_empty() {
-                    self.open_candidates();
-                }
-                self.snapshot()
-            }
-            Key::Tab => {
-                if self.editor.pending().is_empty() {
-                    self.next_alternative();
-                }
-                self.snapshot()
-            }
             _ => self.snapshot(),
         }
+    }
+
+    /// 組字區有字、候選窗關著時的 Enter、方向鍵與 Tab。
+    fn leave_syllable(&mut self, key: Key) -> Vec<Effect> {
+        if key == Key::Enter {
+            return self.commit_all();
+        }
+        // 還不成音節的注音符號永遠在游標處，組到一半時這些鍵沒有作用。
+        if self.editor.pending().is_empty() {
+            match key {
+                Key::Left => self.cursor = self.cursor.saturating_sub(1),
+                Key::Right => self.cursor = (self.cursor + 1).min(self.lattice.len()),
+                Key::Home => self.cursor = 0,
+                Key::End => self.cursor = self.lattice.len(),
+                Key::Down => self.open_candidates(),
+                Key::Tab => self.next_alternative(),
+                _ => {}
+            }
+        }
+        self.snapshot()
     }
 
     /// 候選窗或符號表開著時的按鍵；與選擇無關時回傳 `None`。
@@ -677,8 +703,9 @@ impl<D: Dictionary> Composer<D> {
             return None;
         }
         let text = slice_segments_text(&self.segments, start, end)?;
-        let syllables = self.lattice.syllables()[start..end].to_vec();
-        Some((syllables, text))
+        let syllables = self.shown_reading()[start..end].to_vec();
+        // 查不到詞的音節沒有聲調，不能存進使用者詞庫。
+        (syllables.iter().all(|s| s.tone.is_some())).then_some((syllables, text))
     }
 
     /// 把游標前一段加入使用者詞庫、重算網格並固定該詞。
@@ -701,12 +728,11 @@ impl<D: Dictionary> Composer<D> {
         let Some(c) = list.items.get(index).cloned() else {
             return;
         };
-        if self.lattice.has_literal(c.start, c.start + c.syllables) {
+        if c.reading.is_empty() {
             return;
         }
-        let span = self.lattice.syllables()[c.start..c.start + c.syllables].to_vec();
-        if !self.user_dict.remove_phrase(&span, &c.text) {
-            self.user_dict.hide_phrase(&span, &c.text);
+        if !self.user_dict.remove_phrase(&c.reading, &c.text) {
+            self.user_dict.hide_phrase(&c.reading, &c.text);
         }
         let dict = LayeredDict::stacked(&self.dict, self.layers());
         self.lattice.rebuild(&dict);
@@ -751,8 +777,8 @@ impl<D: Dictionary> Composer<D> {
 
     /// 游標處的候選：句中取從游標開始的詞，句尾取在句尾結束的詞；長詞在前。
     fn candidate_items(&self) -> Vec<Candidate> {
-        let syllables = self.lattice.syllables();
-        let len = syllables.len();
+        let shown = self.shown_reading();
+        let len = self.lattice.len();
         let at_end = self.cursor >= len;
         let room = if at_end { len } else { len - self.cursor };
         let dict = LayeredDict::stacked(&self.dict, self.layers());
@@ -767,35 +793,37 @@ impl<D: Dictionary> Composer<D> {
                         hint: String::new(),
                         start,
                         syllables: 1,
+                        reading: Vec::new(),
                     });
                 }
                 continue;
             }
-            let span = &syllables[start..start + n];
-            let mut phrases = dict.phrases(span);
-            phrases.sort_by(|a, b| phrase_score(b).total_cmp(&phrase_score(a)));
-            let before = items.len();
-            for p in phrases {
-                if !items[before..].iter().any(|c: &Candidate| c.text == p.text) {
-                    items.push(Candidate {
-                        text: p.text.to_owned(),
-                        hint: String::new(),
-                        start,
-                        syllables: n,
-                    });
-                }
-            }
-            if n == 1 && items.len() == before {
+            let words = self.lattice.candidates(&dict, start, start + n, &shown);
+            if n == 1 && words.is_empty() {
                 // 查不到的音節：唯一的候選就是注音本身。
                 items.push(Candidate {
-                    text: span[0].to_string(),
+                    text: self.lattice.syllables()[start].to_string(),
                     hint: String::new(),
                     start,
                     syllables: 1,
+                    reading: Vec::new(),
                 });
             }
+            items.extend(words.into_iter().map(|w| Candidate {
+                text: w.phrase.text.to_owned(),
+                hint: String::new(),
+                start,
+                syllables: n,
+                reading: w.reading,
+            }));
         }
         items
+    }
+
+    /// 目前顯示的整句每一格採用的讀音；漏打的聲調是猜出來的那個。
+    fn shown_reading(&self) -> Vec<Syllable> {
+        let segments = self.segments.iter();
+        segments.flat_map(|s| s.reading.iter().copied()).collect()
     }
 
     /// 換成下一個最佳整句；固定段落維持不變（解碼器的硬限制）。
@@ -822,23 +850,51 @@ impl<D: Dictionary> Composer<D> {
     }
 
     fn zhuyin_key(&mut self, c: char, empty: bool) -> Vec<Effect> {
+        let before = self.editor.clone();
         match self.editor.key(c) {
             KeyResult::Absorbed => self.snapshot(),
-            KeyResult::Completed(syllable) => {
-                let dict = LayeredDict::stacked(&self.dict, self.layers());
-                self.lattice.insert(&dict, self.cursor, syllable);
-                self.inserted()
+            KeyResult::Completed(syllable) | KeyResult::ToneOmitted(syllable) => {
+                let mut effects = self.insert_syllable(syllable, &before.splits(&syllable));
+                effects.extend(self.snapshot());
+                effects
             }
             KeyResult::Ignored => self.ignore(empty),
+        }
+    }
+
+    /// 在游標處插入一個音節，或 `splits` 中讓整句更通順的切法；回傳因此送出的文字。
+    fn insert_syllable(&mut self, syllable: Syllable, splits: &Splits) -> Vec<Effect> {
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
+        let chosen = self
+            .lattice
+            .best_split(&dict, self.cursor, syllable, splits);
+        let mut effects = Vec::new();
+        for syllable in chosen {
+            let dict = LayeredDict::stacked(&self.dict, self.layers());
+            self.lattice.insert(&dict, self.cursor, syllable);
+            effects.extend(self.inserted());
+        }
+        effects
+    }
+
+    /// 不會再補聲調了，正在組的音節卻還沒打聲調：當作漏打聲調放進組字區。
+    fn finish_pending(&mut self) -> Vec<Effect> {
+        let before = self.editor.clone();
+        match self.editor.finish() {
+            Some(syllable) => self.insert_syllable(syllable, &before.splits(&syllable)),
+            None => Vec::new(),
         }
     }
 
     /// 游標處插入一個不參與注音選字的字元（英數或全形英數）。
     fn insert_literal(&mut self, c: char) -> Vec<Effect> {
         self.picker = None;
+        let mut effects = self.finish_pending();
         let dict = LayeredDict::stacked(&self.dict, self.layers());
         self.lattice.insert_literal(&dict, self.cursor, c);
-        self.inserted()
+        effects.extend(self.inserted());
+        effects.extend(self.snapshot());
+        effects
     }
 
     /// 從符號表選定符號：插進組字區並關掉符號表。
@@ -859,7 +915,7 @@ impl<D: Dictionary> Composer<D> {
         effects
     }
 
-    /// 游標處剛插入一格：游標後移、重算整句，超過上限就送出最前段。
+    /// 游標處剛插入一格：游標後移、重算整句，超過上限就送出最前段（回傳送出的文字）。
     fn inserted(&mut self) -> Vec<Effect> {
         self.cursor += 1;
         self.refresh();
@@ -867,7 +923,6 @@ impl<D: Dictionary> Composer<D> {
         if self.lattice.len() > MAX_SYLLABLES {
             effects.push(self.commit_first_segment());
         }
-        effects.extend(self.snapshot());
         effects
     }
 
@@ -920,7 +975,7 @@ impl<D: Dictionary> Composer<D> {
     }
 
     fn clear(&mut self) {
-        self.editor = SyllableEditor::new();
+        self.editor.clear();
         self.lattice.clear();
         self.segments.clear();
         self.first_choice.clear();
@@ -972,6 +1027,7 @@ impl<D: Dictionary> Composer<D> {
                         hint: c.preview.clone(),
                         start: 0,
                         syllables: 0,
+                        reading: Vec::new(),
                     })
                     .collect(),
                 selected: *selected,
@@ -989,6 +1045,7 @@ impl<D: Dictionary> Composer<D> {
                             hint: String::new(),
                             start: 0,
                             syllables: 0,
+                            reading: Vec::new(),
                         })
                         .collect(),
                     selected: *selected,
@@ -1473,7 +1530,7 @@ mod tests {
         ];
         for (state, lefts) in states {
             for &key in &keys {
-                for mods in 0..128u8 {
+                for mods in 0..=255u8 {
                     let event = KeyEvent {
                         key,
                         shift: mods & 1 != 0,
@@ -1483,6 +1540,7 @@ mod tests {
                         english: mods & 16 != 0,
                         fullwidth: mods & 32 != 0,
                         halfwidth_punctuation: mods & 64 != 0,
+                        strict_tones: mods & 128 != 0,
                     };
                     let mut c = Composer::new(dict);
                     press(&mut c, state);
@@ -1587,14 +1645,14 @@ mod tests {
         let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
 
         // 只有未完成注音時切到英文：清掉注音、組字區變空，接著打英文直接交還宿主。
-        press(&mut c, "su");
+        press(&mut c, "s");
         let effects = c.mode_changed();
         assert!(preedit(&effects).is_empty());
         assert!(c.is_empty());
         assert_eq!(c.key(english(Key::Char('a'))), [Effect::PassThrough]);
 
         // 已有組字再帶未完成注音時切英文：清掉未完成注音、保留已組好的字。
-        press(&mut c, "su3cl");
+        press(&mut c, "su3c");
         let effects = c.mode_changed();
         let p = preedit(&effects);
         assert_eq!((p.text().as_str(), p.pending.as_str()), ("你", ""));
@@ -2244,7 +2302,7 @@ mod tests {
         // 三種符號表狀態：未開、分類層、符號層。
         for setup in ["", "`", "`3"] {
             for &key in &keys {
-                for mods in 0..128u8 {
+                for mods in 0..=255u8 {
                     let event = KeyEvent {
                         key,
                         shift: mods & 1 != 0,
@@ -2254,6 +2312,7 @@ mod tests {
                         english: mods & 16 != 0,
                         fullwidth: mods & 32 != 0,
                         halfwidth_punctuation: mods & 64 != 0,
+                        strict_tones: mods & 128 != 0,
                     };
                     let mut c = Composer::with_symbols(dict, Arc::clone(&symbols));
                     for ch in setup.chars() {
@@ -2633,6 +2692,272 @@ mod tests {
         let typed =
             ["rup wu0 1031p3", "su3cl3", "g4t;3", "vup dj4up "].map(|k| type_text(&mut c, k));
         assert_eq!(typed, ["今天版本", "你好", "市場", "欣酷音"]);
+    }
+
+    /// 漏調容錯的測試詞庫：「我們明天去台北」，加上聲調不同、讀音相同的競爭詞。
+    fn omitted_tone_dict_bytes() -> Vec<u8> {
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        for (text, zhuyin, score) in [
+            ("我", "ㄨㄛˇ", -2.0),
+            ("窩", "ㄨㄛ", -5.0),
+            ("們", "ㄇㄣ˙", -2.6),
+            ("門", "ㄇㄣˊ", -3.4),
+            ("悶", "ㄇㄣ", -5.0),
+            ("我們", "ㄨㄛˇ ㄇㄣ˙", -2.6),
+            ("明", "ㄇㄧㄥˊ", -3.4),
+            ("命", "ㄇㄧㄥˋ", -3.6),
+            ("天", "ㄊㄧㄢ", -3.0),
+            ("田", "ㄊㄧㄢˊ", -3.8),
+            ("明天", "ㄇㄧㄥˊ ㄊㄧㄢ", -3.6),
+            ("去", "ㄑㄩˋ", -2.6),
+            ("區", "ㄑㄩ", -3.4),
+            ("台", "ㄊㄞˊ", -3.4),
+            ("太", "ㄊㄞˋ", -3.0),
+            ("北", "ㄅㄟˇ", -3.6),
+            ("杯", "ㄅㄟ", -3.7),
+            ("台北", "ㄊㄞˊ ㄅㄟˇ", -3.8),
+            ("一", "ㄧ", -2.4),
+            ("個", "ㄍㄜ˙", -2.6),
+            ("一個", "ㄧ ㄍㄜ˙", -2.9),
+            ("的", "ㄉㄜ˙", -1.5),
+            ("多", "ㄉㄨㄛ", -2.9),
+            ("奪", "ㄉㄨㄛˊ", -4.4),
+            ("這", "ㄓㄜˋ", -2.3),
+            ("是", "ㄕˋ", -1.7),
+            ("說", "ㄕㄨㄛ", -2.7),
+            ("碩", "ㄕㄨㄛˋ", -4.8),
+            ("知道", "ㄓ ㄉㄠˋ", -2.8),
+            ("之", "ㄓ", -2.6),
+            ("捉", "ㄓㄨㄛ", -6.0),
+        ] {
+            b.add_phrase(text, &syl(zhuyin), score, p);
+        }
+        b.add_bigram("是", "我", -0.8);
+        b.add_bigram("我", "是", -0.2);
+        b.add_bigram("這", "是", -0.6);
+        b.build()
+    }
+
+    fn omitted_tone_composer(bytes: &[u8]) -> Composer<BaseDict<'_>> {
+        Composer::new(BaseDict::from_bytes(bytes).unwrap())
+    }
+
+    /// 打一串按鍵（空白是空白鍵），按 Enter，回傳送出的文字。
+    fn commit_keys(c: &mut Composer<BaseDict<'_>>, keys: &str) -> String {
+        for ch in keys.chars() {
+            c.key(if ch == ' ' { Key::Space } else { Key::Char(ch) });
+        }
+        c.key(Key::Enter)
+            .into_iter()
+            .find_map(|e| match e {
+                Effect::Commit(t) => Some(t),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_sentence_typed_without_tones_still_comes_out_right() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        // ㄨㄛ ㄇㄣ ㄇㄧㄥ ㄊㄧㄢ ㄑㄩ ㄊㄞ ㄅㄟ：完全不按聲調鍵。
+        assert_eq!(commit_keys(&mut c, "jiapau/wu0fmw91o"), "我們明天去台北");
+        // 有的打、有的沒打。
+        assert_eq!(
+            commit_keys(&mut c, "ji3apau/6wu0fm4w91o3"),
+            "我們明天去台北"
+        );
+    }
+
+    #[test]
+    fn a_syllable_finished_with_space_changes_tone_only_when_first_tone_makes_no_sense() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        // ㄍㄜ 沒有第一聲的字：空白鍵只是漏打聲調。
+        assert_eq!(commit_keys(&mut c, "ek "), "個");
+        // 第一聲說得通就不動，即使別的聲調更常用。
+        assert_eq!(commit_keys(&mut c, "ji "), "窩");
+        assert_eq!(commit_keys(&mut c, "fm "), "區");
+        assert_eq!(commit_keys(&mut c, "au/6wu0 "), "明天");
+    }
+
+    #[test]
+    fn punctuation_also_keeps_the_last_syllable_typed_without_a_tone() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        press(&mut c, "w91o");
+        assert_eq!(c.key(shift('.'))[0], Effect::Commit("台北。".into()));
+        // 還不成音節的符號照舊丟掉。
+        press(&mut c, "w961o31");
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("台北".into()));
+    }
+
+    #[test]
+    fn symbols_typed_out_of_order_still_make_one_syllable() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        // ㄨㄛ 再按 ㄉ：接著打聲調就是 ㄉㄨㄛ，接著打 ㄜ 則是「我的」。
+        assert_eq!(commit_keys(&mut c, "ji2 "), "多");
+        assert_eq!(commit_keys(&mut c, "ji2k"), "我的");
+        // ㄍㄧ 不成音，「一個」不必等到下一個鍵。
+        assert_eq!(preedit(&press(&mut c, "ue")).pending, "ㄍ");
+        assert_eq!(commit_keys(&mut c, "k"), "一個");
+        // ㄉㄧㄜ 不成音：ㄧ 之後的 ㄉ 屬於下一個音節。
+        assert_eq!(commit_keys(&mut c, "u2k"), "一的");
+    }
+
+    #[test]
+    fn the_sentence_decides_whether_symbols_make_one_syllable_or_two() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        // ㄨㄛ ㄕ 也可以合成 ㄕㄨㄛ，不管最後有沒有打聲調。
+        assert_eq!(commit_keys(&mut c, "jig4"), "我是");
+        assert_eq!(commit_keys(&mut c, "jig"), "我是");
+        assert_eq!(commit_keys(&mut c, "ji52l4"), "我知道");
+        assert_eq!(commit_keys(&mut c, "5kgji2k"), "這是我的");
+        // 單獨一個 ㄕㄨㄛ 還是「說」；照順序打、又打了聲調的音節不會拆開。
+        assert_eq!(commit_keys(&mut c, "gji"), "說");
+        assert_eq!(commit_keys(&mut c, "gji4"), "碩");
+    }
+
+    #[test]
+    fn letters_and_mode_switches_keep_the_last_syllable_typed_without_a_tone() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        press(&mut c, "ji");
+        assert_eq!(preedit(&c.key(shift('A'))).text(), "我a");
+        c.reset();
+        press(&mut c, "ji");
+        assert_eq!(preedit(&c.mode_changed()).text(), "我");
+        assert_eq!(preedit(&c.key(english(Key::Char('a')))).text(), "我a");
+    }
+
+    #[test]
+    fn backspace_after_an_out_of_order_key_removes_that_key() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        press(&mut c, "ji2");
+        assert_eq!(preedit(&c.key(Key::Backspace)).pending, "ㄨㄛ");
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("我".into()));
+    }
+
+    #[test]
+    fn shortcuts_work_right_after_a_syllable_typed_without_a_tone() {
+        let bytes = omitted_tone_dict_bytes();
+        let user = Arc::new(crate::user_dict::MemoryUserDict::new());
+        let mut c =
+            Composer::with_symbols(BaseDict::from_bytes(&bytes).unwrap(), bundled_symbols())
+                .with_user_dict(Arc::clone(&user) as Arc<dyn UserDict>);
+        press(&mut c, "w91o");
+        assert!(c.accepts(ctrl_char('2')));
+        c.key(ctrl_char('2'));
+        assert_eq!(user.snapshot().phrases(&syl("ㄊㄞˊ ㄅㄟˇ")), ["台北"]);
+        c.reset();
+        // 音節不夠時吞下，不會變成宿主的快捷鍵。
+        press(&mut c, "w9");
+        assert!(c.accepts(ctrl_char('2')));
+        assert_ne!(c.key(ctrl_char('2')), [Effect::PassThrough]);
+        c.reset();
+        press(&mut c, "ji");
+        let effects = c.key(Key::Char('`'));
+        assert!(candidates(&effects).is_some());
+        assert_eq!(preedit(&effects).text(), "我");
+    }
+
+    #[test]
+    fn retyping_a_symbol_still_corrects_an_unfinished_syllable() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        // 還沒有韻母時換聲母；音節完整後換韻母。
+        assert_eq!(preedit(&press(&mut c, "aq")).pending, "ㄆ");
+        c.reset();
+        let p = preedit(&press(&mut c, "vup/")).clone();
+        assert_eq!((p.text().as_str(), p.pending.as_str()), ("", "ㄒㄧㄥ"));
+    }
+
+    #[test]
+    fn candidates_cover_every_tone_only_where_the_tone_was_guessed() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        // ㄊㄞ 沒打聲調，接著打 ㄅ：候選有所有聲調的字，選了就固定。
+        press(&mut c, "w91o3");
+        c.key(Key::Home);
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list), ["台北", "太", "台"]);
+        assert_eq!(preedit(&c.key(Key::Char('2'))).text(), "太北");
+        c.reset();
+
+        // 最後一個音節還沒打聲調就按 ↓：直接選字。
+        press(&mut c, "w9");
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list), ["太", "台"]);
+        c.reset();
+
+        // 打第一聲、選字也照第一聲：候選不變多。
+        press(&mut c, "ji ");
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list), ["窩"]);
+        c.reset();
+        // 空白鍵被當成漏打聲調時，候選也要有猜到的聲調。
+        press(&mut c, "ek ");
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list), ["個"]);
+    }
+
+    #[test]
+    fn words_saved_or_hidden_without_tones_keep_the_guessed_reading() {
+        let bytes = omitted_tone_dict_bytes();
+        let user = Arc::new(crate::user_dict::MemoryUserDict::new());
+        let mut c =
+            omitted_tone_composer(&bytes).with_user_dict(Arc::clone(&user) as Arc<dyn UserDict>);
+        press(&mut c, "w91o3");
+        c.key(Key::Home);
+        c.key(Key::Down);
+        c.key(Key::Char('2')); // 固定「太」
+        c.key(Key::End);
+        assert_eq!(preedit(&c.key(ctrl_char('2'))).text(), "太北");
+        assert_eq!(user.snapshot().phrases(&syl("ㄊㄞˋ ㄅㄟˇ")), ["太北"]);
+        c.reset();
+        // 自訂詞也能不打聲調；聲調不同、更常用的「台北」仍排在前面。
+        press(&mut c, "w91o3");
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list)[..2], ["台北", "太北"]);
+        c.reset();
+
+        // 隱藏時也用猜到的讀音。
+        press(&mut c, "ji2k");
+        c.key(Key::Home);
+        c.key(Key::Down);
+        c.key(shift_delete());
+        c.reset();
+        assert!(user.snapshot().is_hidden(&syl("ㄨㄛˇ"), "我"));
+    }
+
+    #[test]
+    fn with_tone_guessing_off_missing_tones_are_not_filled_in() {
+        let bytes = omitted_tone_dict_bytes();
+        let mut c = omitted_tone_composer(&bytes);
+        let strict = |c: &mut Composer<BaseDict<'_>>, keys: &str| {
+            let mut last = Vec::new();
+            for ch in keys.chars() {
+                let key = if ch == ' ' { Key::Space } else { Key::Char(ch) };
+                last = c.key(KeyEvent {
+                    strict_tones: true,
+                    ..KeyEvent::plain(key)
+                });
+            }
+            preedit(&last).clone()
+        };
+        // 同一類的鍵一律取代，空白鍵就是第一聲。
+        assert_eq!(strict(&mut c, "jia").pending, "ㄇㄨㄛ");
+        c.reset();
+        assert_eq!(strict(&mut c, "w91").pending, "ㄅㄞ");
+        c.reset();
+        assert_eq!(strict(&mut c, "ek ").text(), "ㄍㄜ");
+        c.reset();
+        // 重新打開後，下一次組字就生效。
+        assert_eq!(commit_keys(&mut c, "ek "), "個");
     }
 
     #[test]

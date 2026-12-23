@@ -69,6 +69,10 @@ pub trait Dictionary {
     /// 這段音節序列完全對應的詞，依 unigram 分數由高到低排列；查不到時為空。
     fn phrases(&self, syllables: &[Syllable]) -> Vec<Phrase<'_>>;
 
+    /// 詞庫裡有詞的讀音中，符合 `pattern` 的全部讀音，不重複。`pattern` 中沒有聲調的音節
+    /// 可以是任何聲調，其他音節必須完全相同；回傳的每個音節都有聲調。
+    fn readings(&self, pattern: &[Syllable]) -> Vec<Vec<Syllable>>;
+
     /// bigram 對數機率（log10）；沒有資料時回傳 `None`，由解碼器退回 unigram。
     fn bigram(&self, prev: WordId, next: WordId) -> Option<f32>;
 
@@ -82,6 +86,8 @@ const HEADER_LEN: usize = 64;
 const WORD_LEN: usize = 8;
 const ENTRY_LEN: usize = 16;
 const BIGRAM_LEN: usize = 12;
+/// 音節代碼中聲調的位元（見 [`Syllable::to_code`]）。
+const TONE_MASK: u16 = 0b111;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DictError {
@@ -221,6 +227,53 @@ impl<'a> BaseDict<'a> {
         (offset..offset + len).map(|j| u16_at(self.syllables, j * 2))
     }
 
+    /// 第 `i` 筆詞條的第 `depth` 個音節代碼；詞條沒有這麼長時是 `None`，排在所有代碼之前。
+    fn entry_code(&self, i: usize, depth: usize) -> Option<u16> {
+        let base = i * ENTRY_LEN;
+        let offset = u32_at(self.entries, base) as usize;
+        let len = self.entries[base + 12] as usize;
+        (depth < len).then(|| u16_at(self.syllables, (offset + depth) * 2))
+    }
+
+    /// `[lo, hi)` 的詞條前 `prefix.len()` 個音節都等於 `prefix`；往下找符合 `pattern` 的讀音。
+    fn collect_readings(
+        &self,
+        pattern: &[Syllable],
+        (lo, hi): (usize, usize),
+        prefix: &mut Vec<Syllable>,
+        out: &mut Vec<Vec<Syllable>>,
+    ) {
+        let depth = prefix.len();
+        let Some(syllable) = pattern.get(depth) else {
+            // 長度剛好的詞條排在同樣開頭的詞條最前面。
+            if lo < hi && self.entry_code(lo, depth).is_none() {
+                out.push(prefix.clone());
+            }
+            return;
+        };
+        // 聲調在代碼的最低位，同一個音節的所有聲調是連續的一段。
+        let first = syllable.to_code();
+        let last = match syllable.tone {
+            Some(_) => first,
+            None => first | TONE_MASK,
+        };
+        let mut at =
+            lo + partition_point(hi - lo, |i| self.entry_code(lo + i, depth) < Some(first));
+        while at < hi {
+            let Some(code) = self.entry_code(at, depth).filter(|&c| c <= last) else {
+                break;
+            };
+            let end =
+                at + partition_point(hi - at, |i| self.entry_code(at + i, depth) <= Some(code));
+            if let Some(s) = Syllable::from_code(code) {
+                prefix.push(s);
+                self.collect_readings(pattern, (at, end), prefix, out);
+                prefix.pop();
+            }
+            at = end;
+        }
+    }
+
     fn entry(&self, i: usize) -> Phrase<'a> {
         let base = i * ENTRY_LEN;
         let word = WordId(u32_at(self.entries, base + 4));
@@ -248,6 +301,15 @@ impl Dictionary for BaseDict<'_> {
         let mut phrases: Vec<_> = (first..last).map(|i| self.entry(i)).collect();
         phrases.sort_by(|a, b| b.log_prob.total_cmp(&a.log_prob));
         phrases
+    }
+
+    fn readings(&self, pattern: &[Syllable]) -> Vec<Vec<Syllable>> {
+        let mut out = Vec::new();
+        if !pattern.is_empty() {
+            let all = (0, self.entry_count());
+            self.collect_readings(pattern, all, &mut Vec::new(), &mut out);
+        }
+        out
     }
 
     fn bigram(&self, prev: WordId, next: WordId) -> Option<f32> {

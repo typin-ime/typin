@@ -90,6 +90,9 @@ pub enum KeyResult {
     Absorbed,
     /// 按下聲調鍵，音節完成。
     Completed(Syllable),
+    /// 前一個音節沒打聲調，這個鍵已經屬於下一個音節（漏調容錯）。
+    /// 回傳的音節 `tone` 是 `None`；這個鍵成為正在組的音節的一部分。
+    ToneOmitted(Syllable),
     /// 這個鍵與注音無關（或音節還是空的就按了聲調），交給上層處理。
     Ignored,
 }
@@ -98,14 +101,67 @@ pub enum KeyResult {
 ///
 /// 大千配列的每個符號類別各佔一格：同一類的鍵再按一次會取代原本的符號，
 /// 所以可以不照順序打（先打韻母再補聲母也行）。
+///
+/// [`with_omitted_tones`](Self::with_omitted_tones) 開啟漏調容錯：音節已經完整、下一個鍵又放不進去時，
+/// 當作聲調漏打、開始下一個音節。原本的打法盡量不變：
+///
+/// - 音節還不完整時（只打了 ㄋ），同一類的鍵照樣取代。
+/// - 換韻母（ㄒㄧㄣ 再按 ㄥ）仍是取代，除非換了之後國語沒有這個音（ㄋㄩ 再按 ㄦ）。
+/// - 不照順序打仍會合成一個音節；ㄨㄛ 再按 ㄉ 可能是 ㄉㄨㄛ 也可能是「我ㄉ…」，先合成 ㄉㄨㄛ，
+///   等到下一個鍵放不進去（ㄜ）才改切成 ㄨㄛ 與 ㄉㄜ。
+///
+/// 合成的音節也可能是兩個時（ㄨㄛ ㄕ → ㄕㄨㄛ），[`splits`](Self::splits) 列出其他切法，由上層依整句決定。
 #[derive(Debug, Clone, Default)]
 pub struct SyllableEditor {
     pending: Syllable,
+    omitted_tones: bool,
+    /// `pending` 是不照順序合成的時，合成之前就已經完整的那個音節。
+    earlier: Option<Syllable>,
+}
+
+/// 一個音節的符號也可能屬於兩個音節時的其他切法，見 [`SyllableEditor::splits`]。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Splits {
+    pub pairs: Vec<[Syllable; 2]>,
+    /// 當成一個音節的話，它的符號不是照順序打的。
+    pub out_of_order: bool,
+}
+
+/// 這個符號在音節裡的位置：聲母 0、介音 1、韻母 2。聲調不佔 [`filled`] 的位置。
+fn slot(symbol: Symbol) -> usize {
+    match symbol {
+        Symbol::Initial(_) => 0,
+        Symbol::Medial(_) => 1,
+        Symbol::Final(_) => 2,
+        Symbol::Tone(_) => 3,
+    }
+}
+
+/// 音節的三個位置哪些已經有符號。
+fn filled(s: &Syllable) -> [bool; 3] {
+    [s.initial.is_some(), s.medial.is_some(), s.final_.is_some()]
+}
+
+/// 把聲母、介音或韻母放進音節，取代原本的符號。
+fn put(mut s: Syllable, symbol: Symbol) -> Syllable {
+    match symbol {
+        Symbol::Initial(i) => s.initial = Some(i),
+        Symbol::Medial(m) => s.medial = Some(m),
+        Symbol::Final(f) => s.final_ = Some(f),
+        Symbol::Tone(t) => s.tone = Some(t),
+    }
+    s
 }
 
 impl SyllableEditor {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 開關漏調容錯，不影響正在組的音節。
+    pub fn with_omitted_tones(mut self, on: bool) -> Self {
+        self.omitted_tones = on;
+        self
     }
 
     /// 尚未完成的音節。
@@ -117,27 +173,148 @@ impl SyllableEditor {
         let Some(symbol) = daqian(key) else {
             return KeyResult::Ignored;
         };
-        match symbol {
-            Symbol::Initial(i) => self.pending.initial = Some(i),
-            Symbol::Medial(m) => self.pending.medial = Some(m),
-            Symbol::Final(f) => self.pending.final_ = Some(f),
-            Symbol::Tone(t) => {
-                if self.pending.is_empty() {
-                    return KeyResult::Ignored;
-                }
-                let mut syllable = std::mem::take(&mut self.pending);
-                syllable.tone = Some(t);
-                return KeyResult::Completed(syllable);
+        if let Symbol::Tone(t) = symbol {
+            if self.pending.is_empty() {
+                return KeyResult::Ignored;
             }
+            self.earlier = None;
+            let mut syllable = std::mem::take(&mut self.pending);
+            syllable.tone = Some(t);
+            return KeyResult::Completed(syllable);
         }
+        if self.omitted_tones
+            && let Some((done, rest)) = self.split(symbol)
+        {
+            self.earlier = None;
+            self.pending = rest;
+            return KeyResult::ToneOmitted(done);
+        }
+        let at = slot(symbol);
+        let before = filled(&self.pending);
+        if before[at] {
+            self.earlier = None;
+        } else if before[at..].contains(&true) && self.pending.is_pronounceable() {
+            self.earlier = Some(self.pending);
+        }
+        self.pending = put(self.pending, symbol);
         KeyResult::Absorbed
     }
 
-    /// 由後往前刪掉一個符號（韻母 → 介音 → 聲母）。沒有東西可刪時回傳 `false`。
-    pub fn backspace(&mut self) -> bool {
-        let p = &mut self.pending;
-        p.final_.take().is_some() || p.medial.take().is_some() || p.initial.take().is_some()
+    /// `earlier` 與在它之後才打的符號。
+    fn typed_later(&self) -> Option<(Syllable, Syllable)> {
+        let earlier = self.earlier?;
+        let mut later = self.pending;
+        later.initial = later.initial.filter(|_| earlier.initial.is_none());
+        later.medial = later.medial.filter(|_| earlier.medial.is_none());
+        later.final_ = later.final_.filter(|_| earlier.final_.is_none());
+        Some((earlier, later))
     }
+
+    /// 正在組的音節以 `finished` 完成時，還可以怎麼切成兩個音節（第一個漏打聲調）。
+    ///
+    /// 不照順序打的，兩段就是先後打的符號。照順序打、又打了聲調的一定是一個音節；
+    /// 沒打聲調的才可能切開（ㄕㄨㄛ 是「說」也是「是我」）。
+    pub fn splits(&self, finished: &Syllable) -> Splits {
+        let mut p = *finished;
+        let tone = p.tone.take();
+        if !self.omitted_tones || p != self.pending {
+            return Splits::default();
+        }
+        let mut pairs = Vec::new();
+        if let Some((earlier, later)) = self.typed_later() {
+            pairs.push([earlier, later]);
+        } else if tone.is_none() {
+            let (mut initial, mut rime) = (p, p);
+            (initial.medial, initial.final_, rime.initial) = (None, None, None);
+            pairs.push([initial, rime]);
+            let (mut start, mut end) = (p, p);
+            (start.final_, end.initial, end.medial) = (None, None, None);
+            pairs.push([start, end]);
+        }
+        pairs.retain(|parts| parts.iter().all(Syllable::is_pronounceable));
+        for [_, last] in &mut pairs {
+            last.tone = tone;
+        }
+        Splits {
+            pairs,
+            out_of_order: self.earlier.is_some(),
+        }
+    }
+
+    /// 這個鍵是不是已經屬於下一個音節；是的話回傳漏打聲調的音節與新的未完成音節。
+    fn split(&self, symbol: Symbol) -> Option<(Syllable, Syllable)> {
+        let p = &self.pending;
+        let at = slot(symbol);
+        let merged = put(*p, symbol);
+        let taken = filled(p)[at];
+        if let Some((earlier, later)) = self.typed_later() {
+            let in_order = !filled(&later)[at..].contains(&true);
+            let rest = put(later, symbol);
+            if in_order
+                && rest.can_become_pronounceable()
+                && (taken || !merged.can_become_pronounceable())
+            {
+                return Some((earlier, rest));
+            }
+        }
+        if !p.is_pronounceable() {
+            return None;
+        }
+        let rest = put(Syllable::default(), symbol);
+        let next = if taken {
+            match symbol {
+                Symbol::Final(_) => !merged.is_pronounceable() && rest.is_pronounceable(),
+                _ => true,
+            }
+        } else {
+            // 照順序打的下一個符號一律留在這個音節。
+            filled(p)[at..].contains(&true) && !merged.can_become_pronounceable()
+        };
+        next.then_some((*p, rest))
+    }
+
+    /// 不再等聲調：正在組的音節已經完整時取出來（`tone` 是 `None`），漏調容錯關著時不做事。
+    pub fn finish(&mut self) -> Option<Syllable> {
+        self.can_finish().then(|| {
+            self.earlier = None;
+            std::mem::take(&mut self.pending)
+        })
+    }
+
+    /// [`finish`](Self::finish) 會不會取出音節。
+    pub fn can_finish(&self) -> bool {
+        self.omitted_tones && self.pending.is_pronounceable()
+    }
+
+    /// 由後往前刪掉一個符號（韻母 → 介音 → 聲母）。沒有東西可刪時回傳 `false`。
+    ///
+    /// 漏調容錯開著時，不照順序打的符號可能屬於下一個音節，所以先刪它（ㄨㄛ ㄉ 刪掉 ㄉ）。
+    pub fn backspace(&mut self) -> bool {
+        if let Some((earlier, mut later)) = self.typed_later().filter(|_| self.omitted_tones) {
+            remove_last(&mut later);
+            self.pending = Syllable {
+                initial: earlier.initial.or(later.initial),
+                medial: earlier.medial.or(later.medial),
+                final_: earlier.final_.or(later.final_),
+                tone: None,
+            };
+            self.earlier = (!later.is_empty()).then_some(earlier);
+            return true;
+        }
+        self.earlier = None;
+        remove_last(&mut self.pending)
+    }
+
+    /// 丟掉正在組的符號。
+    pub fn clear(&mut self) {
+        self.earlier = None;
+        self.pending = Syllable::default();
+    }
+}
+
+/// 刪掉音節最後面的符號；沒有東西可刪時回傳 `false`。
+fn remove_last(s: &mut Syllable) -> bool {
+    s.final_.take().is_some() || s.medial.take().is_some() || s.initial.take().is_some()
 }
 
 #[cfg(test)]

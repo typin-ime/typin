@@ -14,9 +14,15 @@
 //!   不分讀音，沒有這一項的話，「給」的罕用讀音 ㄐㄧˇ 會和「幾」搶位置。
 //!
 //! 以 Viterbi 動態規劃求最佳路徑，狀態是「結尾位置＋最後一個詞」。
+//!
+//! 漏調容錯（GLOSSARY）：開啟時（[`Lattice::with_tone_guessing`]），沒有聲調的音節把所有聲調的詞都
+//! 放進網格；按空白鍵完成的音節可能是第一聲，也可能只是漏打聲調，所以其他聲調也放進來，
+//! 但每個這樣的音節要扣 [`OMITTED_TONE_PENALTY`]。沒有聲調的音節不扣分：每條路徑都會經過它，
+//! 扣一樣的分數不影響排名。
 
 use crate::dict::{Dictionary, Phrase, Variant, WordId};
-use crate::syllable::Syllable;
+use crate::keyboard::Splits;
+use crate::syllable::{Syllable, Tone};
 
 /// bigram 的內插權重。
 const LAMBDA: f64 = 0.8;
@@ -25,6 +31,22 @@ const WORD_PENALTY: f64 = -std::f64::consts::LOG10_2;
 /// 次要讀音與罕用讀音的扣分（log10）。
 const SECONDARY_PENALTY: f64 = -0.05;
 const UNCOMMON_PENALTY: f64 = -4.95;
+
+/// 按了空白鍵的音節不當第一聲、當成漏打聲調時，每個音節的扣分（log10）。
+///
+/// 以黃金集調整：-3 到 -5 都沒有一句變錯，-2.8 會錯 1 句、-1 會錯 8 句。取 -3.5 留餘裕：
+/// 自動標註集 19,904 句變錯 4 句（-3 是 12 句），再扣更多也不會更少，只會更難猜回漏打的聲調。
+const OMITTED_TONE_PENALTY: f64 = -3.5;
+/// 每段音節最多考慮幾個「把空白鍵當成漏打聲調」的詞；不佔照原本讀音的名額。
+/// 加到 16 個，猜回漏打聲調的比例幾乎不變，每鍵延遲卻多兩成。
+const MAX_GUESSES_PER_SPAN: usize = 8;
+
+/// 符號不照順序打、又可以切成兩個音節時，當成一個音節的扣分（log10）：先打 ㄨㄛ 再打 ㄕ 的，
+/// 多半是「我是」漏打聲調，不是倒著打 ㄕㄨㄛ。
+///
+/// 不扣的話「我是」會輸給「說」；扣越多，倒著打的人越容易被拆錯
+/// （docs/experiments/2026-12-24-omitted-tones.md）。
+const OUT_OF_ORDER_PENALTY: f64 = -1.5;
 
 fn variant_penalty(variant: Variant) -> f64 {
     match variant {
@@ -81,6 +103,38 @@ pub struct Segment {
     pub word: Option<WordId>,
     /// 這個詞涵蓋的音節數。
     pub syllables: usize,
+    /// 這個詞採用的讀音，一格一個音節；漏打聲調時是猜出來的聲調，原樣字元是空音節。
+    pub reading: Vec<Syllable>,
+}
+
+/// 一段音節可以轉成的一個詞，以及它採用的讀音。
+#[derive(Debug, Clone)]
+pub struct Word<'a> {
+    pub phrase: Phrase<'a>,
+    pub reading: Vec<Syllable>,
+    /// 有幾個音節把空白鍵當成漏打聲調。
+    guessed: usize,
+}
+
+impl Word<'_> {
+    /// 這條邊除了 unigram 以外的扣分。
+    fn penalty(&self) -> f64 {
+        WORD_PENALTY
+            + variant_penalty(self.phrase.variant)
+            + self.guessed as f64 * OMITTED_TONE_PENALTY
+    }
+
+    fn score(&self) -> f64 {
+        f64::from(self.phrase.log_prob) + self.penalty()
+    }
+}
+
+/// 只留每個字形分數最高的讀音，依分數由高到低。
+fn best_readings(mut words: Vec<Word<'_>>, score: impl Fn(&Word<'_>) -> f64) -> Vec<Word<'_>> {
+    words.sort_by(|a, b| score(b).total_cmp(&score(a)));
+    let mut seen = std::collections::HashSet::new();
+    words.retain(|w| seen.insert(w.phrase.text));
+    words
 }
 
 /// N-best 的一個候選句。
@@ -100,11 +154,13 @@ impl Hypothesis {
 /// N-best 搜尋最多展開幾次，避免極端句子拖太久。
 const MAX_NBEST_POPS: usize = 50_000;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Node {
     start: usize,
     text: String,
     word: Option<WordId>,
+    /// 猜了聲調時採用的讀音；`None` 是照使用者打的。
+    reading: Option<Vec<Syllable>>,
     /// 這個詞的 unigram 分數。
     log_prob: f32,
     /// 這條邊的固定扣分（每詞扣分＋讀音類別扣分）。
@@ -146,7 +202,7 @@ pub fn best_as_phrase_score(dict: &impl Dictionary, syllables: &[Syllable]) -> f
 ///
 /// 原樣字元（[`Unit::Literal`]）自成一段、沒有其他寫法，任何詞都不跨過它；位置以格計，
 /// 和音節一樣。它對所有路徑的分數都一樣，不影響前後中文的選字，只是切斷兩邊的 bigram。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Lattice {
     units: Vec<Unit>,
     /// 和 `units` 一一對應，供詞庫查詢；原樣字元的位置是空音節，永遠不會被查到。
@@ -155,6 +211,8 @@ pub struct Lattice {
     nodes: Vec<Vec<Node>>,
     /// 互不重疊的固定段落。
     pins: Vec<Pin>,
+    /// 漏調容錯開著。
+    tone_guessing: bool,
 }
 
 impl Default for Lattice {
@@ -170,7 +228,81 @@ impl Lattice {
             syllables: Vec::new(),
             nodes: vec![Vec::new()],
             pins: Vec::new(),
+            tone_guessing: false,
         }
+    }
+
+    /// 開關漏調容錯；只在還沒有音節時呼叫。
+    pub fn with_tone_guessing(mut self, on: bool) -> Self {
+        debug_assert!(self.is_empty());
+        self.tone_guessing = on;
+        self
+    }
+
+    /// `[start, end)` 這段音節的所有詞。沒有聲調的音節一律可以是任何聲調；
+    /// `guess` 選中的第一聲音節（按空白鍵完成的）也是。
+    fn words<'d>(
+        &self,
+        dict: &'d impl Dictionary,
+        start: usize,
+        end: usize,
+        guess: impl Fn(usize) -> bool,
+    ) -> Vec<Word<'d>> {
+        let typed = &self.syllables[start..end];
+        let pattern: Vec<Syllable> = (start..end)
+            .zip(typed)
+            .map(|(i, &s)| Syllable {
+                tone: s.tone.filter(|&t| t != Tone::First || !guess(i)),
+                ..s
+            })
+            .collect();
+        let readings = if pattern.iter().all(|s| s.tone.is_some()) {
+            vec![pattern]
+        } else {
+            dict.readings(&pattern)
+        };
+        readings
+            .into_iter()
+            .flat_map(|reading| {
+                let guessed = typed
+                    .iter()
+                    .zip(&reading)
+                    .filter(|(t, r)| t.tone.is_some() && t.tone != r.tone)
+                    .count();
+                dict.phrases(&reading).into_iter().map(move |phrase| Word {
+                    phrase,
+                    reading: reading.clone(),
+                    guessed,
+                })
+            })
+            .collect()
+    }
+
+    /// 選字用：`[start, end)` 這段音節的所有詞，每個字形一個，依單獨的分數由高到低。
+    ///
+    /// `shown` 是目前顯示的整句每一格採用的讀音。按空白鍵的音節只有在目前顯示的字已經把它當成
+    /// 漏打聲調時才列出其他聲調，平常打第一聲時候選不會變多。
+    pub fn candidates<'d>(
+        &self,
+        dict: &'d impl Dictionary,
+        start: usize,
+        end: usize,
+        shown: &[Syllable],
+    ) -> Vec<Word<'d>> {
+        let words = self.words(dict, start, end, |i| {
+            shown.get(i).is_some_and(|s| s.tone != Some(Tone::First))
+        });
+        best_readings(words, |w| phrase_score(&w.phrase))
+    }
+
+    /// 這段音節可不可以固定成 `text`。
+    fn knows(&self, dict: &impl Dictionary, start: usize, end: usize, text: &str) -> bool {
+        if self.has_literal(start, end) {
+            return end == start + 1 && self.literal(start).is_some_and(|c| c.to_string() == text);
+        }
+        let words = self.words(dict, start, end, |_| self.tone_guessing);
+        words.iter().any(|w| w.phrase.text == text)
+            || (end == start + 1 && words.is_empty() && self.syllables[start].to_string() == text)
     }
 
     /// 每一格的音節；原樣字元的位置是空音節，查詢前先用 [`literal`](Self::literal) 排除。
@@ -212,14 +344,7 @@ impl Lattice {
         if syllables == 0 || end > self.len() {
             return false;
         }
-        let known = if self.has_literal(start, end) {
-            syllables == 1 && self.literal(start).is_some_and(|c| c.to_string() == text)
-        } else {
-            let span = &self.syllables[start..end];
-            dict.phrases(span).iter().any(|p| p.text == text)
-                || (syllables == 1 && dict.phrases(span).is_empty() && span[0].to_string() == text)
-        };
-        if !known {
+        if !self.knows(dict, start, end, text) {
             return false;
         }
         let mut from = start;
@@ -255,26 +380,9 @@ impl Lattice {
     /// 依最新詞庫重算整個網格（例如使用者新增、刪除或隱藏詞之後）。
     /// 若某個既有固定段在新詞庫中已不存在，一併移除該固定以免網格無解。
     pub fn rebuild(&mut self, dict: &impl Dictionary) {
-        let syllables = &self.syllables;
-        let units = &self.units;
-        self.pins.retain(|p| {
-            let end = p.end();
-            if end > units.len() {
-                return false;
-            }
-            if units[p.start..end]
-                .iter()
-                .any(|u| matches!(u, Unit::Literal(_)))
-            {
-                return p.syllables == 1
-                    && matches!(units[p.start], Unit::Literal(c) if c.to_string() == p.text);
-            }
-            let span = &syllables[p.start..end];
-            dict.phrases(span).iter().any(|ph| ph.text == p.text)
-                || (p.syllables == 1
-                    && dict.phrases(span).is_empty()
-                    && span[0].to_string() == p.text)
-        });
+        let mut pins = std::mem::take(&mut self.pins);
+        pins.retain(|p| p.end() <= self.len() && self.knows(dict, p.start, p.end(), &p.text));
+        self.pins = pins;
         if !self.units.is_empty() {
             self.rebuild_from(dict, 0);
         }
@@ -331,41 +439,60 @@ impl Lattice {
             if start > 0 && self.nodes[start].is_empty() {
                 continue;
             }
-            let phrases = dict.phrases(&self.syllables[start..end]);
-            let known = !phrases.is_empty();
-            let mut candidates: Vec<(String, Option<WordId>, f32, f64)> = phrases
-                .into_iter()
-                .filter(|p| self.allowed(start, end, p.text))
-                .map(|p| {
-                    let penalty = WORD_PENALTY + variant_penalty(p.variant);
-                    (p.text.to_owned(), Some(p.word), p.log_prob, penalty)
-                })
-                .collect();
-            if candidates.len() > MAX_PHRASES_PER_SPAN {
+            let mut words = self.words(dict, start, end, |_| self.tone_guessing);
+            let known = !words.is_empty();
+            words.retain(|w| self.allowed(start, end, w.phrase.text));
+            let typed = &self.syllables[start..end];
+            if words.iter().any(|w| w.reading != typed) {
+                words = best_readings(words, |w| w.score());
+            } else if words.len() > MAX_PHRASES_PER_SPAN {
                 // 依扣分後的 unigram 取前幾名，罕用讀音不佔名額。
-                let key = |c: &(String, Option<WordId>, f32, f64)| f64::from(c.2) + c.3;
-                candidates.sort_by(|a, b| key(b).total_cmp(&key(a)));
-                candidates.truncate(MAX_PHRASES_PER_SPAN);
+                words.sort_by(|a, b| b.score().total_cmp(&a.score()));
             }
-            if end == start + 1 && !known {
-                // 保證網格連通：查不到的音節直接以注音呈現。
-                let text = syllable.to_string();
-                if self.allowed(start, end, &text) {
-                    candidates.push((text, None, UNKNOWN_LOG_PROB, WORD_PENALTY));
-                }
-            }
-            for (text, word, log_prob, penalty) in candidates {
+            let (mut exact, mut guesses) = (0, 0);
+            words.retain(|w| {
+                let (count, max) = if w.guessed == 0 {
+                    (&mut exact, MAX_PHRASES_PER_SPAN)
+                } else {
+                    (&mut guesses, MAX_GUESSES_PER_SPAN)
+                };
+                *count += 1;
+                *count <= max
+            });
+            for w in words {
+                let (word, log_prob) = (Some(w.phrase.word), w.phrase.log_prob);
                 let (best, back) =
                     best_predecessor(dict, &self.nodes[start], start, word, log_prob);
+                let penalty = w.penalty();
                 column.push(Node {
                     start,
-                    text,
+                    text: w.phrase.text.to_owned(),
                     word,
+                    reading: (w.reading != typed).then_some(w.reading),
                     log_prob,
                     penalty,
                     best: best + penalty,
                     back,
                 });
+            }
+            if end == start + 1 && !known {
+                // 保證網格連通：查不到的音節直接以注音呈現。
+                let text = syllable.to_string();
+                if self.allowed(start, end, &text) {
+                    let log_prob = UNKNOWN_LOG_PROB;
+                    let (best, back) =
+                        best_predecessor(dict, &self.nodes[start], start, None, log_prob);
+                    column.push(Node {
+                        start,
+                        text,
+                        word: None,
+                        reading: None,
+                        log_prob,
+                        penalty: WORD_PENALTY,
+                        best: best + WORD_PENALTY,
+                        back,
+                    });
+                }
             }
         }
         self.nodes.push(column);
@@ -383,6 +510,7 @@ impl Lattice {
                 start,
                 text,
                 word: None,
+                reading: None,
                 log_prob: 0.0,
                 penalty: 0.0,
                 best,
@@ -401,7 +529,7 @@ impl Lattice {
     }
 
     pub fn clear(&mut self) {
-        *self = Self::new();
+        *self = Self::new().with_tone_guessing(self.tone_guessing);
     }
 
     /// 刪掉前 `count` 個音節並重建網格（只在組字區溢出時發生）。之後的固定段落跟著前移。
@@ -426,6 +554,46 @@ impl Lattice {
     /// 插在固定段落中間會解除那個固定；之後的固定跟著後移。
     pub fn insert(&mut self, dict: &impl Dictionary, at: usize, syllable: Syllable) {
         self.insert_unit(dict, at, Unit::Syllable(syllable));
+    }
+
+    /// 在第 `at` 格之前插入 `whole`，或改插入 `splits` 中的一種切法：哪一種整句分數最高？
+    /// 不改變網格，回傳要插入的音節。
+    pub fn best_split(
+        &self,
+        dict: &impl Dictionary,
+        at: usize,
+        whole: Syllable,
+        splits: &Splits,
+    ) -> Vec<Syllable> {
+        if splits.pairs.is_empty() {
+            return vec![whole];
+        }
+        let score = |syllables: &[Syllable]| {
+            let mut trial = self.clone();
+            for (i, &s) in syllables.iter().enumerate() {
+                trial.insert(dict, at + i, s);
+            }
+            trial.best_score()
+        };
+        let penalty = if splits.out_of_order {
+            OUT_OF_ORDER_PENALTY
+        } else {
+            0.0
+        };
+        let mut best = (score(&[whole]) + penalty, vec![whole]);
+        for split in &splits.pairs {
+            let split_score = score(split);
+            if split_score > best.0 {
+                best = (split_score, split.to_vec());
+            }
+        }
+        best.1
+    }
+
+    /// 目前最高的整句分數；沒有音節時是 0。
+    fn best_score(&self) -> f64 {
+        let last = &self.nodes[self.len()];
+        argmax(last).map_or(0.0, |i| last[i].best)
     }
 
     /// 在第 `at` 格之前插入一個原樣字元，規則同 [`insert`](Self::insert)。
@@ -494,11 +662,7 @@ impl Lattice {
         let mut segments = Vec::new();
         loop {
             let node = &self.nodes[end][index];
-            segments.push(Segment {
-                text: node.text.clone(),
-                word: node.word,
-                syllables: end - node.start,
-            });
+            segments.push(self.segment(node, end));
             match node.back {
                 Some(prev) => {
                     end = node.start;
@@ -509,6 +673,16 @@ impl Lattice {
         }
         segments.reverse();
         segments
+    }
+
+    fn segment(&self, node: &Node, end: usize) -> Segment {
+        let typed = &self.syllables[node.start..end];
+        Segment {
+            text: node.text.clone(),
+            word: node.word,
+            syllables: end - node.start,
+            reading: node.reading.clone().unwrap_or_else(|| typed.to_vec()),
+        }
     }
 
     /// 分數最高的前 `n` 個整句，依分數由高到低，文字不重複。
@@ -579,11 +753,7 @@ impl Lattice {
         while let Some(k) = cur {
             let (e, i, next) = links[k];
             let node = &self.nodes[e][i];
-            segments.push(Segment {
-                text: node.text.clone(),
-                word: node.word,
-                syllables: e - node.start,
-            });
+            segments.push(self.segment(node, e));
             cur = next;
         }
         segments

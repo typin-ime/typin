@@ -93,6 +93,8 @@ struct State {
     fullwidth: bool,
     /// 半形標點設定；啟用輸入法與宿主回到前景時重讀。
     halfwidth_punctuation: bool,
+    /// 關掉了自動補聲調；和半形標點同時重讀。
+    strict_tones: bool,
     /// 焦點是否在密碼欄位（強制半形英文，離開後還原原本模式）。
     password: bool,
     /// 所有程式共用的模式 compartment 與它的變動通知訂閱。
@@ -150,6 +152,7 @@ impl TextService {
                 english: false,
                 fullwidth: false,
                 halfwidth_punctuation: false,
+                strict_tones: false,
                 password: false,
                 compartment: None,
                 fullwidth_compartment: None,
@@ -347,6 +350,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             s.english = english;
             s.fullwidth = fullwidth;
             s.halfwidth_punctuation = Options::default().halfwidth_punctuation();
+            s.strict_tones = !Options::default().tone_guessing();
             s.password = hwnd_password;
             s.compartment = compartment;
             s.fullwidth_compartment = fullwidth_compartment;
@@ -395,6 +399,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
                 s.fullwidth = mode::read(&slot.compartment);
             }
             s.halfwidth_punctuation = Options::default().halfwidth_punctuation();
+            s.strict_tones = !Options::default().tone_guessing();
         });
         self.check_password(self.focused_context(), false);
         self.sync_standard_compartments();
@@ -603,6 +608,7 @@ impl TextService_Impl {
                 english: s.english,
                 fullwidth: s.fullwidth,
                 halfwidth_punctuation: s.halfwidth_punctuation,
+                strict_tones: s.strict_tones,
             };
             match key_event(vk, m, mode) {
                 Some(event) => KeyAction::Forward(event),

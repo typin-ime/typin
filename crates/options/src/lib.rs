@@ -11,6 +11,7 @@ pub const KEY: &str = r"Software\Typin";
 
 const CANDIDATE_LAYOUT: &str = "CandidateLayout";
 const HALFWIDTH_PUNCTUATION: &str = "HalfWidthPunctuation";
+const TONE_GUESSING: &str = "ToneGuessing";
 
 /// 候選窗的排列方向。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -72,6 +73,19 @@ impl Options {
         let key = CURRENT_USER.create(&self.key)?;
         Ok(key.set_u32(HALFWIDTH_PUNCTUATION, on.into())?)
     }
+
+    /// DWORD 值 `ToneGuessing`（自動補聲調）：預設開啟，零才是關閉。
+    pub fn tone_guessing(&self) -> bool {
+        !CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_u32(TONE_GUESSING))
+            .is_ok_and(|v| v == 0)
+    }
+
+    pub fn set_tone_guessing(&self, on: bool) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_u32(TONE_GUESSING, on.into())?)
+    }
 }
 
 #[cfg(test)]
@@ -92,30 +106,38 @@ mod tests {
         let options = Options::at(&key.0);
         assert_eq!(options.candidate_layout(), CandidateOrientation::Horizontal);
         assert!(!options.halfwidth_punctuation());
+        assert!(options.tone_guessing());
 
         options
             .set_candidate_layout(CandidateOrientation::Vertical)
             .unwrap();
         options.set_halfwidth_punctuation(true).unwrap();
+        options.set_tone_guessing(false).unwrap();
         // 另一個程序（薄殼）讀到同樣的值；值的格式和 README 手動設定的相同。
         let shell = Options::at(&key.0);
         assert_eq!(shell.candidate_layout(), CandidateOrientation::Vertical);
         assert!(shell.halfwidth_punctuation());
+        assert!(!shell.tone_guessing());
         let raw = CURRENT_USER.create(&key.0).unwrap();
         assert_eq!(raw.get_string("CandidateLayout").unwrap(), "vertical");
         assert_eq!(raw.get_u32("HalfWidthPunctuation").unwrap(), 1);
+        assert_eq!(raw.get_u32("ToneGuessing").unwrap(), 0);
 
         options
             .set_candidate_layout(CandidateOrientation::Horizontal)
             .unwrap();
         options.set_halfwidth_punctuation(false).unwrap();
+        options.set_tone_guessing(true).unwrap();
         assert_eq!(shell.candidate_layout(), CandidateOrientation::Horizontal);
         assert!(!shell.halfwidth_punctuation());
+        assert!(shell.tone_guessing());
 
         // 手動寫了不認得的值就當作沒設定。
         raw.set_string("CandidateLayout", "diagonal").unwrap();
         raw.set_string("HalfWidthPunctuation", "yes").unwrap();
+        raw.set_string("ToneGuessing", "no").unwrap();
         assert_eq!(shell.candidate_layout(), CandidateOrientation::Horizontal);
         assert!(!shell.halfwidth_punctuation());
+        assert!(shell.tone_guessing());
     }
 }

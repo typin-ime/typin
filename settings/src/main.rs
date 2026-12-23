@@ -118,6 +118,7 @@ enum Layout {
 struct OptionValues {
     candidate_layout: Layout,
     halfwidth_punctuation: bool,
+    tone_guessing: bool,
 }
 
 #[tauri::command(async)]
@@ -128,6 +129,7 @@ fn options(app: State<App>) -> OptionValues {
             CandidateOrientation::Vertical => Layout::Vertical,
         },
         halfwidth_punctuation: app.options.halfwidth_punctuation(),
+        tone_guessing: app.options.tone_guessing(),
     }
 }
 
@@ -144,6 +146,12 @@ fn set_candidate_layout(app: State<App>, layout: Layout) -> Result<(), String> {
 #[tauri::command(async)]
 fn set_halfwidth_punctuation(app: State<App>, on: bool) -> Result<(), String> {
     let saved = app.options.set_halfwidth_punctuation(on);
+    saved.map_err(|e| not_saved(&e))
+}
+
+#[tauri::command(async)]
+fn set_tone_guessing(app: State<App>, on: bool) -> Result<(), String> {
+    let saved = app.options.set_tone_guessing(on);
     saved.map_err(|e| not_saved(&e))
 }
 
@@ -222,6 +230,7 @@ fn main() {
             options,
             set_candidate_layout,
             set_halfwidth_punctuation,
+            set_tone_guessing,
             open,
             about::about,
             about::notice,

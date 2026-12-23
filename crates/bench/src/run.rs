@@ -7,7 +7,7 @@
 use crate::config::{EngineConfig, FrozenUserDict, Layers};
 use crate::paired;
 use ime_core::gold::{self, Sentence, Status};
-use ime_core::{Composer, Dictionary, Effect, Key, daqian_keys};
+use ime_core::{Composer, Dictionary, Effect, Key, KeyEvent, daqian_keys};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -103,6 +103,48 @@ pub fn load(paths: &[String]) -> Result<(Vec<Sentence>, Vec<String>), String> {
     Ok((sentences, names))
 }
 
+/// 模擬使用者怎麼打聲調。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tones {
+    /// 每個聲調都打。
+    #[default]
+    Typed,
+    /// 聲調一律按空白鍵帶過。
+    Space,
+    /// 完全不按聲調鍵，打完一個音節就接著打下一個。
+    Omitted,
+}
+
+impl std::str::FromStr for Tones {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "typed" => Ok(Self::Typed),
+            "space" => Ok(Self::Space),
+            "omitted" => Ok(Self::Omitted),
+            _ => Err(format!("{s}：只能是 typed、space 或 omitted")),
+        }
+    }
+}
+
+impl Tones {
+    /// 打出這串音節的大千按鍵。
+    fn keys(self, syllables: &[ime_core::Syllable]) -> String {
+        let mut keys = String::new();
+        for s in syllables {
+            keys.push_str(&daqian_keys(s));
+            if self != Self::Typed {
+                keys.pop(); // 聲調永遠是最後一個鍵
+            }
+            if self == Self::Space {
+                keys.push(' ');
+            }
+        }
+        keys
+    }
+}
+
 /// 一句的評測結果。
 pub struct Outcome {
     pub got: String,
@@ -115,6 +157,7 @@ pub struct Outcome {
 pub fn type_sentence<D: Dictionary + Copy>(
     dict: D,
     layers: &Layers,
+    tones: Tones,
     sentence: &Sentence,
 ) -> Outcome {
     let mut composer = Composer::new(dict);
@@ -130,11 +173,15 @@ pub fn type_sentence<D: Dictionary + Copy>(
     if !sentence.surrounding.is_empty() {
         composer.set_surrounding_text(&sentence.surrounding);
     }
-    let keys: String = sentence.syllables.iter().map(daqian_keys).collect();
+    let keys = tones.keys(&sentence.syllables);
     let events = keys
         .chars()
         .map(|c| if c == ' ' { Key::Space } else { Key::Char(c) })
-        .chain([Key::Enter]);
+        .chain([Key::Enter])
+        .map(|key| KeyEvent {
+            strict_tones: layers.strict_tones,
+            ..KeyEvent::plain(key)
+        });
     let mut got = String::new();
     let mut latencies_us = Vec::new();
     for key in events {
@@ -152,8 +199,23 @@ pub fn type_sentence<D: Dictionary + Copy>(
 
 /// 用本專案的引擎、以 `layers` 組態評測。`Layers::default()` 只掛基礎詞庫。
 pub fn run<D: Dictionary + Copy>(dict: D, layers: &Layers, sentences: &[Sentence]) -> RunResult {
-    let mut result = evaluate(sentences, |s| type_sentence(dict, layers, s));
-    result.engine = "typin".to_owned();
+    run_with_tones(dict, layers, Tones::Typed, sentences)
+}
+
+/// 同 [`run`]，但模擬使用者漏打聲調。
+pub fn run_with_tones<D: Dictionary + Copy>(
+    dict: D,
+    layers: &Layers,
+    tones: Tones,
+    sentences: &[Sentence],
+) -> RunResult {
+    let mut result = evaluate(sentences, |s| type_sentence(dict, layers, tones, s));
+    result.engine = match tones {
+        Tones::Typed => "typin",
+        Tones::Space => "typin（聲調都按空白鍵）",
+        Tones::Omitted => "typin（不打聲調）",
+    }
+    .to_owned();
     result
 }
 
@@ -768,12 +830,18 @@ mod tests {
 
         // 主題詞庫的詞在基礎模型沒有同音詞時是首選（ㄏㄠˇ ㄑㄧㄠˊ 沒有基礎詞）。
         let good = sentence("g", Status::Verified, "郝橋", "ㄏㄠˇ ㄑㄧㄠˊ");
-        assert_ne!(type_sentence(dict, &Layers::default(), &good).got, "郝橋");
+        assert_ne!(
+            type_sentence(dict, &Layers::default(), Tones::Typed, &good).got,
+            "郝橋"
+        );
         let with_pack = Layers {
             packs: vec![layer(&[("ㄏㄠˇ ㄑㄧㄠˊ", "郝橋")])],
             ..Default::default()
         };
-        assert_eq!(type_sentence(dict, &with_pack, &good).got, "郝橋");
+        assert_eq!(
+            type_sentence(dict, &with_pack, Tones::Typed, &good).got,
+            "郝橋"
+        );
 
         // 後列的主題詞庫在上面：第二個的「郝僑」勝過第一個的「郝橋」。
         let two_packs = Layers {
@@ -783,21 +851,24 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(type_sentence(dict, &two_packs, &good).got, "郝僑");
+        assert_eq!(
+            type_sentence(dict, &two_packs, Tones::Typed, &good).got,
+            "郝僑"
+        );
 
         // 同音的基礎詞「是」明顯更常用時，主題詞庫的「市」不搶首選。
         let common = Layers {
             packs: vec![layer(&[("ㄕˋ", "市")])],
             ..Default::default()
         };
-        assert_eq!(type_sentence(dict, &common, &s).got, "是");
+        assert_eq!(type_sentence(dict, &common, Tones::Typed, &s).got, "是");
 
         // 使用者層永遠在所有主題詞庫之上。
         let with_user = Layers {
             user: Some(layer(&[("ㄕˋ", "士")])),
             ..two_packs
         };
-        assert_eq!(type_sentence(dict, &with_user, &s).got, "士");
+        assert_eq!(type_sentence(dict, &with_user, Tones::Typed, &s).got, "士");
     }
 
     #[test]
@@ -805,8 +876,14 @@ mod tests {
         let bytes = dict_bytes();
         let dict = BaseDict::from_bytes(&bytes).unwrap();
         let s = sentence("b", Status::Verified, "市", "ㄕˋ");
-        assert_eq!(type_sentence(dict, &Layers::default(), &s).got, "是");
-        assert_eq!(type_sentence(dict, &user_layer_with_shi(), &s).got, "市");
+        assert_eq!(
+            type_sentence(dict, &Layers::default(), Tones::Typed, &s).got,
+            "是"
+        );
+        assert_eq!(
+            type_sentence(dict, &user_layer_with_shi(), Tones::Typed, &s).got,
+            "市"
+        );
     }
 
     /// 周邊文字提到「菜」時挑「市」，否則維持 n-gram 首選。
@@ -839,8 +916,14 @@ mod tests {
         let mut with_text = sentence("b", Status::Verified, "市", "ㄕˋ");
         with_text.surrounding = "買菜".into();
         let without = sentence("c", Status::Verified, "是", "ㄕˋ");
-        assert_eq!(type_sentence(dict, &layers, &with_text).got, "市");
-        assert_eq!(type_sentence(dict, &layers, &without).got, "是");
+        assert_eq!(
+            type_sentence(dict, &layers, Tones::Typed, &with_text).got,
+            "市"
+        );
+        assert_eq!(
+            type_sentence(dict, &layers, Tones::Typed, &without).got,
+            "是"
+        );
 
         // 同一份評測句分開報告：拿掉周邊文字後「市」打不對，其他句不受影響。
         let (bare, context) = run_context(dict, &layers, &[with_text, without]);
@@ -858,7 +941,7 @@ mod tests {
         let s = sentence("b", Status::Verified, "市", "ㄕˋ");
         let before = layers.user.as_ref().unwrap().as_ref().clone();
         for _ in 0..3 {
-            assert_eq!(type_sentence(dict, &layers, &s).got, "市");
+            assert_eq!(type_sentence(dict, &layers, Tones::Typed, &s).got, "市");
         }
         assert_eq!(layers.user.as_ref().unwrap().as_ref(), &before);
     }
@@ -920,5 +1003,23 @@ mod tests {
             &[sentence("b", Status::Verified, "市", "ㄕˋ")],
         );
         assert!(regressions(&before, &after).is_empty());
+    }
+
+    #[test]
+    fn sentences_typed_without_tones_need_tone_guessing() {
+        let mut b = DictBuilder::new();
+        b.add_phrase("好", &syl("ㄏㄠˇ"), -2.4, Variant::Primary);
+        b.add_phrase("市", &syl("ㄕˋ"), -3.5, Variant::Primary);
+        let bytes = b.build();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let s = sentence("a", Status::Verified, "好市", "ㄏㄠˇ ㄕˋ");
+        let strict = EngineConfig::parse(r#"{"strict_tones": true}"#).unwrap();
+        let strict = strict.load_layers().unwrap();
+        for tones in [Tones::Space, Tones::Omitted] {
+            let guessed = type_sentence(dict, &Layers::default(), tones, &s);
+            assert_eq!(guessed.got, "好市", "{tones:?}");
+            assert_ne!(type_sentence(dict, &strict, tones, &s).got, "好市");
+        }
+        assert_eq!(type_sentence(dict, &strict, Tones::Typed, &s).got, "好市");
     }
 }

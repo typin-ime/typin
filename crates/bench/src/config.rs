@@ -15,11 +15,16 @@
 //! }
 //! ```
 //!
-//! 之後的選項（容錯開關、是否讀周邊文字等）在功能完成時以新欄位加入；
-//! 每句的周邊文字屬於評測句本身（上下文評測集），不放在組態裡。
+//! `surrounding` 指向每句的周邊文字檔：每行是「句子編號、Tab、游標前的文字」，空行與 `#` 開頭的行
+//! 略過，沒有列出的句子就沒有周邊文字。同一份評測句用有、無這個欄位的兩份組態各跑一次，
+//! 就能比較周邊文字的效果。
+//!
+//! 之後的選項（容錯開關等）在功能完成時以新欄位加入。
 
-use ime_core::{Syllable, UserDict, UserDictData};
+use ime_core::gold::Sentence;
+use ime_core::{Reranker, Syllable, UserDict, UserDictData};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// 一份引擎組態，存進評測結果裡，事後看得出分數是在什麼組態下量的。
@@ -39,6 +44,9 @@ pub struct EngineConfig {
     /// 使用者層的狀態：`ime-learn` 格式的使用者詞庫檔。評測期間唯讀，每一句都從同一個狀態開始。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_dict: Option<String>,
+    /// 每句的周邊文字檔（格式見模組說明）；省略時每一句都沒有周邊文字。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surrounding: Option<String>,
 }
 
 impl EngineConfig {
@@ -78,8 +86,36 @@ impl EngineConfig {
             .map(|path| load_layer_file(path))
             .collect::<Result<_, _>>()?;
         let user = self.user_dict.as_deref().map(load_layer_file).transpose()?;
-        Ok(Layers { packs, user })
+        let surrounding = match &self.surrounding {
+            Some(path) => load_surrounding(path)?,
+            None => HashMap::new(),
+        };
+        Ok(Layers {
+            packs,
+            user,
+            surrounding,
+            reranker: None,
+        })
     }
+}
+
+/// 讀每句的周邊文字檔：句子編號 → 游標前的文字。
+fn load_surrounding(path: &str) -> Result<HashMap<String, String>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut map = HashMap::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let error = |message: &str| format!("{path}: line {}: {message}", i + 1);
+        let (id, before) = line
+            .split_once('\t')
+            .ok_or_else(|| error("expected id<TAB>text"))?;
+        if map.insert(id.to_owned(), before.to_owned()).is_some() {
+            return Err(error(&format!("duplicate id {id}")));
+        }
+    }
+    Ok(map)
 }
 
 /// 讀一個主題詞庫或使用者層檔（兩者目前都用 `ime-learn` 的使用者詞庫格式，ADR 0012）。
@@ -98,6 +134,21 @@ pub struct Layers {
     pub packs: Vec<Arc<UserDictData>>,
     /// 使用者層的快照；`None` 等於空的使用者層（`Composer::new` 的預設）。
     pub user: Option<Arc<UserDictData>>,
+    /// 句子編號 → 周邊文字；沒有列出的句子沒有周邊文字。
+    pub surrounding: HashMap<String, String>,
+    /// 重排器；`None` 等於不重排（`Composer::new` 的預設）。
+    pub reranker: Option<Arc<dyn Reranker>>,
+}
+
+impl Layers {
+    /// 周邊文字檔裡有幾個編號對不上 `sentences`；多半是檔案拿錯或編號打錯。
+    pub fn unknown_surrounding_ids(&self, sentences: &[Sentence]) -> usize {
+        let known: HashSet<&str> = sentences.iter().map(|s| s.id.as_str()).collect();
+        self.surrounding
+            .keys()
+            .filter(|id| !known.contains(id.as_str()))
+            .count()
+    }
 }
 
 /// 評測用的唯讀使用者層：組字狀態機看得到快照，但寫入一律忽略，
@@ -222,6 +273,29 @@ mod tests {
         let shi: Vec<Syllable> = vec!["ㄕˋ".parse().unwrap()];
         assert_eq!(user.phrases(&shi), ["市"]);
         assert!(user.is_hidden(&shi, "是"));
+    }
+
+    #[test]
+    fn loads_surrounding_text_per_sentence() {
+        let load = |tag: &str, text: &str| {
+            let path = temp_file(tag, text);
+            let c = EngineConfig {
+                surrounding: Some(path.display().to_string()),
+                ..Default::default()
+            };
+            let layers = c.load_layers();
+            std::fs::remove_file(&path).unwrap();
+            layers
+        };
+        let layers = load("surrounding", "# 說明\n\na\t昨天下雨，\nb\t\n").unwrap();
+        assert_eq!(layers.surrounding["a"], "昨天下雨，");
+        assert_eq!(layers.surrounding["b"], "");
+        assert_eq!(layers.surrounding.len(), 2);
+        let sentences = ime_core::gold::parse("a\tauto\t是\tㄕˋ\ttest").unwrap();
+        assert_eq!(layers.unknown_surrounding_ids(&sentences), 1, "b");
+        assert!(load("surrounding-tab", "a 昨天\n").is_err());
+        let err = load("surrounding-dup", "a\t一\na\t二\n").unwrap_err();
+        assert!(err.contains("line 2"), "{err}");
     }
 
     #[test]

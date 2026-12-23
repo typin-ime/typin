@@ -18,12 +18,16 @@
 //! 候選的範圍：游標在句中時是「從游標開始的詞」，游標在句尾時是「在句尾結束的詞」，
 //! 剛打完字直接按方向鍵下就能改最後一個詞。長詞在前，同長度依分數排序。
 //! 候選窗開著時，與選字無關的鍵會先關掉候選窗，再照一般方式處理。
+//!
+//! 整句首選先由 n-gram 決定，再交給 [`Reranker`] 對照周邊文字重排。周邊文字由平台殼在開始
+//! 組字之前設定，只活到這次組字結束（送出、清空、刪空或重置）。
 
 use std::sync::Arc;
 
 use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Segment, phrase_score};
 use crate::dict::Dictionary;
 use crate::keyboard::{KeyResult, SyllableEditor};
+use crate::rerank::{self, NoopReranker, Reranker};
 use crate::syllable::Syllable;
 use crate::symbols::SymbolTable;
 use crate::user_dict::{DictLayers, LayeredDict, NoopUserDict, UserDict, UserDictData};
@@ -262,10 +266,15 @@ pub struct Composer<D> {
     packs: Vec<Arc<UserDictData>>,
     /// 使用者層，疊在所有主題詞庫之上（ADR 0006）。
     user_dict: Arc<dyn UserDict>,
+    reranker: Arc<dyn Reranker>,
+    /// 組字區之前已存在的文字；只在記憶體，組字結束就丟掉（GLOSSARY「周邊文字」）。
+    surrounding: String,
     editor: SyllableEditor,
     lattice: Lattice,
-    /// 目前的整句首選，每次網格改變後重新取出。
+    /// 目前顯示的整句，每次網格改變後重設為首選。
     segments: Vec<Segment>,
+    /// Tab 輪替中記住的首選；`alternative` 為 0 時沒有意義。
+    first_choice: Vec<Segment>,
     /// 游標位置，以音節計（0 = 最前面，`lattice.len()` = 最後面）。
     cursor: usize,
     /// 開著的候選窗（一般選字或符號表）。
@@ -293,9 +302,12 @@ impl<D: Dictionary> Composer<D> {
             symbols,
             packs: Vec::new(),
             user_dict,
+            reranker: Arc::new(NoopReranker),
+            surrounding: String::new(),
             editor: SyllableEditor::new(),
             lattice: Lattice::new(),
             segments: Vec::new(),
+            first_choice: Vec::new(),
             cursor: 0,
             picker: None,
             alternative: 0,
@@ -305,6 +317,17 @@ impl<D: Dictionary> Composer<D> {
     pub fn with_user_dict(mut self, user_dict: Arc<dyn UserDict>) -> Self {
         self.user_dict = user_dict;
         self
+    }
+
+    pub fn with_reranker(mut self, reranker: Arc<dyn Reranker>) -> Self {
+        self.reranker = reranker;
+        self
+    }
+
+    /// 設定游標前已存在的文字，供重排使用。平台殼在開始組字的那個按鍵之前呼叫；
+    /// 宿主不提供時給空字串或不呼叫。組字結束就清掉，下一次組字要重新設定。
+    pub fn set_surrounding_text(&mut self, text: &str) {
+        self.surrounding = rerank::nearest(text).to_owned();
     }
 
     /// 在目前最上面的主題詞庫之上再掛一層主題詞庫；使用者層永遠在所有主題詞庫之上。
@@ -475,6 +498,7 @@ impl<D: Dictionary> Composer<D> {
                     self.lattice.remove(&dict, self.cursor);
                     self.refresh();
                 }
+                self.forget_surrounding_if_empty();
                 self.snapshot()
             }
             Key::Delete => {
@@ -482,6 +506,7 @@ impl<D: Dictionary> Composer<D> {
                 if self.lattice.remove(&dict, self.cursor).is_some() {
                     self.refresh();
                 }
+                self.forget_surrounding_if_empty();
                 self.snapshot()
             }
             Key::Esc => {
@@ -769,8 +794,11 @@ impl<D: Dictionary> Composer<D> {
 
     /// 換成下一個最佳整句；固定段落維持不變（解碼器的硬限制）。
     fn next_alternative(&mut self) {
-        let best = self.lattice.best();
-        let best_text: String = best.iter().map(|s| s.text.as_str()).collect();
+        if self.alternative == 0 {
+            self.first_choice = self.segments.clone();
+        }
+        let best = self.first_choice.clone();
+        let best_text = segments_text(&best);
         let mut alternatives = vec![best];
         let dict = LayeredDict::stacked(&self.dict, self.layers());
         for h in self.lattice.n_best(&dict, MAX_ALTERNATIVES) {
@@ -847,7 +875,7 @@ impl<D: Dictionary> Composer<D> {
     }
 
     fn commit_all(&mut self) -> Vec<Effect> {
-        let text: String = self.segments.iter().map(|s| s.text.as_str()).collect();
+        let text = segments_text(&self.segments);
         self.clear();
         let mut effects = Vec::new();
         if !text.is_empty() {
@@ -858,7 +886,7 @@ impl<D: Dictionary> Composer<D> {
     }
 
     fn commit_with(&mut self, tail: char) -> Vec<Effect> {
-        let mut text: String = self.segments.iter().map(|s| s.text.as_str()).collect();
+        let mut text = segments_text(&self.segments);
         text.push(tail);
         self.clear();
         let mut effects = vec![Effect::Commit(text)];
@@ -868,6 +896,9 @@ impl<D: Dictionary> Composer<D> {
 
     fn commit_first_segment(&mut self) -> Effect {
         let first = self.segments.remove(0);
+        // 送出的這段現在就在組字區前面，接著的重排要看得到它。
+        let before = std::mem::take(&mut self.surrounding) + &first.text;
+        self.set_surrounding_text(&before);
         let dict = LayeredDict::stacked(&self.dict, self.layers());
         self.lattice.drain_front(&dict, first.syllables);
         self.cursor = self.cursor.saturating_sub(first.syllables);
@@ -875,18 +906,51 @@ impl<D: Dictionary> Composer<D> {
         Effect::Commit(first.text)
     }
 
+    /// 組字區被逐格刪空也算組字結束。
+    fn forget_surrounding_if_empty(&mut self) {
+        if self.is_empty() {
+            self.surrounding.clear();
+        }
+    }
+
     fn clear(&mut self) {
         self.editor = SyllableEditor::new();
         self.lattice.clear();
         self.segments.clear();
+        self.first_choice.clear();
+        self.surrounding.clear();
         self.cursor = 0;
         self.picker = None;
         self.alternative = 0;
     }
 
     fn refresh(&mut self) {
-        self.segments = self.lattice.best();
+        self.segments = self.best_sentence();
         self.alternative = 0;
+    }
+
+    /// 整句首選：n-gram 首選，重排器有意見時改用它挑的那句。
+    fn best_sentence(&self) -> Vec<Segment> {
+        let best = self.lattice.best();
+        let n = self.reranker.n_best();
+        if n < 2 || best.is_empty() {
+            return best;
+        }
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
+        let mut candidates = self.lattice.n_best(&dict, n);
+        // 同分時 N-best 的順序可能和 Viterbi 不同；第一句一律是 n-gram 首選。
+        let best_text = segments_text(&best);
+        let Some(at) = candidates.iter().position(|h| h.text() == best_text) else {
+            return best;
+        };
+        candidates[..=at].rotate_right(1);
+        if candidates.len() < 2 {
+            return best;
+        }
+        match self.reranker.rerank(&self.surrounding, &candidates) {
+            Some(i) if i > 0 && i < candidates.len() => candidates.swap_remove(i).segments,
+            _ => best,
+        }
     }
 
     fn picker_list(&self) -> Option<CandidateList> {
@@ -965,6 +1029,10 @@ impl<D: Dictionary> Composer<D> {
         }
         effects
     }
+}
+
+fn segments_text(segments: &[Segment]) -> String {
+    segments.iter().map(|s| s.text.as_str()).collect()
 }
 
 fn add_phrase_length(event: KeyEvent) -> Option<usize> {
@@ -1119,6 +1187,162 @@ mod tests {
         KeyEvent {
             ctrl: true,
             ..KeyEvent::plain(Key::Char(c))
+        }
+    }
+
+    /// 假的重排器：記下收到的周邊文字與候選句，挑出文字等於 `pick` 的那句。
+    #[derive(Debug, Default)]
+    struct FakeReranker {
+        pick: &'static str,
+        seen: std::sync::Mutex<Vec<(String, Vec<String>)>>,
+    }
+
+    impl FakeReranker {
+        fn picking(pick: &'static str) -> Arc<Self> {
+            Arc::new(Self {
+                pick,
+                ..Default::default()
+            })
+        }
+
+        /// 最近一次收到的周邊文字與候選句。
+        fn last(&self) -> (String, Vec<String>) {
+            self.seen.lock().unwrap().last().cloned().unwrap()
+        }
+    }
+
+    impl Reranker for FakeReranker {
+        fn n_best(&self) -> usize {
+            10
+        }
+
+        fn rerank(
+            &self,
+            surrounding: &str,
+            candidates: &[crate::decoder::Hypothesis],
+        ) -> Option<usize> {
+            let texts: Vec<String> = candidates.iter().map(|h| h.text()).collect();
+            let picked = texts.iter().position(|t| t == self.pick);
+            self.seen
+                .lock()
+                .unwrap()
+                .push((surrounding.to_owned(), texts));
+            picked
+        }
+    }
+
+    #[test]
+    fn reranker_reads_surrounding_text_and_picks_the_first_choice() {
+        let bytes = dict_bytes();
+        let fake = FakeReranker::picking("事");
+        let mut c =
+            Composer::new(BaseDict::from_bytes(&bytes).unwrap()).with_reranker(fake.clone());
+        c.set_surrounding_text("今天沒什麼");
+        assert_eq!(preedit(&press(&mut c, "g4")).text(), "事");
+        let (surrounding, candidates) = fake.last();
+        assert_eq!(surrounding, "今天沒什麼");
+        assert_eq!(candidates[..2], ["是", "市"], "n-gram order, best first");
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("事".into()));
+    }
+
+    #[test]
+    fn surrounding_text_lives_for_one_composition() {
+        let bytes = dict_bytes();
+        let fake = FakeReranker::picking("");
+        let mut c =
+            Composer::new(BaseDict::from_bytes(&bytes).unwrap()).with_reranker(fake.clone());
+        let finish: [fn(&mut Composer<BaseDict<'_>>); 5] = [
+            |c| drop(c.key(Key::Enter)),
+            |c| drop(c.key(Key::Esc)),
+            |c| c.reset(),
+            |c| {
+                c.key(Key::Backspace);
+                c.key(Key::Backspace);
+            },
+            |c| {
+                c.key(Key::Home);
+                c.key(Key::Delete);
+                c.key(Key::Delete);
+            },
+        ];
+        for end in finish {
+            c.set_surrounding_text("前文");
+            press(&mut c, "g4g4");
+            assert_eq!(fake.last().0, "前文", "kept while composing");
+            end(&mut c);
+            press(&mut c, "g4");
+            assert_eq!(fake.last().0, "", "forgotten afterwards");
+            c.reset();
+        }
+    }
+
+    #[test]
+    fn only_the_surrounding_text_nearest_the_cursor_is_kept() {
+        let bytes = dict_bytes();
+        let fake = FakeReranker::picking("");
+        let mut c =
+            Composer::new(BaseDict::from_bytes(&bytes).unwrap()).with_reranker(fake.clone());
+        c.set_surrounding_text(&format!(
+            "遠{}近",
+            "𠀀".repeat(rerank::MAX_SURROUNDING_CHARS)
+        ));
+        press(&mut c, "g4");
+        let seen = fake.last().0;
+        assert_eq!(seen.chars().count(), rerank::MAX_SURROUNDING_CHARS);
+        assert!(seen.ends_with("𠀀近") && !seen.contains('遠'));
+    }
+
+    #[test]
+    fn overflowing_segments_become_surrounding_text() {
+        let bytes = dict_bytes();
+        let fake = FakeReranker::picking("");
+        let mut c =
+            Composer::new(BaseDict::from_bytes(&bytes).unwrap()).with_reranker(fake.clone());
+        c.set_surrounding_text("前文");
+        press(&mut c, &"g4".repeat(MAX_SYLLABLES + 1));
+        assert_eq!(fake.last().0, "前文是");
+    }
+
+    #[test]
+    fn tab_cycles_from_the_reranked_first_choice_and_back() {
+        let bytes = dict_bytes();
+        let fake = FakeReranker::picking("市");
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap()).with_reranker(fake);
+        assert_eq!(preedit(&press(&mut c, "g4")).text(), "市");
+        let mut seen = vec!["市".to_owned()];
+        for _ in 1..MAX_ALTERNATIVES {
+            seen.push(preedit(&c.key(Key::Tab)).text());
+        }
+        assert_eq!(seen[1], "是", "the n-gram best is the next alternative");
+        let unique: std::collections::HashSet<_> = seen.iter().collect();
+        assert_eq!(unique.len(), MAX_ALTERNATIVES, "{seen:?}");
+        assert_eq!(preedit(&c.key(Key::Tab)).text(), "市", "wraps around");
+    }
+
+    #[test]
+    fn reranking_never_overrides_a_pinned_choice() {
+        let bytes = dict_bytes();
+        let fake = FakeReranker::picking("市場");
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap()).with_reranker(fake);
+        press(&mut c, "g4t;3");
+        c.key(Key::Home);
+        c.key(Key::Down);
+        // 候選第一個是「是」。
+        assert_eq!(preedit(&c.key(Key::Char('1'))).text(), "是場");
+    }
+
+    #[test]
+    fn without_a_reranker_surrounding_text_changes_nothing() {
+        let bytes = dict_bytes();
+        let mut plain = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        let mut with_text = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        with_text.set_surrounding_text("去菜市場買");
+        for k in "g4t;3su3cl3"
+            .chars()
+            .map(Key::Char)
+            .chain([Key::Tab, Key::Enter])
+        {
+            assert_eq!(plain.key(k), with_text.key(k));
         }
     }
 

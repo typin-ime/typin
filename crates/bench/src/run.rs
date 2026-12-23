@@ -124,6 +124,12 @@ pub fn type_sentence<D: Dictionary + Copy>(
     if let Some(user) = &layers.user {
         composer = composer.with_user_dict(Arc::new(FrozenUserDict(Arc::clone(user))));
     }
+    if let Some(reranker) = &layers.reranker {
+        composer = composer.with_reranker(Arc::clone(reranker));
+    }
+    if let Some(text) = layers.surrounding.get(&sentence.id) {
+        composer.set_surrounding_text(text);
+    }
     let keys: String = sentence.syllables.iter().map(daqian_keys).collect();
     let events = keys
         .chars()
@@ -787,6 +793,40 @@ mod tests {
         let s = sentence("b", Status::Verified, "市", "ㄕˋ");
         assert_eq!(type_sentence(dict, &Layers::default(), &s).got, "是");
         assert_eq!(type_sentence(dict, &user_layer_with_shi(), &s).got, "市");
+    }
+
+    /// 周邊文字提到「菜」時挑「市」，否則維持 n-gram 首選。
+    #[derive(Debug)]
+    struct MarketReranker;
+
+    impl ime_core::Reranker for MarketReranker {
+        fn n_best(&self) -> usize {
+            5
+        }
+
+        fn rerank(
+            &self,
+            surrounding: &str,
+            candidates: &[ime_core::decoder::Hypothesis],
+        ) -> Option<usize> {
+            let wanted = surrounding.contains('菜');
+            candidates.iter().position(|h| wanted && h.text() == "市")
+        }
+    }
+
+    #[test]
+    fn each_sentence_is_typed_after_its_own_surrounding_text() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let layers = Layers {
+            surrounding: [("b".to_owned(), "買菜".to_owned())].into(),
+            reranker: Some(Arc::new(MarketReranker)),
+            ..Default::default()
+        };
+        let with_text = sentence("b", Status::Verified, "市", "ㄕˋ");
+        let without = sentence("c", Status::Verified, "是", "ㄕˋ");
+        assert_eq!(type_sentence(dict, &layers, &with_text).got, "市");
+        assert_eq!(type_sentence(dict, &layers, &without).got, "是");
     }
 
     #[test]

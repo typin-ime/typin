@@ -120,6 +120,10 @@ fn bench_config(
     let effective = config.as_ref().unwrap_or(&default);
     let dict_path = effective.dict_path(dict_flag).to_owned();
     let layers = effective.load_layers()?;
+    let unknown = layers.unknown_surrounding_ids(sentences);
+    if unknown > 0 {
+        eprintln!("警告：周邊文字檔有 {unknown} 個句子編號不在這次的評測句裡");
+    }
     let map = map_dict(&dict_path)?;
     let dict = BaseDict::from_bytes(&map)?;
 

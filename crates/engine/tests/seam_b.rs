@@ -80,15 +80,19 @@ impl Drop for Engine {
 }
 
 fn spawn(dict: &Path, user_dict: &Path, pipe: &str) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_ime-engine"))
+    command(dict, user_dict, pipe).spawn().unwrap()
+}
+
+fn command(dict: &Path, user_dict: &Path, pipe: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ime-engine"));
+    command
         .arg("--dict")
         .arg(dict)
         .arg("--user-dict")
         .arg(user_dict)
         .arg("--pipe")
-        .arg(pipe)
-        .spawn()
-        .unwrap()
+        .arg(pipe);
+    command
 }
 
 fn key(c: &mut Client, key: Key) -> Vec<Effect> {
@@ -243,6 +247,78 @@ fn clients_are_served_concurrently() {
     assert_eq!(type_sentence(&mut a, "u3cl3"), "你好");
     drop(engine);
     let _ = std::fs::remove_file(dict);
+}
+
+#[test]
+fn surrounding_text_is_accepted_per_context_and_never_written_down() {
+    let dict = test_dict();
+    let dir = std::env::temp_dir().join(unique("surrounding"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let user_dict = dir.join("user_dict.txt");
+    let pipe = format!(r"\\.\pipe\{}", unique("engine"));
+    let log = dir.join("engine.log");
+    let output = std::fs::File::create(&log).unwrap();
+    let child = command(&dict, &user_dict, &pipe)
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn()
+        .unwrap();
+    let engine = Engine { child, pipe };
+    let mut c = engine.session();
+    c.call(&Request::CreateContext { context: 2 }).unwrap();
+
+    let secret = "絕不落地的周邊文字";
+    for (context, text) in [(CONTEXT, secret), (2, "另一份文件")] {
+        let text = text.to_owned();
+        assert_eq!(
+            c.call(&Request::SurroundingText { context, text }).unwrap(),
+            Response::Ok
+        );
+    }
+    // 兩個情境交錯打字，各自送出自己的句子。
+    let second = |c: &mut Client, key: Key| {
+        let event = KeyEvent::plain(key);
+        c.call(&Request::Key { context: 2, event }).unwrap()
+    };
+    key(&mut c, Key::Char('s'));
+    for ch in "g4t;3".chars() {
+        second(&mut c, Key::Char(ch));
+    }
+    let unknown = Request::SurroundingText {
+        context: 9,
+        text: secret.into(),
+    };
+    assert!(matches!(c.call(&unknown).unwrap(), Response::Error(_)));
+    // 錯誤的情境編號不影響正在進行的組字；加入使用者詞庫會寫檔，周邊文字不得跟著寫進去。
+    for ch in "u3cl3".chars() {
+        key(&mut c, Key::Char(ch));
+    }
+    let add = Request::Key {
+        context: CONTEXT,
+        event: KeyEvent {
+            ctrl: true,
+            ..KeyEvent::plain(Key::Char('2'))
+        },
+    };
+    c.call(&add).unwrap();
+    let Response::Effects(effects) = second(&mut c, Key::Enter) else {
+        panic!("Enter must return effects")
+    };
+    assert_eq!(effects[0], Effect::Commit("市場".into()));
+    assert_eq!(type_sentence(&mut c, ""), "你好");
+
+    drop(engine);
+    assert!(user_dict.exists(), "the added phrase was saved");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains(secret), "{} : {text}", path.display());
+        }
+    }
+    let _ = std::fs::remove_file(dict);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn percentile(sorted: &[Duration], p: f64) -> Duration {

@@ -124,6 +124,17 @@ impl<E: Engine> Link<E> {
         }
     }
 
+    /// 把游標前的文字交給引擎，在開始組字的那個按鍵之前呼叫。沒連上時不為此重連。
+    pub fn surrounding_text(&mut self, text: String, now: Instant) {
+        if self.is_up() {
+            let req = Request::SurroundingText {
+                context: CONTEXT,
+                text,
+            };
+            self.call(&req, now);
+        }
+    }
+
     /// 告訴引擎模式切換了，回傳要套用到宿主的效果（候選窗開著時會關掉）。
     /// 沒連上時沒有組字區要處理，也不為此重連。
     pub fn mode_changed(&mut self, now: Instant) -> Vec<Effect> {
@@ -361,12 +372,13 @@ mod tests {
     }
 
     #[test]
-    fn resetting_a_disconnected_link_does_not_reconnect() {
+    fn resetting_or_sending_text_on_a_disconnected_link_does_not_reconnect() {
         let world = World::new(false);
         let t0 = Instant::now();
         let mut link = world.link(t0);
         world.up.set(true);
         link.reset(t0 + RETRY_COOLDOWN);
+        link.surrounding_text("前文".into(), t0 + RETRY_COOLDOWN);
         assert_eq!(world.opens.get(), 1);
     }
 

@@ -5,6 +5,7 @@ use std::mem::ManuallyDrop;
 use std::ops::Deref;
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
@@ -44,6 +45,7 @@ use crate::password;
 use crate::pill::Pill;
 use crate::present::{self, Bounds, Marks};
 use crate::settings;
+use crate::surrounding;
 use crate::ui_element::UiElementController;
 
 /// TSF 只在建立文字服務的那條 STA 執行緒上呼叫它，但 `windows` 要求 COM 物件是
@@ -489,6 +491,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             }
             KeyAction::Forward(event) => event,
         };
+        // 英文鍵不選字，不必讀宿主的文字。
+        if !event.english && !event.caps_lock {
+            self.send_surrounding_text(pic.as_ref());
+        }
         let effects = with(&self.state, |s| s.link.key(event, Instant::now()))?;
         settle_dropped_link(self);
         self.refresh_indicator();
@@ -603,6 +609,31 @@ impl TextService_Impl {
                 None => KeyAction::PassThrough,
             }
         })
+    }
+
+    /// 還沒開始組字時，把游標前的文字送給引擎，讓接下來這次組字的重排當作上下文。
+    /// 組字中不再讀：組字區之前的文字不會變。讀不到時送空字串，等同沒有周邊文字。
+    fn send_surrounding_text(&self, context: Option<&ITfContext>) {
+        let Some(context) = context else { return };
+        if !with(&self.composition, |c| c.is_none()).unwrap_or(false) {
+            return;
+        }
+        let Ok((client_id, true)) = with(&self.state, |s| (s.client_id, s.link.is_up())) else {
+            return;
+        };
+        let text = Rc::new(RefCell::new(String::new()));
+        let session: ITfEditSession = SurroundingSession {
+            context: Sta(context.clone()),
+            text: Sta(Rc::clone(&text)),
+        }
+        .into();
+        let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0);
+        // SAFETY: 在按鍵回呼裡可以要求同步的唯讀編輯工作階段；宿主不給時 `text` 維持空的。
+        let _ = unsafe { context.RequestEditSession(client_id, &session, flags) };
+        let text = text.take();
+        let _ = with(&self.state, |s| {
+            s.link.surrounding_text(text, Instant::now())
+        });
     }
 
     /// 焦點離開（切換視窗、分頁、欄位或輸入法）：把未送出的組字保留在原文件並結束組字、
@@ -819,6 +850,20 @@ impl ITfEditSession_Impl for PasswordSession_Impl {
         let is_pw = password::from_context(ec, &self.context) || password::from_focused_hwnd();
         self.service.set_password(is_pw);
         Ok(())
+    }
+}
+
+/// 唯讀編輯工作階段：讀取游標前的文字，放進 `text`。
+#[implement(ITfEditSession)]
+struct SurroundingSession {
+    context: Sta<ITfContext>,
+    text: Sta<Rc<RefCell<String>>>,
+}
+
+impl ITfEditSession_Impl for SurroundingSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let text = surrounding::read(ec, &self.context);
+        with(&self.text, |t| *t = text)
     }
 }
 

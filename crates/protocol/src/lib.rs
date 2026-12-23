@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -295,6 +295,12 @@ pub enum Request {
     ModeChanged {
         context: ContextId,
     },
+    /// 游標前已存在的文字（周邊文字），在開始組字的那個按鍵之前送；引擎用到這次組字結束就丟掉，
+    /// 不寫入任何檔案或紀錄。宿主不提供時送空字串。回應 [`Response::Ok`]。
+    SurroundingText {
+        context: ContextId,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,6 +369,7 @@ mod tag {
     pub const TEST_KEY: u8 = 5;
     pub const KEY: u8 = 6;
     pub const MODE_CHANGED: u8 = 7;
+    pub const SURROUNDING_TEXT: u8 = 8;
 
     pub const R_HELLO: u8 = 101;
     pub const R_OK: u8 = 102;
@@ -410,6 +417,11 @@ pub fn encode_request(req: &Request) -> Vec<u8> {
             w.push(tag::MODE_CHANGED);
             put_u32(&mut w, *context);
         }
+        Request::SurroundingText { context, text } => {
+            w.push(tag::SURROUNDING_TEXT);
+            put_u32(&mut w, *context);
+            put_str(&mut w, text);
+        }
     }
     w
 }
@@ -430,6 +442,10 @@ pub fn decode_request(buf: &[u8]) -> io::Result<Request> {
             event: r.key_event()?,
         },
         tag::MODE_CHANGED => Request::ModeChanged { context: r.u32()? },
+        tag::SURROUNDING_TEXT => Request::SurroundingText {
+            context: r.u32()?,
+            text: r.string()?,
+        },
         t => return Err(invalid_owned(format!("unknown request tag {t}"))),
     };
     r.finish()?;
@@ -756,6 +772,14 @@ mod tests {
             Request::DestroyContext { context: 7 },
             Request::Reset { context: u32::MAX },
             Request::ModeChanged { context: 3 },
+            Request::SurroundingText {
+                context: 3,
+                text: "第一行\n𠀀版本".into(),
+            },
+            Request::SurroundingText {
+                context: 3,
+                text: String::new(),
+            },
             Request::TestKey { context: 1, event },
             Request::Key {
                 context: 2,

@@ -96,7 +96,8 @@ pub fn from_context(ec: u32, context: &ITfContext) -> bool {
     false
 }
 
-fn query_range(ec: u32, context: &ITfContext) -> Option<ITfRange> {
+/// 目前的選取範圍（沒有選取時是插入點）；宿主說不出來時退而用文件開頭。
+pub(crate) fn query_range(ec: u32, context: &ITfContext) -> Option<ITfRange> {
     // SAFETY: 在編輯工作階段 `ec` 之內；選取範圍用完後釋放。
     unsafe {
         let mut selection = [TF_SELECTION::default()];

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ime_core::{Composer, Dictionary, SymbolTable, UserDict};
+use ime_core::{Composer, Dictionary, Reranker, SymbolTable, UserDict};
 use ime_learn::PackStore;
 use ime_protocol::{self as proto, ContextId, Request, Response, VERSION};
 
@@ -24,6 +24,7 @@ pub struct Session<D> {
     user_dict: Arc<dyn UserDict>,
     /// 主題詞庫；每個輸入情境建立時掛上當下開啟的那些。
     packs: Arc<PackStore>,
+    reranker: Arc<dyn Reranker>,
     greeted: bool,
     contexts: HashMap<ContextId, Composer<D>>,
 }
@@ -36,6 +37,7 @@ impl<D: Dictionary + Copy> Session<D> {
             Arc::new(SymbolTable::default()),
             Arc::new(ime_core::NoopUserDict::default()),
             Arc::new(PackStore::open("no-packs-in-tests")),
+            Arc::new(ime_core::NoopReranker),
         )
     }
 
@@ -44,12 +46,14 @@ impl<D: Dictionary + Copy> Session<D> {
         symbols: Arc<SymbolTable>,
         user_dict: Arc<dyn UserDict>,
         packs: Arc<PackStore>,
+        reranker: Arc<dyn Reranker>,
     ) -> Self {
         Self {
             dict,
             symbols,
             user_dict,
             packs,
+            reranker,
             greeted: false,
             contexts: HashMap::new(),
         }
@@ -81,7 +85,8 @@ impl<D: Dictionary + Copy> Session<D> {
                     self.dict,
                     Arc::clone(&self.symbols),
                     Arc::clone(&self.user_dict),
-                );
+                )
+                .with_reranker(Arc::clone(&self.reranker));
                 for pack in self.packs.enabled() {
                     composer = composer.with_phrase_pack(pack);
                 }
@@ -117,6 +122,13 @@ impl<D: Dictionary + Copy> Session<D> {
             Request::ModeChanged { context } => match self.contexts.get_mut(&context) {
                 Some(c) => {
                     Response::Effects(c.mode_changed().into_iter().map(wire_effect).collect())
+                }
+                None => unknown(context),
+            },
+            Request::SurroundingText { context, text } => match self.contexts.get_mut(&context) {
+                Some(c) => {
+                    c.set_surrounding_text(&text);
+                    Response::Ok
                 }
                 None => unknown(context),
             },
@@ -303,6 +315,69 @@ mod tests {
             s.handle(key('[')).0,
             Response::Effects(vec![Effect::PassThrough])
         );
+    }
+
+    /// 記下每次收到的周邊文字，維持 n-gram 首選。
+    #[derive(Debug, Default)]
+    struct RecordingReranker(std::sync::Mutex<Vec<String>>);
+
+    impl Reranker for RecordingReranker {
+        fn n_best(&self) -> usize {
+            5
+        }
+
+        fn rerank(
+            &self,
+            surrounding: &str,
+            _candidates: &[ime_core::decoder::Hypothesis],
+        ) -> Option<usize> {
+            self.0.lock().unwrap().push(surrounding.to_owned());
+            None
+        }
+    }
+
+    #[test]
+    fn each_context_reranks_with_its_own_surrounding_text() {
+        let mut b = DictBuilder::new();
+        for (text, score) in [("是", -1.5), ("市", -3.5)] {
+            b.add_phrase(text, &["ㄕˋ".parse().unwrap()], score, Variant::Primary);
+        }
+        let bytes = b.build();
+        let reranker = Arc::new(RecordingReranker::default());
+        let mut s = Session::with_resources(
+            BaseDict::from_bytes(&bytes).unwrap(),
+            Arc::new(SymbolTable::default()),
+            Arc::new(ime_core::NoopUserDict::default()),
+            Arc::new(PackStore::open("no-packs-in-tests")),
+            reranker.clone(),
+        );
+        s.handle(Request::Hello { version: VERSION });
+        for (context, text) in [(1, "甲文件"), (2, "乙文件"), (3, "")] {
+            s.handle(Request::CreateContext { context });
+            let text = text.to_owned();
+            assert_eq!(
+                s.handle(Request::SurroundingText { context, text }).0,
+                Response::Ok
+            );
+        }
+        // 三個情境交錯打字。
+        for c in ['g', '4'] {
+            for context in [2, 1, 3] {
+                s.handle(Request::Key {
+                    context,
+                    event: KeyEvent::plain(Key::Char(c)),
+                });
+            }
+        }
+        assert_eq!(*reranker.0.lock().unwrap(), ["乙文件", "甲文件", ""]);
+        let unknown = Request::SurroundingText {
+            context: 9,
+            text: "秘密".into(),
+        };
+        let Response::Error(message) = s.handle(unknown).0 else {
+            panic!("unknown context must be an error")
+        };
+        assert!(!message.contains("秘密"), "never echo the text: {message}");
     }
 
     #[test]

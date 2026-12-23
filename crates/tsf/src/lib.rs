@@ -31,6 +31,8 @@ mod service;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
+mod surrounding;
+#[cfg(windows)]
 pub mod theme;
 #[cfg(windows)]
 pub mod ui_element;

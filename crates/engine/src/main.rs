@@ -146,7 +146,9 @@ fn serve(
     use session::{Flow, Session};
     use std::io::ErrorKind;
 
-    let mut session = Session::with_resources(dict, symbols, user_dict, packs);
+    // 神經重排器之後才接上；目前首選就是 n-gram 首選。
+    let reranker = std::sync::Arc::new(ime_core::NoopReranker);
+    let mut session = Session::with_resources(dict, symbols, user_dict, packs, reranker);
     loop {
         let (resp, flow) = match recv_request(&mut conn) {
             Ok(req) => session.handle(req),

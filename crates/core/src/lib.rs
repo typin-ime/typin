@@ -7,6 +7,7 @@ pub mod decoder;
 pub mod dict;
 pub mod gold;
 pub mod keyboard;
+pub mod rerank;
 pub mod syllable;
 pub mod symbols;
 pub mod user_dict;
@@ -17,6 +18,7 @@ pub use composer::{
 };
 pub use dict::{BaseDict, DictBuilder, DictError, Dictionary, Phrase, Variant, WordId};
 pub use keyboard::{KeyResult, SyllableEditor, daqian_keys};
+pub use rerank::{NoopReranker, Reranker};
 pub use syllable::{Final, Initial, Medial, ParseSyllableError, Syllable, Tone};
 pub use symbols::{SymbolCategory, SymbolError, SymbolTable};
 pub use user_dict::{LayeredDict, MemoryUserDict, NoopUserDict, UserDict, UserDictData};

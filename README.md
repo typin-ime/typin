@@ -55,6 +55,8 @@ cargo run --release -p ime-tools -- import-pack --input 我的清單.txt
 
 也可以在設定介面的「主題詞庫」頁匯入、確認注音與開關。格式與選字規則見 [docs/phrase-packs.md](docs/phrase-packs.md)。
 
+官方主題詞庫「動漫與遊戲」用 `./scripts/build-official-pack.ps1` 產生，見 [docs/official-packs.md](docs/official-packs.md)。
+
 ### 設定介面
 
 畫面是 `settings/ts` 的 TypeScript 與 `settings/web` 的 HTML/CSS，需要 Node.js：

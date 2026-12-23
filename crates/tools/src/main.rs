@@ -1,7 +1,7 @@
 //! ime-tools：資料管線 CLI。
 
-use ime_learn::{PackStore, default_user_dict_path, packs_dir_beside};
-use ime_tools::{autogold, context, g2p::G2p, import_pack, libchewing, review};
+use ime_learn::{PackStore, PhrasePack, default_user_dict_path, packs_dir_beside};
+use ime_tools::{autogold, context, g2p::G2p, import_pack, libchewing, official_pack, review};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ const USAGE: &str = "usage:
   ime-tools build-gold [--lexicon <dict/chewing_v4 資料夾>] [--corpus <Common Voice zh-TW 資料夾>] [--out <評測句檔>] [--rev <語料 commit>]
   ime-tools build-context [--lexicon <dict/chewing_v4 資料夾>] [--list <條目清單>] [--corpus <條目文字資料夾>] [--out <評測句檔>] [--per-article <每篇最多幾句>]
   ime-tools review-gold [--lexicon <dict/chewing_v4 資料夾>] [--input <自動標註集 TSV>] [--out <黃金集 TSV>] [--rejected <略過清單>] [--sample <目標句數>] [--port <埠號>]
+  ime-tools build-pack [--source <來源快照資料夾>] [--name <名稱>] [--dict <基礎詞庫檔>] [--out <主題詞庫檔>]
   ime-tools import-pack --input <文字檔、CSV 或 TSV> [--name <名稱>] [--column <欄名或第幾欄>] [--version <版本>] [--source <來源>] [--license <授權>] [--dict <基礎詞庫檔>] [--dir <主題詞庫資料夾>]
   ime-tools packs [--dir <主題詞庫資料夾>]
   ime-tools enable-pack --name <主題詞庫> [--dir <主題詞庫資料夾>]
@@ -29,6 +30,7 @@ fn main() -> ExitCode {
         Some("build-gold") => build_gold(&args[1..]),
         Some("build-context") => build_context(&args[1..]),
         Some("review-gold") => review_gold(&args[1..]),
+        Some("build-pack") => build_official_pack(&args[1..]),
         Some("import-pack") => import_personal_pack(&args[1..]),
         Some("packs") => list_packs(&args[1..]),
         Some("enable-pack") => switch_pack(&args[1..], true),
@@ -336,6 +338,54 @@ fn review_gold(args: &[String]) -> Result<(), Error> {
     println!("按 Ctrl+C 結束（每次確認皆已即時寫入磁碟）");
 
     review::serve(listener, Arc::new(Mutex::new(store)));
+    Ok(())
+}
+
+/// 由來源快照產生官方主題詞庫（ADR 0012）。
+fn build_official_pack(args: &[String]) -> Result<(), Error> {
+    let f = flags(
+        args,
+        &[
+            ("source", "data/corpora/anime-games"),
+            ("name", "動漫與遊戲"),
+            ("dict", "data/base.dict"),
+            ("out", "data/packs/anime-games.txt"),
+        ],
+    )?;
+    let snapshot = official_pack::Snapshot::load(Path::new(&f["source"]))?;
+    let dict_bytes = std::fs::read(&f["dict"]).map_err(|e| format!("{}: {e}", f["dict"]))?;
+    let g2p = G2p::from_base(&ime_core::BaseDict::from_bytes(&dict_bytes)?);
+    let build = snapshot.build(&g2p);
+
+    let out = PathBuf::from(&f["out"]);
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let pending = out.with_extension("pending.tsv");
+    let readings = out.with_extension("readings.txt");
+    let notice = out.with_extension("NOTICE.txt");
+    std::fs::write(&pending, official_pack::unconfirmed_tsv(&build.unconfirmed))?;
+    std::fs::write(&readings, official_pack::readings_report(&build.import))?;
+    std::fs::write(&notice, snapshot.notice(&f["name"], &build))?;
+    println!("收進主題詞庫 {} 個詞", build.import.words);
+    println!(
+        "待確認       {} 個名稱，不在主題詞庫裡：{}",
+        build.unconfirmed.len(),
+        pending.display()
+    );
+    println!(
+        "讀音沒有把握 {} 個詞；查不到讀音而沒收的 {} 個：{}",
+        build.import.pending.len(),
+        build.import.unreadable.len(),
+        readings.display()
+    );
+    println!("授權說明     {}", notice.display());
+    let pack = PhrasePack {
+        meta: snapshot.meta(&f["name"]),
+        data: Arc::new(build.import.data),
+    };
+    std::fs::write(&out, pack.to_text())?;
+    println!("輸出         {}", out.display());
     Ok(())
 }
 

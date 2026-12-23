@@ -203,6 +203,8 @@ cargo run --release -p ime-bench -- compare --before a.json --after b.json --out
 cargo run --release -p ime-bench -- compare --after gold/packs/gate-test.json
 ```
 
+`gold/packs/official.json` 掛上所有官方主題詞庫，是 ADR 0008 的第三道閘門。重新產生官方主題詞庫後要跑，並確認 `gold/packs/anime-games-examples.tsv` 的打字範例全對，見 [docs/official-packs.md](../docs/official-packs.md#把關)。
+
 漏調容錯預設開著，所以閘門反過來比：A 關掉、B 用預設組態。改動 `OMITTED_TONE_PENALTY` 或解碼的分數時一定要跑：
 
 ```powershell

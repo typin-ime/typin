@@ -211,6 +211,11 @@ impl G2p {
         Self::new(&entries, &unigrams, f32::MIN)
     }
 
+    /// 詞典有沒有收錄這個詞。
+    pub fn has_word(&self, text: &str) -> bool {
+        self.words.contains_key(text)
+    }
+
     /// 查詢單一漢字在詞典中的所有讀音（依常見度由高到低）。
     pub fn char_readings(&self, c: char) -> &[Syllable] {
         self.char_readings.get(&c).map_or(&[], Vec::as_slice)

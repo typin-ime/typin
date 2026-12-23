@@ -33,6 +33,7 @@ if ($Elevated) {
         $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($SettingsShortcut)
         $shortcut.TargetPath = Join-Path $InstallDir 'ime-settings.exe'
         $shortcut.Save()
+        Remove-Item $OldSettingsShortcut -ErrorAction SilentlyContinue
     }
     return
 }
@@ -53,8 +54,8 @@ Start-ElevatedSelf -Script $PSCommandPath -Arguments @('-Elevated')
 if (-not (Set-InputMethod -Install)) { throw 'InstallLayoutOrTip 失敗' }
 
 Write-Host "已安裝到 $InstallDir。"
-Write-Host '在記事本按 Win+Space 切到「Typin」即可打字；組字區按 Enter 送出。'
-Write-Host '選項與主題詞庫在開始功能表的「輸入法設定」。'
+Write-Host '在記事本按 Win+Space 切到「Typin 注音」即可打字；組字區按 Enter 送出。'
+Write-Host '選項與主題詞庫在開始功能表的「Typin 設定」。'
 
 # 剛換上新 DLL，所以現在還載著它的程式用的都是舊版（模組路徑不會因為改名而更新）。
 $stale = @(Get-StaleHosts)

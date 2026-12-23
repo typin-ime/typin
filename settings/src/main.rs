@@ -180,7 +180,7 @@ fn open(app: State<App>, target: Target) -> Result<(), String> {
         Target::DataFolder => path(app.dict.parent().unwrap_or(Path::new("."))),
         Target::UserDict if app.user_dict.exists() => path(&app.user_dict),
         Target::UserDict => {
-            Err("你還沒有加過詞。打字時按 Ctrl＋2 到 9 就能加詞，之後可以在這裡看到".into())
+            Err("還沒有自訂詞。打字時按 Ctrl＋2 到 9 就能新增，之後可以在這裡看到".into())
         }
         Target::Pack { id } => path(&packs::find(&app.store, &id).map(|p| app.store.path(&p.id))?),
         Target::Source => url(REPOSITORY),

@@ -6,7 +6,7 @@
 //! # 文字檔格式（UTF-8）
 //!
 //! ```text
-//! # Typin 使用者詞庫
+//! # Typin 注音使用者詞庫
 //! # 加入詞彙：詞彙 <空白> 音節...
 //! # 隱藏基礎詞：-詞彙 <空白> 音節...（或 - <空白> 詞彙 <空白> 音節...）
 //! 欣酷音 ㄒㄧㄣ ㄎㄨˋ ㄧㄣ
@@ -27,7 +27,7 @@ use ime_core::{Syllable, UserDict, UserDictData};
 pub use pack::{PackEntry, PackMeta, PackStore, PhrasePack, packs_dir_beside};
 
 const FILE_HEADER: &str = "\
-# Typin 使用者詞庫（UTF-8 純文字，可直接編輯與備份）\n\
+# Typin 注音使用者詞庫（UTF-8 純文字，可直接編輯與備份）\n\
 # 加入使用者詞：詞彙 音節1 音節2 ...\n\
 # 隱藏基礎詞：-詞彙 音節1 音節2 ...\n";
 

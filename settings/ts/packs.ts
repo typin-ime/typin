@@ -1,6 +1,7 @@
-// 主題詞庫頁（mockup 3d）。
+// 詞庫頁：自訂詞與主題詞庫（mockup 3d）。
 
 import { api, type Changed, type Pack, type Preview } from "./api.js";
+import { importRow, userDictRow } from "./catalog.js";
 import { confirmView } from "./confirm.js";
 import { attempt, button, count, expander, h, head, icon, toast, toggle } from "./ui.js";
 
@@ -45,7 +46,7 @@ function draw(content: HTMLElement, packs: Pack[]) {
       },
       replaced: (next) => confirm(next, reviewing),
     });
-    if (location.hash === "#packs") {
+    if (location.hash === "#lexicon") {
       content.replaceChildren(draft);
       content.scrollTop = 0;
       draft.querySelector("h1")?.focus();
@@ -65,13 +66,24 @@ function draw(content: HTMLElement, packs: Pack[]) {
   const section = h(
     "section",
     {},
-    h("h1", {}, "主題詞庫"),
-    h("h2", {}, "你匯入的"),
+    h("h1", {}, "詞庫"),
+    h(
+      "div",
+      { class: "card", id: `row-${userDictRow.id}` },
+      head(
+        userDictRow.icon,
+        userDictRow.title,
+        userDictRow.description,
+        button("開啟檔案", () => attempt(() => api.open({ kind: "userDict" })), { "aria-label": "開啟自訂詞的檔案" }),
+      ),
+    ),
+    h("h2", {}, "主題詞庫"),
+    packs.length > 0 && h("h3", {}, "已匯入"),
     ...packs.map((pack) => packCard(pack, apply, (preview) => confirm(preview, true))),
     h(
       "div",
-      { class: "card", id: "row-import" },
-      head(0xe8b5, "匯入主題詞庫", "任何文字檔或 CSV，一行一個詞；注音會自動標好，只請你確認破音字與罕用字", choose),
+      { class: "card", id: `row-${importRow.id}` },
+      head(importRow.icon, importRow.title, importRow.description, choose),
     ),
     h("p", { class: "note" }, "匯入的主題詞庫只存在這台電腦。開著的時候，裡面的詞不會搶走更常用的同音詞。"),
   );
@@ -103,14 +115,14 @@ function packCard(pack: Pack, apply: (c: Changed) => void, confirm: (p: Preview)
     ? [["讀不進來", pack.error]]
     : [
         ["詞數", count(pack.words)],
-        ["版本", pack.version || "沒有寫"],
-        ["來源", pack.source || "沒有寫"],
-        ["授權", pack.license || "沒有寫"],
+        ["版本", pack.version],
+        ["來源", pack.source],
+        ["授權", pack.license],
       ];
   const panel = h(
     "div",
     { class: "panel" },
-    h("dl", {}, ...fields.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+    h("dl", {}, ...fields.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
     h(
       "div",
       { class: "actions" },
@@ -122,6 +134,17 @@ function packCard(pack: Pack, apply: (c: Changed) => void, confirm: (p: Preview)
   const samples = pack.error
     ? h("span", { class: "error" }, icon(0xe7ba), " 檔案有錯，暫時沒有作用")
     : h("span", { class: "samples" }, ...pack.samples.map((s) => h("span", {}, s)));
+  const enabled = toggle(
+    pack.name,
+    pack.enabled,
+    async (on) => {
+      const changed = await api.setPackEnabled(pack.id, on);
+      // 清單沒有重畫過就不用重畫，開關的過渡才不會被打斷。
+      if (!enabled.isConnected) return apply(changed);
+      if (changed.warning) toast(changed.warning);
+    },
+    `on-${pack.id}`,
+  );
   return h(
     "div",
     { class: "card" },
@@ -129,7 +152,7 @@ function packCard(pack: Pack, apply: (c: Changed) => void, confirm: (p: Preview)
       0xe8a5,
       pack.name,
       samples,
-      toggle(pack.name, pack.enabled, async (on) => apply(await api.setPackEnabled(pack.id, on)), `on-${pack.id}`),
+      enabled,
       expander(
         pack.name,
         panel,

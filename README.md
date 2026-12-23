@@ -1,4 +1,4 @@
-# Typin
+# Typin 注音
 
 一個以「整句一次對」為目標、完全離線、懂上下文的注音輸入法。Windows 優先，核心以 Rust 撰寫。
 
@@ -76,11 +76,11 @@ cargo run --manifest-path settings/Cargo.toml -- --dict data/base.dict
 ./scripts/tsf-uninstall.ps1   # 取消註冊、從清單移除、刪除安裝目錄（跳一次 UAC）
 ```
 
-裝好後在記事本按 Win+Space 切到「Typin」，用大千配列打字、Enter 送出。
+裝好後在記事本按 Win+Space 切到「Typin 注音」，用大千配列打字、Enter 送出。
 第一次用時薄殼會在背景啟動 `ime-engine.exe`，之後同一個登入工作階段的所有程式共用它。
 方向鍵 ↓ 打開候選窗，數字鍵 1–0 選字，Space／PageDown 翻頁。只裝 64 位元 DLL。
 
-候選窗排列、半形標點與主題詞庫在開始功能表的「輸入法設定」裡調整。選項在切回打字的視窗時生效，主題詞庫立刻生效。
+候選窗方向、半形標點、自訂詞與主題詞庫在開始功能表的「Typin 設定」裡調整。選項在切回打字的視窗時生效，主題詞庫立刻生效。
 
 不安裝也能看候選窗長什麼樣子：`cargo run -p ime-tsf --example candidate_preview -- 1a`
 （參數是 mockup 的 frame 代碼 `1a`–`1h`，見 `docs/design/mockups/README.md`）。

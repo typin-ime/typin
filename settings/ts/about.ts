@@ -3,7 +3,8 @@
 import { api, type Subject } from "./api.js";
 import { attempt, button, h, icon, toast } from "./ui.js";
 
-const NAME = "注音輸入法（暫用名稱）";
+const NAME = "Typin 注音";
+const KEYBOARD = "大千";
 
 const promises: [string, string][] = [
   ["輸入法引擎完全不連網，沒有任何遙測", "你打的字只在這台電腦上處理"],
@@ -54,12 +55,12 @@ export async function aboutPage(content: HTMLElement) {
             "div",
             { class: "tx" },
             h("div", { class: "t1" }, NAME),
-            h("div", { class: "t2 samples" }, h("span", {}, `版本 ${version}`), h("span", {}, `基礎詞庫 ${dict}`)),
+            h("div", { class: "t2 samples" }, h("span", {}, `版本 ${version}`), h("span", {}, `基礎詞庫 ${dict}`), h("span", {}, `鍵盤配列 ${KEYBOARD}`)),
           ),
           h(
             "div",
             { class: "end" },
-            button("複製版本資訊", () => copy(`${NAME} ${version}\n基礎詞庫 ${dict}`, "已複製版本資訊"), {}, 0xe8c8),
+            button("複製版本資訊", () => copy(`${NAME} ${version}\n基礎詞庫 ${dict}\n鍵盤配列 ${KEYBOARD}`, "已複製版本資訊"), {}, 0xe8c8),
           ),
         ),
       ),

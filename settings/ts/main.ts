@@ -19,34 +19,17 @@ const rowCard = (row: Row, options: Options) =>
   h(
     "div",
     { class: "card", id: `row-${row.id}` },
-    head(row.icon, row.title, row.description, row.control?.(options) ?? h("span", { class: "soon" }, "尚未提供")),
+    head(row.icon, row.title, row.description, row.control?.(options)),
   );
 
 const sections = (page: Page, options: Options) =>
   page.sections.flatMap((s) => [s.title ? h("h2", {}, s.title) : null, ...s.rows.map((r) => rowCard(r, options))]);
 
 async function draw(page: Page) {
-  if (page.id === "packs") return packsPage(content);
+  if (page.id === "lexicon") return packsPage(content);
   if (page.id === "about") return aboutPage(content);
   const options = await api.options();
-  const status =
-    page.id === "update" &&
-    h(
-      "div",
-      { class: "card" },
-      h(
-        "div",
-        { class: "head status" },
-        icon(0xe72e),
-        h(
-          "div",
-          { class: "tx" },
-          h("div", { class: "t1" }, "輸入法現在完全不連網"),
-          h("div", { class: "t2" }, "還沒有更新功能；新版要自己下載安裝"),
-        ),
-      ),
-    );
-  content.replaceChildren(h("section", {}, h("h1", {}, page.title), status, ...sections(page, options)));
+  content.replaceChildren(h("section", {}, h("h1", {}, page.title), ...sections(page, options)));
 }
 
 const current = () => pages.find((p) => `#${p.id}` === location.hash) ?? pages[0]!;

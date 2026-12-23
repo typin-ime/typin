@@ -16,7 +16,9 @@ $Artifacts = @(
     (Join-Path $Root 'data\symbols.NOTICE.txt')
 )
 # 開始功能表裡的設定介面，所有使用者共用。
-$SettingsShortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) '輸入法設定.lnk'
+$SettingsShortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Typin 設定.lnk'
+# 定名前的捷徑，安裝與移除時一併清掉。
+$OldSettingsShortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) '輸入法設定.lnk'
 
 function Invoke-Native {
     $exe, $rest = $args

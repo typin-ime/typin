@@ -553,6 +553,7 @@ mod tests {
                 hint: String::new(),
                 start,
                 syllables,
+                demoted: false,
             }],
             selected: 0,
             page_size: 10,
@@ -619,6 +620,7 @@ mod tests {
                     hint: String::new(),
                     start,
                     syllables,
+                    demoted: false,
                 })
                 .collect(),
             selected,

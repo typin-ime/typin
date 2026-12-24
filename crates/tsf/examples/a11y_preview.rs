@@ -158,6 +158,7 @@ mod preview {
                     hint: String::new(),
                     start: 2,
                     syllables: text.chars().count() as u32,
+                    demoted: false,
                 })
                 .collect(),
             selected: 0,
@@ -180,6 +181,7 @@ mod preview {
                 hint: String::new(),
                 start: 0,
                 syllables: 0,
+                demoted: false,
             })
             .collect();
         CandidateList {

@@ -15,7 +15,7 @@ pub mod tolerance;
 pub mod user_dict;
 
 pub use composer::{
-    Candidate, CandidateLayout, CandidateList, Composer, Effect, Key, KeyEvent, Preedit,
+    Candidate, CandidateLayout, CandidateList, Composer, Effect, Key, KeyEvent, Notice, Preedit,
     PreeditSegment,
 };
 pub use dict::{BaseDict, Choice, DictBuilder, DictError, Dictionary, Phrase, Variant, WordId};

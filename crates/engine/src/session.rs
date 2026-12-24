@@ -251,6 +251,7 @@ fn wire_effect(e: ime_core::Effect) -> proto::Effect {
                     hint: c.hint,
                     start: c.start as u32,
                     syllables: c.syllables as u32,
+                    demoted: c.demoted,
                 })
                 .collect(),
             selected: list.selected as u32,
@@ -266,6 +267,12 @@ fn wire_effect(e: ime_core::Effect) -> proto::Effect {
             },
         }),
         ime_core::Effect::HideCandidates => proto::Effect::HideCandidates,
+        ime_core::Effect::Notice(notice) => proto::Effect::Notice(match notice {
+            ime_core::Notice::Rejected(word) => proto::Notice::Rejected(word),
+            ime_core::Notice::RejectedHere(word) => proto::Notice::RejectedHere(word),
+            ime_core::Notice::Restored(word) => proto::Notice::Restored(word),
+            ime_core::Notice::Removed(word) => proto::Notice::Removed(word),
+        }),
         ime_core::Effect::Commit(text) => proto::Effect::Commit(text),
         ime_core::Effect::PassThrough => proto::Effect::PassThrough,
     }

@@ -315,6 +315,7 @@ mod preview {
                 hint: String::new(),
                 start: 2,
                 syllables: t.chars().count() as u32,
+                demoted: false,
             })
             .collect();
         let list = CandidateList {

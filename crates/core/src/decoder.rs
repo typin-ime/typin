@@ -457,6 +457,11 @@ impl Lattice {
         &self.pins
     }
 
+    /// `[start, end)` 有沒有碰到固定段落。
+    pub fn has_pin(&self, start: usize, end: usize) -> bool {
+        self.pins.iter().any(|p| p.start < end && start < p.end())
+    }
+
     /// 把 `[start, start + syllables)` 固定成 `text`，取代與它重疊的固定，並重算受影響的欄。
     ///
     /// 這段音節查不到 `text`（呼叫者給錯）時不做事並回傳 `false`，以免網格斷掉。
@@ -493,6 +498,17 @@ impl Lattice {
         );
         self.rebuild_from(dict, from);
         true
+    }
+
+    /// 解除從 `start` 開始、固定成 `text` 的段落。回傳是否原本固定著。
+    pub fn unpin(&mut self, dict: &impl Dictionary, start: usize, text: &str) -> bool {
+        let before = self.pins.len();
+        self.pins.retain(|p| p.start != start || p.text != text);
+        let unpinned = self.pins.len() < before;
+        if unpinned {
+            self.rebuild_from(dict, start);
+        }
+        unpinned
     }
 
     /// 解除所有固定。
@@ -732,7 +748,7 @@ impl Lattice {
     }
 
     /// 目前最高的整句分數；沒有音節時是 0。
-    fn best_score(&self) -> f64 {
+    pub(crate) fn best_score(&self) -> f64 {
         let last = &self.nodes[self.len()];
         argmax(last).map_or(0.0, |i| last[i].best)
     }

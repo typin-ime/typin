@@ -5,6 +5,10 @@
 //! 沒按退格就送出。後者只記在使用者曾經手動選過字的地方，用來維持或推翻那個選擇；
 //! 從沒選過字的讀音不留下任何紀錄，所以檔案裡不會有使用者打過的每一句話。
 //!
+//! 在候選窗按「別再這樣選」是反過來的信號：學到的加分馬上不再作用，這個詞在這個前文之後也扣
+//! [`crate::user_dict::REJECTION_PENALTY`] 分；手動選回來就一筆勾銷。扣分和加分一樣，前文的資訊
+//! 越少門檻越高。按的那次組字不看門檻，一定立刻生效（[`crate::user_dict::DictLayers::rejected`]）。
+//!
 //! 計數有上限，每 [`HALF_LIFE_DAYS`] 天減半。學到的詞只會被拉到比最好的同音選擇高
 //! [`crate::user_dict::USER_BOOST`]，不會更高；計算在 [`crate::user_dict::LayeredDict`]。
 
@@ -18,6 +22,8 @@ pub const HALF_LIFE_DAYS: f32 = 30.0;
 pub const MAX_PICKS: f32 = 4.0;
 /// 未退格送出的計數上限。
 pub const MAX_USES: f32 = 40.0;
+/// 「別再這樣選」的計數上限。
+pub const MAX_REJECTIONS: f32 = 4.0;
 /// 未退格送出一次抵手動選字幾次。
 const USE_WEIGHT: f32 = 0.1;
 /// 證據超過門檻多少就完全採用；不到時依比例減少加分。
@@ -31,6 +37,8 @@ const RIVAL_WEIGHT: f32 = 3.0;
 const AFTER_CHARACTER: f32 = 1.0;
 /// 不管前文時，選過三次才算數。
 const ANYWHERE: f32 = 2.5;
+/// 「別再這樣選」在句首或單字之後，按過兩次才在之後的組字算數。
+const REJECTED_IN_WEAK_CONTEXT: f32 = 1.0;
 /// 手動選過的詞，證據淡到這個值以下就忘掉；還常送出的詞不會淡掉。
 const FORGET_BELOW: f32 = 0.05;
 /// 最多記幾筆偏好；超過時先丟最弱的讀音。
@@ -60,11 +68,36 @@ impl Context {
         }
     }
 
+    /// 對 `syllables` 個音節的詞，「別再這樣選」要超過多少才在之後的組字扣分；同
+    /// [`threshold`](Self::threshold)，前文的資訊越少門檻越高。單字在句首或單字之後永遠不扣分：
+    /// 不要「他」的下一句可能就要「他」。
+    fn rejection_threshold(&self, syllables: usize) -> Option<f32> {
+        let weak = match self {
+            Self::Anywhere => return None,
+            Self::Start => true,
+            Self::After(word) => word.chars().count() == 1,
+        };
+        match (weak, syllables) {
+            (false, _) => Some(0.0),
+            (true, 1) => None,
+            (true, _) => Some(REJECTED_IN_WEAK_CONTEXT),
+        }
+    }
+
     fn matches(&self, before: Option<&str>) -> bool {
         match self {
             Self::Anywhere => false,
             Self::Start => before.is_none(),
             Self::After(word) => before == Some(word.as_str()),
+        }
+    }
+
+    /// 「別再這樣選」適不適用於接在文字 `before` 之後的地方。`before` 可以是一個詞，也可以是前面
+    /// 所有的字；給後者時，在「今天」之後壓低的詞，改斷成「今／天」也算。
+    fn covers(&self, before: Option<&str>) -> bool {
+        match (self, before) {
+            (Self::After(word), Some(before)) => before.ends_with(word.as_str()),
+            _ => self.matches(before),
         }
     }
 }
@@ -78,6 +111,8 @@ pub struct Preference {
     pub picks: f32,
     /// 未退格就送出幾次。
     pub uses: f32,
+    /// 按了幾次「別再這樣選」。
+    pub rejections: f32,
     /// 最後一次更新的日子（1970-01-01 起算的天數）。
     pub day: u32,
 }
@@ -97,11 +132,32 @@ impl Preference {
         self.picks > 0.0 && self.evidence(today) >= FORGET_BELOW
     }
 
-    fn add(&mut self, picked: bool, today: u32) {
+    fn rejection(&self, today: u32) -> f32 {
+        self.rejections * self.decay(today)
+    }
+
+    /// 使用者說過別再這樣選，而且還沒淡掉。
+    fn is_rejected(&self, today: u32) -> bool {
+        self.rejection(today) >= FORGET_BELOW
+    }
+
+    /// 計數換算成今天的值。
+    fn bring_to(&mut self, today: u32) {
         let decay = self.decay(today);
-        self.picks = (self.picks * decay + f32::from(u8::from(picked))).min(MAX_PICKS);
-        self.uses = (self.uses * decay + f32::from(u8::from(!picked))).min(MAX_USES);
+        self.picks *= decay;
+        self.uses *= decay;
+        self.rejections *= decay;
         self.day = self.day.max(today);
+    }
+
+    fn add(&mut self, picked: bool, today: u32) {
+        self.bring_to(today);
+        if picked {
+            self.picks = (self.picks + 1.0).min(MAX_PICKS);
+            self.rejections = 0.0;
+        } else {
+            self.uses = (self.uses + 1.0).min(MAX_USES);
+        }
     }
 }
 
@@ -198,22 +254,82 @@ impl Learned {
                 return false;
             }
         }
-        let list = self.readings.entry(o.reading.clone()).or_default();
+        self.entry(&o.reading, &o.word, context)
+            .add(o.picked, today);
+        true
+    }
+
+    fn entry(&mut self, reading: &[Syllable], word: &str, context: Context) -> &mut Preference {
+        let list = self.readings.entry(reading.to_vec()).or_default();
         let at = list
             .iter()
-            .position(|p| p.context == context && p.word == o.word)
+            .position(|p| p.context == context && p.word == word)
             .unwrap_or_else(|| {
                 list.push(Preference {
                     context,
-                    word: o.word.clone(),
+                    word: word.to_owned(),
                     picks: 0.0,
                     uses: 0.0,
-                    day: today,
+                    rejections: 0.0,
+                    day: self.today,
                 });
                 list.len() - 1
             });
-        list[at].add(o.picked, today);
-        true
+        &mut list[at]
+    }
+
+    /// 別再這樣選：在 `contexts` 壓低 `word`。手動選過的計數留著，[`restore`](Self::restore)
+    /// 才能完全復原。
+    pub fn reject(&mut self, reading: &[Syllable], word: &str, contexts: &[Context]) -> bool {
+        let today = self.today;
+        for context in contexts {
+            let p = self.entry(reading, word, context.clone());
+            p.bring_to(today);
+            p.rejections = (p.rejections + 1.0).min(MAX_REJECTIONS);
+        }
+        if self.len() > MAX_PREFERENCES {
+            self.prune();
+        }
+        !contexts.is_empty()
+    }
+
+    /// 復原一次 [`reject`](Self::reject)；更早按的仍然算數。回傳是否原本壓低著。
+    pub fn restore(&mut self, reading: &[Syllable], word: &str, contexts: &[Context]) -> bool {
+        let Some(list) = self.readings.get_mut(reading) else {
+            return false;
+        };
+        let today = self.today;
+        let mut changed = false;
+        for p in list.iter_mut() {
+            if p.rejections > 0.0 && p.word == word && contexts.contains(&p.context) {
+                p.bring_to(today);
+                p.rejections -= 1.0;
+                if p.rejections < FORGET_BELOW {
+                    p.rejections = 0.0;
+                }
+                changed = true;
+            }
+        }
+        list.retain(|p| p.picks > 0.0 || p.uses > 0.0 || p.rejections > 0.0);
+        if list.is_empty() {
+            self.readings.remove(reading);
+        }
+        changed
+    }
+
+    /// 文字 `sent` 離開了組字區的最前面：接在它之後被壓低的詞，在最前面也壓低。
+    pub(crate) fn drop_before(&mut self, sent: &str) {
+        for list in self.readings.values_mut() {
+            let moved: Vec<Preference> = list
+                .iter()
+                .filter(|p| matches!(p.context, Context::After(_)) && p.context.covers(Some(sent)))
+                .map(|p| Preference {
+                    context: Context::Start,
+                    ..p.clone()
+                })
+                .collect();
+            list.extend(moved);
+        }
     }
 
     /// 忘記這段讀音的這個詞。回傳是否原本記得。
@@ -239,7 +355,7 @@ impl Learned {
                 .filter(|p| p.is_alive(today))
                 .map(|p| p.context.clone())
                 .collect();
-            list.retain(|p| alive.contains(&p.context));
+            list.retain(|p| p.is_rejected(today) || alive.contains(&p.context));
             !list.is_empty()
         });
         let mut total = self.len();
@@ -250,7 +366,8 @@ impl Learned {
             .readings
             .iter()
             .map(|(reading, list)| {
-                let best = list.iter().map(|p| p.evidence(today)).fold(0.0, f32::max);
+                let strength = |p: &Preference| p.evidence(today).max(p.rejection(today));
+                let best = list.iter().map(strength).fold(0.0, f32::max);
                 (best, reading.clone(), list.len())
             })
             .collect();
@@ -280,11 +397,66 @@ impl Learned {
         self.strength(reading, word, |c| c.matches(before))
     }
 
-    /// 有沒有任何前文會讓 `word` 得到加分。
+    /// 使用者說過 `word` 接在文字 `before` 之後時別再這樣選，現在還有多強（0–1）。同音詞也被
+    /// 壓低過，表示要看上下文，除非這個詞明顯更常被壓低，否則不扣分。
+    pub(crate) fn rejection(&self, before: Option<&str>, reading: &[Syllable], word: &str) -> f32 {
+        let Some(list) = self.readings.get(reading) else {
+            return 0.0;
+        };
+        let covering = |p: &&Preference| p.word == word && p.context.covers(before);
+        list.iter()
+            .filter(covering)
+            .filter(|p| p.is_rejected(self.today))
+            .filter_map(|p| {
+                let threshold = p.context.rejection_threshold(reading.len())?;
+                let rival = list
+                    .iter()
+                    .filter(|q| q.word != word && q.context == p.context)
+                    .map(|q| q.rejection(self.today))
+                    .fold(0.0, f32::max);
+                let lead = p.rejection(self.today) - rival * RIVAL_WEIGHT;
+                Some(((lead - threshold) / FULL_LEAD).clamp(0.0, 1.0))
+            })
+            .fold(0.0, f32::max)
+    }
+
+    /// 在 `contexts` 的任何一個之下，學到的偏好會替 `word` 加分。
+    pub(crate) fn prefers(&self, reading: &[Syllable], word: &str, contexts: &[Context]) -> bool {
+        contexts
+            .iter()
+            .any(|context| self.strength(reading, word, |c| c == context) > 0.0)
+    }
+
+    /// 在 `contexts` 的任何一個之下，「別再這樣選」夠強，之後的組字會替 `word` 扣分。
+    pub(crate) fn rejects(&self, reading: &[Syllable], word: &str, contexts: &[Context]) -> bool {
+        contexts.iter().any(|context| {
+            let before = match context {
+                Context::Anywhere => return false,
+                Context::Start => None,
+                Context::After(word) => Some(word.as_str()),
+            };
+            self.rejection(before, reading, word) > 0.0
+        })
+    }
+
+    /// 這次組字裡按過「別再這樣選」：不管前文多弱都算。
+    pub(crate) fn rejected_now(
+        &self,
+        before: Option<&str>,
+        reading: &[Syllable],
+        word: &str,
+    ) -> bool {
+        let list = self.readings.get(reading).into_iter().flatten();
+        list.filter(|p| p.word == word && p.rejections > 0.0)
+            .any(|p| p.context.covers(before))
+    }
+
+    /// 有沒有任何前文會讓 `word` 得到加分或扣分。
     pub(crate) fn may_have_context_bonus(&self, reading: &[Syllable], word: &str) -> bool {
         self.readings.get(reading).is_some_and(|list| {
             list.iter()
-                .any(|p| p.context != Context::Anywhere && p.picks > 0.0 && p.word == word)
+                .filter(|p| p.context != Context::Anywhere && p.word == word)
+                .any(|p| p.picks > 0.0 || p.rejections > 0.0)
         })
     }
 
@@ -308,7 +480,8 @@ impl Learned {
         lead.map_or(0.0, |(lead, _)| lead.max(0.0))
     }
 
-    /// `word` 的證據減去最強的同音詞，以及對應的前文。沒有手動選過就是 `None`。
+    /// `word` 的證據減去最強的同音詞，以及對應的前文。沒有手動選過就是 `None`；
+    /// 說過「別再這樣選」的詞不算。
     fn lead(
         &self,
         reading: &[Syllable],
@@ -318,7 +491,8 @@ impl Learned {
         let list = self.readings.get(reading)?;
         let mut own = None;
         let mut rival = 0.0f32;
-        for p in list.iter().filter(|p| applies(&p.context)) {
+        let considered = |p: &&Preference| applies(&p.context) && !p.is_rejected(self.today);
+        for p in list.iter().filter(considered) {
             if p.word != word {
                 rival = rival.max(p.evidence(self.today));
             } else if p.is_alive(self.today) {

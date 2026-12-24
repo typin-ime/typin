@@ -9,16 +9,16 @@
 
 use std::sync::Mutex;
 
-use ime_protocol::{CandidateLayout, CandidateList, Preedit};
+use ime_protocol::{CandidateLayout, CandidateList, Notice, Preedit};
 use windows::Win32::Foundation::{HWND, S_OK, VARIANT_BOOL};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4};
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, IRawElementProviderSimple_Impl, NotificationKind_ActionCompleted,
-    NotificationProcessing_MostRecent, Polite, ProviderOptions, ProviderOptions_ServerSideProvider,
-    ProviderOptions_UseComThreading, UIA_ControlTypePropertyId, UIA_IsContentElementPropertyId,
-    UIA_IsControlElementPropertyId, UIA_ListControlTypeId, UIA_LiveSettingPropertyId,
-    UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UiaClientsAreListening,
-    UiaHostProviderFromHwnd, UiaRaiseNotificationEvent,
+    NotificationProcessing, NotificationProcessing_ImportantAll, NotificationProcessing_MostRecent,
+    Polite, ProviderOptions, ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
+    UIA_ControlTypePropertyId, UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId,
+    UIA_ListControlTypeId, UIA_LiveSettingPropertyId, UIA_NamePropertyId, UIA_PATTERN_ID,
+    UIA_PROPERTY_ID, UiaClientsAreListening, UiaHostProviderFromHwnd, UiaRaiseNotificationEvent,
 };
 use windows_core::{BSTR, ComObject, Error, IUnknown, Result, implement};
 
@@ -38,6 +38,8 @@ pub fn candidate_announcement(list: &CandidateList) -> Option<String> {
     let text = if matches!(list.layout, CandidateLayout::SymbolCategories) && !item.hint.is_empty()
     {
         format!("{} {}", item.text, item.hint)
+    } else if item.demoted {
+        format!("{}，不再優先選", item.text)
     } else {
         item.text.clone()
     };
@@ -47,6 +49,16 @@ pub fn candidate_announcement(list: &CandidateList) -> Option<String> {
         ))
     } else {
         Some(format!("{prefix}第 {pos} 項，{text}"))
+    }
+}
+
+/// 在候選窗按 Shift+Delete 之後，螢幕報讀器朗讀的結果（mockup 2d）。
+pub fn notice_announcement(notice: &Notice) -> String {
+    match notice {
+        Notice::Rejected(word) => format!("{word}，不再優先選"),
+        Notice::RejectedHere(word) => format!("{word}，這一句不選"),
+        Notice::Restored(word) => format!("{word}，已復原"),
+        Notice::Removed(word) => format!("{word}，已刪除你加的詞"),
     }
 }
 
@@ -141,7 +153,12 @@ impl Announcer {
             return;
         }
         self.last_candidate = Some(text.clone());
-        raise_notification(provider, &text, "TypinCandidate");
+        raise_notification(
+            provider,
+            &text,
+            "TypinCandidate",
+            NotificationProcessing_MostRecent,
+        );
     }
 
     pub fn announce_preedit(
@@ -157,7 +174,22 @@ impl Announcer {
             return;
         }
         self.last_preedit = Some(text.clone());
-        raise_notification(provider, &text, "TypinPreedit");
+        raise_notification(
+            provider,
+            &text,
+            "TypinPreedit",
+            NotificationProcessing_MostRecent,
+        );
+    }
+
+    pub fn announce_notice(&self, provider: &ComObject<CandidateUiaProvider>, notice: &Notice) {
+        // 緊接著就會朗讀新的選取項；這一句不能被它蓋掉。
+        raise_notification(
+            provider,
+            &notice_announcement(notice),
+            "TypinNotice",
+            NotificationProcessing_ImportantAll,
+        );
     }
 
     pub fn clear_candidate(&mut self) {
@@ -169,7 +201,12 @@ impl Announcer {
     }
 }
 
-fn raise_notification(provider: &ComObject<CandidateUiaProvider>, text: &str, activity_id: &str) {
+fn raise_notification(
+    provider: &ComObject<CandidateUiaProvider>,
+    text: &str,
+    activity_id: &str,
+    processing: NotificationProcessing,
+) {
     // SAFETY: 無前置條件；沒有 UIA 用戶端監聽時直接略過以維持零額外延遲。
     if !unsafe { UiaClientsAreListening().as_bool() } {
         return;
@@ -180,7 +217,7 @@ fn raise_notification(provider: &ComObject<CandidateUiaProvider>, text: &str, ac
         UiaRaiseNotificationEvent(
             &iface,
             NotificationKind_ActionCompleted,
-            NotificationProcessing_MostRecent,
+            processing,
             &BSTR::from(text),
             &BSTR::from(activity_id),
         )
@@ -233,6 +270,7 @@ mod tests {
                 hint: String::new(),
                 start: 0,
                 syllables: 2,
+                demoted: false,
             })
             .collect();
         let list = CandidateList {
@@ -255,6 +293,7 @@ mod tests {
                 hint: String::new(),
                 start: 0,
                 syllables: 0,
+                demoted: false,
             }],
             selected: 0,
             page_size: 10,
@@ -265,6 +304,36 @@ mod tests {
         assert_eq!(
             candidate_announcement(&list).as_deref(),
             Some("箭頭，第 1 項，→")
+        );
+    }
+
+    #[test]
+    fn rejected_words_are_announced() {
+        let word = "坂本".to_owned();
+        for (notice, text) in [
+            (Notice::Rejected(word.clone()), "坂本，不再優先選"),
+            (Notice::RejectedHere(word.clone()), "坂本，這一句不選"),
+            (Notice::Restored(word.clone()), "坂本，已復原"),
+            (Notice::Removed(word.clone()), "坂本，已刪除你加的詞"),
+        ] {
+            assert_eq!(notice_announcement(&notice), text);
+        }
+        // 移回被壓低的候選時也聽得出來。
+        let list = CandidateList {
+            items: vec![Candidate {
+                text: word,
+                hint: String::new(),
+                start: 0,
+                syllables: 2,
+                demoted: true,
+            }],
+            selected: 0,
+            page_size: 10,
+            layout: CandidateLayout::Words,
+        };
+        assert_eq!(
+            candidate_announcement(&list).as_deref(),
+            Some("第 1 項，坂本，不再優先選")
         );
     }
 

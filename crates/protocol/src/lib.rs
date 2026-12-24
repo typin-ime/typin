@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -211,6 +211,8 @@ pub struct Candidate {
     pub hint: String,
     pub start: u32,
     pub syllables: u32,
+    /// 這次開著候選窗時按了「別再這樣選」：加刪除線、改次要色。
+    pub demoted: bool,
 }
 
 /// 候選窗的版面種類。
@@ -262,6 +264,19 @@ impl CandidateList {
     }
 }
 
+/// 在候選窗按 Shift+Delete 的結果，附上是哪個詞；薄殼用一句話告訴使用者。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    /// 別再這樣選，之後的組字也算數；對同一個候選再按一次會復原。
+    Rejected(String),
+    /// 同上，但前文太少，只有這次組字算數。
+    RejectedHere(String),
+    /// 復原了「別再這樣選」。
+    Restored(String),
+    /// 刪掉了使用者自己加的詞。
+    Removed(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     Preedit(Preedit),
@@ -269,6 +284,7 @@ pub enum Effect {
     Candidates(CandidateList),
     /// 候選窗在這個按鍵關閉。
     HideCandidates,
+    Notice(Notice),
     Commit(String),
     PassThrough,
 }
@@ -397,6 +413,7 @@ mod tag {
     pub const E_PASS_THROUGH: u8 = 3;
     pub const E_CANDIDATES: u8 = 4;
     pub const E_HIDE_CANDIDATES: u8 = 5;
+    pub const E_NOTICE: u8 = 6;
 }
 
 pub fn encode_request(req: &Request) -> Vec<u8> {
@@ -591,6 +608,7 @@ fn put_effect(w: &mut Vec<u8>, e: &Effect) {
                 put_str(w, &c.hint);
                 put_u32(w, c.start);
                 put_u32(w, c.syllables);
+                w.push(u8::from(c.demoted));
             }
             put_u32(w, list.selected);
             put_u32(w, list.page_size);
@@ -604,6 +622,17 @@ fn put_effect(w: &mut Vec<u8>, e: &Effect) {
             }
         }
         Effect::HideCandidates => w.push(tag::E_HIDE_CANDIDATES),
+        Effect::Notice(notice) => {
+            let (kind, word) = match notice {
+                Notice::Rejected(word) => (0, word),
+                Notice::Restored(word) => (1, word),
+                Notice::Removed(word) => (2, word),
+                Notice::RejectedHere(word) => (3, word),
+            };
+            w.push(tag::E_NOTICE);
+            w.push(kind);
+            put_str(w, word);
+        }
     }
 }
 
@@ -707,6 +736,7 @@ impl Reader<'_> {
                         hint: self.string()?,
                         start: self.u32()?,
                         syllables: self.u32()?,
+                        demoted: self.bool()?,
                     });
                 }
                 let selected = self.u32()?;
@@ -730,6 +760,13 @@ impl Reader<'_> {
                 })
             }
             tag::E_HIDE_CANDIDATES => Effect::HideCandidates,
+            tag::E_NOTICE => Effect::Notice(match self.u8()? {
+                0 => Notice::Rejected(self.string()?),
+                1 => Notice::Restored(self.string()?),
+                2 => Notice::Removed(self.string()?),
+                3 => Notice::RejectedHere(self.string()?),
+                t => return Err(invalid_owned(format!("unknown notice {t}"))),
+            }),
             t => return Err(invalid_owned(format!("unknown effect tag {t}"))),
         })
     }
@@ -830,6 +867,10 @@ mod tests {
                 Effect::PassThrough,
                 Effect::Candidates(sample_candidates()),
                 Effect::HideCandidates,
+                Effect::Notice(Notice::Rejected("坂本".into())),
+                Effect::Notice(Notice::RejectedHere("坂本".into())),
+                Effect::Notice(Notice::Restored("坂本".into())),
+                Effect::Notice(Notice::Removed("信賞".into())),
             ]),
             Response::Effects(vec![]),
             Response::Error("no such context".into()),
@@ -920,6 +961,7 @@ mod tests {
                 },
                 start: if i < 3 { 0 } else { 1 },
                 syllables: if i < 3 { 2 } else { 1 },
+                demoted: i == 1,
             })
             .collect();
         CandidateList {

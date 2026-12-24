@@ -340,7 +340,7 @@ mod preview {
         } else {
             Palette::light(None)
         };
-        let capsule = pill::render(f, pill_text, palette, S)?;
+        let capsule = pill::render(f, pill_text, None, palette, S)?;
         let (px, py) = pill::place((capsule.width, capsule.height), S, anchor, work);
         blend(&mut scene, &capsule, px, py);
         Ok(scene)

@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use ime_core::gold::Sentence;
 use ime_core::{
-    CandidateList, Composer, Dictionary, Effect, Key, Learned, MemoryUserDict, Preedit, Reranker,
-    UserDict,
+    CandidateList, Composer, Dictionary, Effect, Key, KeyEvent, Learned, MemoryUserDict, Preedit,
+    Reranker, UserDict,
 };
 
 use crate::run::Tones;
@@ -62,16 +62,20 @@ pub struct Month {
     pub first_try: usize,
     /// 選字的次數。
     pub choices: usize,
+    /// 按「別再這樣選」的次數。
+    pub rejections: usize,
     /// 錯著送出的句數（沒發現，或詞庫裡選不到）。
     pub sent_wrong: usize,
 }
 
 /// 打完整份使用紀錄，一天過完就讓時間往前一天。`reranker` 是這個月一直開著的重排器：
-/// 使用者是看著重排後的首選決定要不要選字的。
+/// 使用者是看著重排後的首選決定要不要選字的。`reject` 時，使用者選字之前先對錯的首選按
+/// 「別再這樣選」；按完就對了便不再選。
 pub fn live<D: Dictionary + Copy>(
     dict: D,
     diary: &Diary<'_>,
     reranker: Option<Arc<dyn Reranker>>,
+    reject: bool,
 ) -> Month {
     let user = Arc::new(MemoryUserDict::new());
     let mut composer = Composer::new(dict).with_user_dict(Arc::clone(&user) as Arc<dyn UserDict>);
@@ -96,7 +100,10 @@ pub fn live<D: Dictionary + Copy>(
             } else {
                 wrong += 1;
                 if wrong % UNNOTICED != 0 {
-                    month.choices += correct(&mut composer, &mut screen, &s.text);
+                    let (choices, rejections) =
+                        correct(&mut composer, &mut screen, &s.text, reject);
+                    month.choices += choices;
+                    month.rejections += rejections;
                 }
             }
             screen.press(&mut composer, Key::Enter);
@@ -118,13 +125,17 @@ struct Screen {
 
 impl Screen {
     fn press<D: Dictionary>(&mut self, composer: &mut Composer<D>, key: Key) {
+        self.show(composer.key(key));
+    }
+
+    fn show(&mut self, effects: Vec<Effect>) {
         self.candidates = None;
-        for effect in composer.key(key) {
+        for effect in effects {
             match effect {
                 Effect::Commit(text) => self.committed.push_str(&text),
                 Effect::Preedit(p) => self.preedit = p,
                 Effect::Candidates(list) => self.candidates = Some(list),
-                Effect::HideCandidates | Effect::PassThrough => {}
+                Effect::HideCandidates | Effect::Notice(_) | Effect::PassThrough => {}
             }
         }
     }
@@ -134,25 +145,28 @@ impl Screen {
     }
 }
 
-/// 從左到右把錯的詞選對；回傳選了幾次。選不到對的詞就放棄。
+/// 從左到右把錯的詞改對；回傳選了幾次、按了幾次「別再這樣選」。選不到對的詞就放棄。
 fn correct<D: Dictionary>(
     composer: &mut Composer<D>,
     screen: &mut Screen,
     expected: &str,
-) -> usize {
+    reject: bool,
+) -> (usize, usize) {
     let mut choices = 0;
+    let mut rejections = 0;
+    let mut rejected_at = None;
     while choices < MAX_CORRECTIONS {
         let Some(rest) = expected.strip_prefix(screen.committed.as_str()) else {
-            return choices;
+            return (choices, rejections);
         };
         let wanted: Vec<char> = rest.chars().collect();
         let shown: Vec<char> = screen.preedit.text().chars().collect();
         // 注音佔位的字數對不起來：詞庫裡沒有這個字，選不了。
         if shown.len() != wanted.len() {
-            return choices;
+            return (choices, rejections);
         }
         let Some(wrong) = shown.iter().zip(&wanted).position(|(a, b)| a != b) else {
-            return choices;
+            return (choices, rejections);
         };
         // 先從錯的那個詞的開頭選；那裡沒有對的詞（斷詞也錯了）就從錯的字選。
         let mut start = 0;
@@ -162,14 +176,60 @@ fn correct<D: Dictionary>(
             }
             start += s.syllables;
         }
+        // 每個地方只按一次：按了還是錯，就自己選。
+        if reject && rejected_at != Some(wrong) {
+            rejected_at = Some(wrong);
+            if reject_shown(composer, screen, start) {
+                rejections += 1;
+                continue;
+            }
+        }
         if !choose(composer, screen, start, &wanted, wrong)
             && !choose(composer, screen, wrong, &wanted, wrong)
         {
-            return choices;
+            return (choices, rejections);
         }
         choices += 1;
     }
-    choices
+    (choices, rejections)
+}
+
+/// 對第 `at` 格開始、現在顯示的那個詞按「別再這樣選」，再關掉候選窗。
+fn reject_shown<D: Dictionary>(composer: &mut Composer<D>, screen: &mut Screen, at: usize) -> bool {
+    let mut start = 0;
+    let Some(shown) = screen.preedit.segments.iter().find(|s| {
+        start += s.syllables;
+        start - s.syllables == at
+    }) else {
+        return false;
+    };
+    let shown = shown.text.clone();
+    open_at(composer, screen, at);
+    let Some(target) = screen.candidates.as_ref().and_then(|list| {
+        list.items
+            .iter()
+            .position(|c| c.start == at && c.text == shown)
+    }) else {
+        screen.press(composer, Key::Esc);
+        return false;
+    };
+    for _ in 0..target {
+        screen.press(composer, Key::Right);
+    }
+    screen.show(composer.key(KeyEvent {
+        shift: true,
+        ..Key::Delete.into()
+    }));
+    screen.press(composer, Key::Esc);
+    true
+}
+
+fn open_at<D: Dictionary>(composer: &mut Composer<D>, screen: &mut Screen, at: usize) {
+    screen.press(composer, Key::Home);
+    for _ in 0..at {
+        screen.press(composer, Key::Right);
+    }
+    screen.press(composer, Key::Down);
 }
 
 /// 把游標移到 `at`，選最長、和正確答案相符又改得到第 `wrong` 個字的候選。選不到時關掉候選窗。
@@ -180,11 +240,7 @@ fn choose<D: Dictionary>(
     wanted: &[char],
     wrong: usize,
 ) -> bool {
-    screen.press(composer, Key::Home);
-    for _ in 0..at {
-        screen.press(composer, Key::Right);
-    }
-    screen.press(composer, Key::Down);
+    open_at(composer, screen, at);
     let Some(list) = &screen.candidates else {
         return false;
     };
@@ -247,7 +303,7 @@ mod tests {
         let bytes = dict_bytes();
         let dict = BaseDict::from_bytes(&bytes).unwrap();
         let name = sentence("p", "坂本你好", "ㄅㄢˇ ㄅㄣˇ ㄋㄧˇ ㄏㄠˇ");
-        let month = live(dict, &vec![vec![&name]; 30], None);
+        let month = live(dict, &vec![vec![&name]; 30], None, false);
         assert_eq!((month.sentences, month.first_try), (30, 29));
         assert_eq!((month.choices, month.sent_wrong), (1, 0));
         assert_eq!(month.learned.today(), 29);
@@ -255,11 +311,23 @@ mod tests {
     }
 
     #[test]
+    fn a_user_who_rejects_the_first_choice_does_not_have_to_pick() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let name = sentence("p", "坂本你好", "ㄅㄢˇ ㄅㄣˇ ㄋㄧˇ ㄏㄠˇ");
+        let month = live(dict, &vec![vec![&name]; 4], None, true);
+        // 句首的詞要按過兩次，之後的句子才會記得。
+        assert_eq!((month.sentences, month.first_try), (4, 2));
+        assert_eq!((month.choices, month.rejections), (0, 2));
+        assert_eq!(month.sent_wrong, 0);
+    }
+
+    #[test]
     fn words_missing_from_the_dictionary_do_not_trap_the_user() {
         let bytes = dict_bytes();
         let dict = BaseDict::from_bytes(&bytes).unwrap();
         let unknown = sentence("p", "阪本", "ㄅㄢˇ ㄅㄣˇ");
-        let month = live(dict, &vec![vec![&unknown]], None);
+        let month = live(dict, &vec![vec![&unknown]], None, false);
         assert_eq!((month.choices, month.sent_wrong), (0, 1));
         assert!(month.learned.is_empty());
     }

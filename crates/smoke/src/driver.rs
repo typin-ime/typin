@@ -188,6 +188,7 @@ mod tests {
                 hint: String::new(),
                 start: 0,
                 syllables: 1,
+                demoted: false,
             })
             .collect();
         let name = candidate_announcement(&CandidateList {

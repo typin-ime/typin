@@ -1,5 +1,6 @@
 //! 模式切換小膠囊（mockup ind-4f、4g）：單按 Shift、點指示器或按 Caps Lock 時，在游標右上方
 //! 浮出「中」或「英」，約 0.6 秒後減速淡出；開啟「減少動態效果」時不淡出、直接消失。
+//! 在候選窗按 Shift+Delete 的結果也用它（mockup dont-2b、2c），放在候選窗遠離組字區的那一側（通常是下方）、停久一點。
 //! 沒有按鈕、點不到（滑鼠穿透）、不搶焦點，也不遮組字區。
 //!
 //! 分層視窗：畫進帶 alpha 的點陣圖再交給 UpdateLayeredWindow，淡出只改整體透明度。
@@ -42,11 +43,18 @@ const HOLD: Duration = Duration::from_millis(450);
 const FADE: Duration = Duration::from_millis(200);
 /// 減少動態效果時：停留這麼久後直接消失。
 const STILL: Duration = Duration::from_millis(600);
+/// 提示有一句話要讀，停久一點才淡出。
+const NOTICE_HOLD: Duration = Duration::from_millis(1500);
 
 /// mockup `.pill`：字 15、上下 6、左右 12、邊框 1、全圓角（DIP）。
 const TEXT_SIZE: f32 = 15.0;
 const PAD_X: f32 = 12.0;
 const PAD_Y: f32 = 6.0;
+/// mockup `.pill .sub`：次要說明的字級，以及和主要文字的距離。
+const SUB_SIZE: f32 = 13.0;
+const SUB_GAP: f32 = 12.0;
+/// 提示和候選窗的距離。
+const NOTICE_GAP: f32 = 8.0;
 /// mockup 的陰影 `0 8px 16px`：往下 8、模糊 16（邊緣前後各 8）。畫陰影要留的邊是兩者相加。
 const SHADOW_Y: f32 = 8.0;
 const SHADOW_BLUR: f32 = 16.0;
@@ -59,6 +67,17 @@ struct State {
     factories: Factories,
     shown: Option<Instant>,
     reduce_motion: bool,
+    /// 目前顯示的是候選窗的提示，不是中英模式。
+    notice: bool,
+}
+
+/// 膠囊放在哪裡。
+#[derive(Debug, Clone, Copy)]
+enum Spot {
+    /// 游標（有組字區時是整個組字區）的右上方。
+    Caret(Bounds),
+    /// 候選窗遠離組字區的那一側。
+    Window { window: Bounds, composition: Bounds },
 }
 
 pub struct Pill {
@@ -105,6 +124,7 @@ impl Pill {
             factories: Factories::new()?,
             shown: None,
             reduce_motion: false,
+            notice: false,
         }));
         // SAFETY: `state` 的位址在視窗存活期間不變（Drop 先摧毀視窗）。
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, &raw const *state as isize) };
@@ -117,23 +137,34 @@ impl Pill {
 
     /// 以系統外觀浮出 `text`。`anchor` 是游標（有組字區時是整個組字區）的螢幕座標。
     pub fn show(&self, text: &str, anchor: Bounds) -> Result<()> {
-        self.show_with(
+        self.show_at(text, None, Spot::Caret(anchor))
+    }
+
+    /// 在候選窗 `window` 旁浮出一句提示，`sub` 是次要說明；不蓋住候選窗與組字區。
+    pub fn show_notice(
+        &self,
+        text: &str,
+        sub: Option<&str>,
+        window: Bounds,
+        composition: Bounds,
+    ) -> Result<()> {
+        self.show_at(
             text,
-            anchor,
-            Palette::system(),
-            theme::text_scale(),
-            !client_area_animation(),
+            sub,
+            Spot::Window {
+                window,
+                composition,
+            },
         )
     }
 
-    pub fn show_with(
-        &self,
-        text: &str,
-        anchor: Bounds,
-        palette: Palette,
-        text_scale: f32,
-        reduce_motion: bool,
-    ) -> Result<()> {
+    fn show_at(&self, text: &str, sub: Option<&str>, spot: Spot) -> Result<()> {
+        let (palette, text_scale) = (Palette::system(), theme::text_scale());
+        let reduce_motion = !client_area_animation();
+        let anchor = match spot {
+            Spot::Caret(anchor) => anchor,
+            Spot::Window { window, .. } => window,
+        };
         let rect = RECT {
             left: anchor.left,
             top: anchor.top,
@@ -155,7 +186,7 @@ impl Pill {
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return Ok(());
         };
-        let canvas = render(&state.factories, text, palette, scale)?;
+        let canvas = render(&state.factories, text, sub, palette, scale)?;
         let (w, h) = (canvas.width, canvas.height);
         let work = Bounds {
             left: work.left,
@@ -163,7 +194,13 @@ impl Pill {
             right: work.right,
             bottom: work.bottom,
         };
-        let (x, y) = place((w, h), scale, anchor, work);
+        let (x, y) = match spot {
+            Spot::Caret(anchor) => place((w, h), scale, anchor, work),
+            Spot::Window {
+                window,
+                composition,
+            } => place_notice((w, h), scale, window, composition, work),
+        };
 
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -197,7 +234,15 @@ impl Pill {
         }
         state.shown = Some(Instant::now());
         state.reduce_motion = reduce_motion;
+        state.notice = matches!(spot, Spot::Window { .. });
         Ok(())
+    }
+
+    /// 收起候選窗的提示；顯示的是中英模式時不動它。
+    pub fn hide_notice(&self) {
+        if self.state.try_borrow().is_ok_and(|s| s.notice) {
+            self.hide();
+        }
     }
 
     /// 馬上收起來（例如切到別的程式）。
@@ -205,6 +250,7 @@ impl Pill {
         hide(self.hwnd);
         if let Ok(mut state) = self.state.try_borrow_mut() {
             state.shown = None;
+            state.notice = false;
         }
     }
 }
@@ -251,19 +297,66 @@ pub fn place(size: (i32, i32), scale: f32, anchor: Bounds, work: Bounds) -> (i32
     (x, y)
 }
 
-/// 畫出整顆膠囊（含陰影的邊），預乘 alpha。
-pub fn render(factories: &Factories, text: &str, palette: Palette, scale: f32) -> Result<Canvas> {
-    let format = factories.format(
-        &[w!("Microsoft JhengHei UI"), w!("Microsoft JhengHei")],
-        TEXT_SIZE * scale,
-        DWRITE_FONT_WEIGHT_NORMAL,
-    )?;
-    let layout = factories.layout(text, &format)?;
+/// 提示左上角的螢幕座標：左緣對齊候選窗，放在候選窗遠離組字區的那一側；那一側放不下時，
+/// 放到組字區的另一側。
+pub fn place_notice(
+    size: (i32, i32),
+    scale: f32,
+    window: Bounds,
+    composition: Bounds,
+    work: Bounds,
+) -> (i32, i32) {
+    let margin = (SHADOW * scale).round() as i32;
+    let gap = (NOTICE_GAP * scale).round() as i32;
+    let (w, h) = size;
+    let body_h = h - 2 * margin;
+    let above = |b: Bounds| b.top - gap - body_h;
+    let below = |b: Bounds| b.bottom + gap;
+    let y = if window.top < composition.top {
+        let y = above(window);
+        if y >= work.top { y } else { below(composition) }
+    } else {
+        let y = below(window);
+        if y + body_h <= work.bottom {
+            y
+        } else {
+            above(composition)
+        }
+    };
+    let x = window
+        .left
+        .min(work.right - (w - 2 * margin))
+        .max(work.left);
+    (x - margin, y - margin)
+}
+
+/// 畫出整顆膠囊（含陰影的邊），預乘 alpha。`sub` 是接在後面、字較小的次要說明。
+pub fn render(
+    factories: &Factories,
+    text: &str,
+    sub: Option<&str>,
+    palette: Palette,
+    scale: f32,
+) -> Result<Canvas> {
+    let line = |text: &str, size: f32| {
+        let format = factories.format(
+            &[w!("Microsoft JhengHei UI"), w!("Microsoft JhengHei")],
+            size * scale,
+            DWRITE_FONT_WEIGHT_NORMAL,
+        )?;
+        factories.layout(text, &format)
+    };
+    let layout = line(text, TEXT_SIZE)?;
     let m = canvas::metrics(&layout);
+    let sub = sub.map(|sub| line(sub, SUB_SIZE)).transpose()?;
+    let sub_width = sub
+        .as_ref()
+        .map_or(0.0, |sub| SUB_GAP * scale + canvas::metrics(sub).width);
+    let text_w = m.width + sub_width;
     let margin = (SHADOW * scale).round();
     let border = palette.border * scale;
     // mockup 的 line-height 是 1：內容高度至少等於字級與實測高度（避免 200%–225% 裁切）；邊框在內距之外。
-    let body_w = (m.width + 2.0 * (PAD_X * scale + border)).round();
+    let body_w = (text_w + 2.0 * (PAD_X * scale + border)).round();
     let body_h = (m.height.max(TEXT_SIZE * scale) + 2.0 * (PAD_Y * scale + border)).round();
     let canvas = Canvas::new(
         factories,
@@ -334,15 +427,26 @@ pub fn render(factories: &Factories, text: &str, palette: Palette, scale: f32) -
             border,
             None,
         );
+        let x = (body.left + (body_w - text_w) / 2.0).round();
+        let y = (body.top + (body_h - m.height) / 2.0).round();
         target.DrawTextLayout(
-            Vector2 {
-                x: (body.left + (body_w - m.width) / 2.0).round(),
-                y: (body.top + (body_h - m.height) / 2.0).round(),
-            },
+            Vector2 { x, y },
             &layout,
             &brush(palette.text)?,
             D2D1_DRAW_TEXT_OPTIONS_NONE,
         );
+        if let Some(sub) = &sub {
+            // 兩種字級對齊基線。
+            target.DrawTextLayout(
+                Vector2 {
+                    x: x + m.width + SUB_GAP * scale,
+                    y: y + m.baseline - canvas::metrics(sub).baseline,
+                },
+                sub,
+                &brush(palette.text_secondary)?,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+        }
         target.EndDraw(None, None)?;
     }
     Ok(canvas)
@@ -371,15 +475,21 @@ fn tick(hwnd: HWND, state: &RefCell<State>) {
         return;
     };
     let elapsed = shown.elapsed();
+    let (hold, still) = if s.notice {
+        (NOTICE_HOLD, NOTICE_HOLD)
+    } else {
+        (HOLD, STILL)
+    };
     let opacity = if s.reduce_motion {
-        if elapsed < STILL { 1.0 } else { 0.0 }
-    } else if elapsed < HOLD {
+        if elapsed < still { 1.0 } else { 0.0 }
+    } else if elapsed < hold {
         1.0
     } else {
-        fade_opacity((elapsed - HOLD).as_secs_f32() / FADE.as_secs_f32())
+        fade_opacity((elapsed - hold).as_secs_f32() / FADE.as_secs_f32())
     };
     if opacity <= 0.0 {
         s.shown = None;
+        s.notice = false;
         hide(hwnd);
         return;
     }
@@ -424,5 +534,56 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         // SAFETY: 其他訊息交給預設處理。
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WORK: Bounds = Bounds {
+        left: 0,
+        top: 0,
+        right: 1000,
+        bottom: 800,
+    };
+    /// 膠囊本體 200 × 30，四周各留 16 給陰影。
+    const SIZE: (i32, i32) = (232, 62);
+
+    fn at(left: i32, top: i32, w: i32, h: i32) -> Bounds {
+        Bounds {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        }
+    }
+
+    /// 膠囊本體的左上角。
+    fn body(window: Bounds, composition: Bounds) -> (i32, i32) {
+        let (x, y) = place_notice(SIZE, 1.0, window, composition, WORK);
+        (x + 16, y + 16)
+    }
+
+    #[test]
+    fn notices_sit_on_the_far_side_of_the_candidate_window() {
+        let composition = at(100, 100, 120, 24);
+        assert_eq!(body(at(90, 124, 600, 38), composition), (90, 170));
+        // 候選窗翻到上方時，提示也放在它的上方，不蓋住組字區。
+        let composition = at(100, 770, 120, 24);
+        assert_eq!(body(at(90, 732, 600, 38), composition), (90, 694));
+    }
+
+    #[test]
+    fn notices_never_cover_the_window_or_leave_the_screen() {
+        // 候選窗下面沒有空間：放到組字區上方。
+        let composition = at(100, 730, 120, 24);
+        assert_eq!(body(at(90, 754, 600, 38), composition), (90, 692));
+        // 候選窗上面沒有空間：放到組字區下方。
+        let composition = at(100, 50, 120, 24);
+        assert_eq!(body(at(90, 12, 600, 38), composition), (90, 82));
+        // 靠右時往內推。
+        let composition = at(900, 100, 60, 24);
+        assert_eq!(body(at(890, 124, 100, 38), composition), (800, 170));
     }
 }

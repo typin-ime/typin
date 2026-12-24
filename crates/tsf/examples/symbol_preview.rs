@@ -1,15 +1,15 @@
-//! 用真的候選窗繪圖程式畫出 mockup 第 3 節（sym-3a 分類層、sym-3b 符號層），
-//! 存成 PNG 給並排比較用（docs/design/mockups/README.md）。
+//! 用真的繪圖程式離屏畫出 mockup：符號表（sym-3a 分類層、sym-3b 符號層）與候選窗的
+//! 「別再這樣選」（dont-2a 按之前、2b 按之後、2c 刪除自己加的詞、2d 高對比），存成 PNG 給並排比較用（docs/design/mockups/README.md）。
 //!
 //! ```text
-//! cargo run -p ime-tsf --example symbol_preview -- <3a|3b> <out.png>
+//! cargo run -p ime-tsf --example symbol_preview -- <2a|2b|2c|2d|3a|3b> <out.png>
 //! ```
 
 #[cfg(windows)]
 fn main() -> windows_core::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(id), Some(out)) = (args.first(), args.get(1)) else {
-        eprintln!("用法：symbol_preview <3a|3b> <out.png>");
+        eprintln!("用法：symbol_preview <2a|2b|2c|2d|3a|3b> <out.png>");
         std::process::exit(2);
     };
     preview::run(id, out)
@@ -23,6 +23,7 @@ mod preview {
     use ime_protocol::{Candidate, CandidateLayout, CandidateList};
     use ime_tsf::candidate::{self, Style};
     use ime_tsf::canvas::{self, Canvas, Factories};
+    use ime_tsf::pill;
     use ime_tsf::present::{Bounds, Orientation};
     use ime_tsf::theme::{Color, Palette};
     use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -35,32 +36,148 @@ mod preview {
 
     pub fn run(id: &str, out: &str) -> Result<()> {
         let f = Factories::new()?;
-        let (board_w, board_h, label, list) = match id {
-            "3a" => (360.0, 540.0, "按下 `", categories_list()),
-            "3b" => (620.0, 230.0, "選了「箭頭」", arrows_list()),
+        let base = Board {
+            size: (760.0, 210.0),
+            label: "記事本",
+            text: ["今天", "版本", "更新"],
+            popup_left: 41.0,
+            notice: None,
+            high_contrast: false,
+        };
+        let rejected = Some(("不再優先選「坂本」", Some("移回去再按一次復原")));
+        let (b, list) = match id {
+            "2a" => (
+                Board {
+                    size: (760.0, 170.0),
+                    label: "記事本　學錯了：自動選成「坂本」",
+                    text: ["今天", "坂本", "更新"],
+                    ..base
+                },
+                words_list(&HOMOPHONES, 0, None),
+            ),
+            "2b" => (
+                Board {
+                    notice: rejected,
+                    ..base
+                },
+                words_list(&HOMOPHONES, 1, Some(0)),
+            ),
+            "2c" => (
+                Board {
+                    text: ["我很", "欣", "賞"],
+                    popup_left: 41.0,
+                    notice: Some(("已刪除你加的詞「信賞」", None)),
+                    ..base
+                },
+                words_list(
+                    &[
+                        "新", "心", "信", "辛", "欣", "薪", "鋅", "馨", "昕", "芯", "歆",
+                    ],
+                    0,
+                    None,
+                ),
+            ),
+            "2d" => (
+                Board {
+                    label: "對比佈景主題「水生」",
+                    notice: rejected,
+                    high_contrast: true,
+                    ..base
+                },
+                words_list(&HOMOPHONES, 1, Some(0)),
+            ),
+            "3a" => (
+                Board {
+                    size: (360.0, 540.0),
+                    label: "按下 `",
+                    text: ["今天", "", ""],
+                    ..base
+                },
+                categories_list(),
+            ),
+            "3b" => (
+                Board {
+                    size: (620.0, 230.0),
+                    label: "選了「箭頭」",
+                    text: ["今天", "", ""],
+                    ..base
+                },
+                arrows_list(),
+            ),
             _ => {
                 eprintln!("不認得的 frame：{id}");
                 std::process::exit(2);
             }
         };
         let style = Style {
-            palette: Palette::light(None),
+            palette: b.palette(),
             text_scale: 1.0,
-            orientation: Orientation::Vertical,
+            // 符號表不看這個設定，自己決定排法。
+            orientation: Orientation::Horizontal,
             word_size: candidate::WORD_SIZE,
         };
         let work = Bounds {
             left: 0,
             top: 0,
-            right: (board_w * S) as i32,
-            bottom: (board_h * S) as i32,
+            right: (b.size.0 * S) as i32,
+            bottom: (b.size.1 * S) as i32,
         };
         let popup = candidate::render_offscreen(&list, style, S, work)?;
-        let scene = board(&f, board_w, board_h, label, &popup)?;
+        let scene = board(&f, &b, &popup, work)?;
         write_png(out, &scene)
             .map_err(|e| windows_core::Error::new(windows_core::HRESULT(-1), e.to_string()))?;
         println!("{out}");
         Ok(())
+    }
+
+    /// 一塊 mockup 背景板：上面是宿主，下面是候選窗與提示。
+    #[derive(Clone, Copy)]
+    struct Board {
+        size: (f32, f32),
+        label: &'static str,
+        /// 宿主裡的字：目前段落之前、目前段落、之後。
+        text: [&'static str; 3],
+        popup_left: f32,
+        notice: Option<(&'static str, Option<&'static str>)>,
+        high_contrast: bool,
+    }
+
+    impl Board {
+        fn palette(&self) -> Palette {
+            if self.high_contrast {
+                Palette::contrast(
+                    Color::rgb(0x202020),
+                    Color::rgb(0xffffff),
+                    Color::rgb(0x8ee3f0),
+                    Color::rgb(0x263b50),
+                )
+            } else {
+                Palette::light(None)
+            }
+        }
+    }
+
+    const HOMOPHONES: [&str; 11] = [
+        "坂本", "版本", "板本", "阪本", "坂", "版", "板", "闆", "阪", "舨", "鈑",
+    ];
+
+    fn words_list(words: &[&str], selected: usize, demoted: Option<usize>) -> CandidateList {
+        CandidateList {
+            items: words
+                .iter()
+                .enumerate()
+                .map(|(i, word)| Candidate {
+                    text: (*word).to_owned(),
+                    hint: String::new(),
+                    start: 0,
+                    syllables: word.chars().count() as u32,
+                    demoted: demoted == Some(i),
+                })
+                .collect(),
+            selected: selected as u32,
+            page_size: 10,
+            layout: CandidateLayout::Words,
+        }
     }
 
     fn categories_list() -> CandidateList {
@@ -77,6 +194,7 @@ mod preview {
                     hint: preview,
                     start: 0,
                     syllables: 0,
+                    demoted: false,
                 }
             })
             .collect();
@@ -102,6 +220,7 @@ mod preview {
                 hint: String::new(),
                 start: 0,
                 syllables: 0,
+                demoted: false,
             })
             .collect();
         CandidateList {
@@ -114,13 +233,8 @@ mod preview {
         }
     }
 
-    fn board(
-        f: &Factories,
-        width: f32,
-        height: f32,
-        label: &str,
-        popup: &Canvas,
-    ) -> Result<Canvas> {
+    fn board(f: &Factories, b: &Board, popup: &Canvas, work: Bounds) -> Result<Canvas> {
+        let (width, height) = b.size;
         let mut out = Canvas::new(f, (width * S) as i32, (height * S) as i32)?;
         let target = out.target();
         let label_fmt = f.format(
@@ -133,24 +247,31 @@ mod preview {
             20.0 * S,
             DWRITE_FONT_WEIGHT_NORMAL,
         )?;
-        let label_layout = f.layout(label, &label_fmt)?;
-        let text_layout = f.layout("今天", &text_fmt)?;
+        let label_layout = f.layout(b.label, &label_fmt)?;
+        let text_layout = f.layout(&b.text.concat(), &text_fmt)?;
         let text_m = canvas::metrics(&text_layout);
+        // 每個字一樣寬。
+        let ch = text_m.width / b.text.concat().chars().count() as f32;
+        let (desk, host, muted, ink) = if b.high_contrast {
+            (0x202020, 0x202020, 0xffffff, 0xffffff)
+        } else {
+            (0xe9eef3, 0xffffff, 0x606060, 0x1b1b1b)
+        };
         // SAFETY: 都在 BeginDraw 與 EndDraw 之間。
         unsafe {
             target.BeginDraw();
-            target.Clear(Some(&canvas::color(Color::rgb(0xe9eef3))));
+            target.Clear(Some(&canvas::color(Color::rgb(desk))));
             let card = D2D_RECT_F {
                 left: 20.0 * S,
                 top: 20.0 * S,
                 right: (width - 20.0) * S,
                 bottom: 102.0 * S,
             };
-            let white = target.CreateSolidColorBrush(&canvas::color(Color::rgb(0xffffff)), None)?;
+            let white = target.CreateSolidColorBrush(&canvas::color(Color::rgb(host)), None)?;
             let border =
                 target.CreateSolidColorBrush(&canvas::color(Color::rgba(0x000000, 0.08)), None)?;
-            let muted = target.CreateSolidColorBrush(&canvas::color(Color::rgb(0x606060)), None)?;
-            let ink = target.CreateSolidColorBrush(&canvas::color(Color::rgb(0x1b1b1b)), None)?;
+            let muted = target.CreateSolidColorBrush(&canvas::color(Color::rgb(muted)), None)?;
+            let ink = target.CreateSolidColorBrush(&canvas::color(Color::rgb(ink)), None)?;
             target.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: card,
@@ -186,6 +307,17 @@ mod preview {
                 &ink,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
             );
+            // 目前段落的粗底線（示意，真正的組字區由宿主畫）。
+            let before = b.text[0].chars().count() as f32 * ch;
+            target.FillRectangle(
+                &D2D_RECT_F {
+                    left: tx + before,
+                    top: ty + text_m.height,
+                    right: tx + before + b.text[1].chars().count() as f32 * ch,
+                    bottom: ty + text_m.height + 3.0 * S,
+                },
+                &ink,
+            );
             // 游標線。
             target.FillRectangle(
                 &D2D_RECT_F {
@@ -198,7 +330,27 @@ mod preview {
             );
             target.EndDraw(None, None)?;
         }
-        blit(&mut out, popup, (41.0 * S) as i32, (112.0 * S) as i32);
+        let (left, top) = ((b.popup_left * S) as i32, (112.0 * S) as i32);
+        blit(&mut out, popup, left, top);
+        if let Some((text, sub)) = b.notice {
+            let notice = pill::render(f, text, sub, b.palette(), S)?;
+            let window = Bounds {
+                left,
+                top,
+                right: left + popup.width,
+                bottom: top + popup.height,
+            };
+            // 組字區在候選窗上方。
+            let composition = Bounds {
+                left,
+                top: (56.0 * S) as i32,
+                right: left + 1,
+                bottom: top,
+            };
+            let size = (notice.width, notice.height);
+            let (x, y) = pill::place_notice(size, S, window, composition, work);
+            blit(&mut out, &notice, x, y);
+        }
         Ok(out)
     }
 

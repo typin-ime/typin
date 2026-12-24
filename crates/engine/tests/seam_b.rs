@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use ime_core::{DictBuilder, Syllable, Variant};
 use ime_protocol::client::{Client, Handshake};
-use ime_protocol::{Effect, Key, KeyEvent, Request, Response, VERSION};
+use ime_protocol::{Effect, Key, KeyEvent, Notice, Request, Response, VERSION};
 
 const CONTEXT: u32 = 1;
 
@@ -96,10 +96,14 @@ fn command(dict: &Path, user_dict: &Path, pipe: &str) -> Command {
 }
 
 fn key(c: &mut Client, key: Key) -> Vec<Effect> {
+    key_event(c, KeyEvent::plain(key))
+}
+
+fn key_event(c: &mut Client, event: KeyEvent) -> Vec<Effect> {
     match c
         .call(&Request::Key {
             context: CONTEXT,
-            event: KeyEvent::plain(key),
+            event,
         })
         .unwrap()
     {
@@ -161,6 +165,38 @@ fn candidates_travel_over_the_pipe() {
     let effects = key(&mut c, Key::Char('1'));
     assert!(effects.contains(&Effect::HideCandidates));
     assert_eq!(type_sentence(&mut c, ""), "是場");
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+}
+
+#[test]
+fn a_rejected_choice_is_remembered_by_other_sessions() {
+    let dict = test_dict();
+    let engine = Engine::start(&dict);
+    let mut c = engine.session();
+    assert_eq!(type_sentence(&mut c, "su3cl3g4"), "你好是");
+    for ch in "su3cl3g4".chars() {
+        key(&mut c, Key::Char(ch));
+    }
+    key(&mut c, Key::Down);
+    let effects = key_event(
+        &mut c,
+        KeyEvent {
+            shift: true,
+            ..KeyEvent::plain(Key::Delete)
+        },
+    );
+    assert!(effects.contains(&Effect::Notice(Notice::Rejected("是".into()))));
+    let list = effects.iter().find_map(|e| match e {
+        Effect::Candidates(list) => Some(list),
+        _ => None,
+    });
+    let list = list.expect("the window stays open");
+    assert!(list.items[0].demoted && !list.items[1].demoted);
+    assert_eq!(list.selected, 1);
+
+    let mut other = engine.session();
+    assert_eq!(type_sentence(&mut other, "su3cl3g4"), "你好市");
     drop(engine);
     let _ = std::fs::remove_file(dict);
 }

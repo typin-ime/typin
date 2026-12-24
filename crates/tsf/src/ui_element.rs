@@ -271,6 +271,7 @@ mod tests {
                     hint: String::new(),
                     start: 0,
                     syllables: w.chars().count() as u32,
+                    demoted: false,
                 })
                 .collect(),
             selected,

@@ -8,7 +8,7 @@
 //!   `--mistakes` 模擬每句一個鍵按到隔壁，或分不清模糊音
 //! - `compare [--dict <詞庫檔>] [--before <組態.json>] [--after <組態.json>] [--gold <檔案或資料夾>]...`：
 //!   「不得變錯」比較，兩種組態各跑一次，有任何一句原本對、後來錯就以非零結束
-//! - `month [--dict <詞庫檔>] [--usage <檔案或資料夾>]... [--personal <檔案>] [--gold <檔案或資料夾>]... [--days <天數>] [--per-day <句數>] [--sample <第幾份>] [--save <學習紀錄>] [--config <組態.json>]`：
+//! - `month [--dict <詞庫檔>] [--usage <檔案或資料夾>]... [--personal <檔案>] [--gold <檔案或資料夾>]... [--days <天數>] [--per-day <句數>] [--sample <第幾份>] [--reject] [--save <學習紀錄>] [--config <組態.json>]`：
 //!   模擬使用一個月讓使用者層學習，再做「不得變錯」比較，規則同 `compare`
 //! - `context [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out-without <結果.json>] [--out-with <結果.json>]`：
 //!   上下文評測集，同一份評測句分別報告沒有與有周邊文字的成績
@@ -44,7 +44,7 @@ const USAGE: &str = "usage:
   ime-bench type [--dict <詞庫檔>] <大千按鍵序列>
   ime-bench run [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--tones typed|space|omitted] [--mistakes none|slip|fuzzy] [--show <錯例數>]
   ime-bench compare [--dict <詞庫檔>] [--before <組態.json>] [--after <組態.json>] [--gold <檔案或資料夾>]... [--out-before <結果.json>] [--out-after <結果.json>]
-  ime-bench month [--dict <詞庫檔>] [--usage <檔案或資料夾>]... [--personal <檔案>] [--gold <檔案或資料夾>]... [--days <天數>] [--per-day <句數>] [--sample <第幾份>] [--save <學習紀錄>] [--config <組態.json>]
+  ime-bench month [--dict <詞庫檔>] [--usage <檔案或資料夾>]... [--personal <檔案>] [--gold <檔案或資料夾>]... [--days <天數>] [--per-day <句數>] [--sample <第幾份>] [--reject] [--save <學習紀錄>] [--config <組態.json>]
   ime-bench context [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out-without <結果.json>] [--out-with <結果.json>]
   ime-bench diff <前次.json> <這次.json>
   ime-bench oracle [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <最大名次>] [--out <結果.json>] [--show <錯例數>]
@@ -268,10 +268,15 @@ fn month_bench(args: &[String]) -> Result<bool, Error> {
     let mut days = 30usize;
     let mut per_day = 100usize;
     let mut sample = 1usize;
+    let mut reject = false;
     let mut save = None;
     let mut config = EngineConfig::default();
     let mut it = args.iter();
     while let Some(flag) = it.next() {
+        if flag == "--reject" {
+            reject = true;
+            continue;
+        }
         let value = it
             .next()
             .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?
@@ -323,12 +328,13 @@ fn month_bench(args: &[String]) -> Result<bool, Error> {
         learned: None,
         ..config.load_layers()?
     };
-    let lived = month::live(dict, &diary, base.reranker.clone());
+    let lived = month::live(dict, &diary, base.reranker.clone(), reject);
     println!(
-        "模擬 {days} 天（第 {sample} 份紀錄）：{} 句，不選字就對 {} 句，選字 {} 次，錯著送出 {} 句；記住 {} 筆偏好，耗時 {:.1?}",
+        "模擬 {days} 天（第 {sample} 份紀錄）：{} 句，不選字就對 {} 句，選字 {} 次，按「別再這樣選」{} 次，錯著送出 {} 句；記住 {} 筆偏好，耗時 {:.1?}",
         lived.sentences,
         lived.first_try,
         lived.choices,
+        lived.rejections,
         lived.sent_wrong,
         lived.learned.len(),
         start.elapsed(),

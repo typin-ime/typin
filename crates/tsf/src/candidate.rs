@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 
-use ime_protocol::{CandidateLayout, CandidateList, Preedit};
+use ime_protocol::{CandidateLayout, CandidateList, Notice, Preedit};
 use windows::Win32::Foundation::{HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_UNKNOWN, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
@@ -18,8 +18,9 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS, DWriteCreateFactory,
-    IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat,
+    IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED,
@@ -37,11 +38,11 @@ use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, UiaDisconnectProvider, UiaReturnRawElementProvider, UiaRootObjectId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_TOPMOST,
-    MA_NOACTIVATE, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, UnregisterClassW, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETOBJECT, WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
+    GetWindowRect, HWND_TOPMOST, IsWindowVisible, MA_NOACTIVATE, RegisterClassExW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    UnregisterClassW, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_MOUSEACTIVATE, WM_PAINT,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows_core::{BOOL, ComObject, Interface, PCWSTR, Result, w};
 use windows_numerics::Vector2;
@@ -92,6 +93,8 @@ struct ItemLayouts {
     number: IDWriteTextLayout,
     word: IDWriteTextLayout,
     hint: Option<IDWriteTextLayout>,
+    /// 按過「別再這樣選」：字已經加了刪除線，再改次要色（D10）。
+    demoted: bool,
 }
 
 struct Arrow {
@@ -314,6 +317,31 @@ impl CandidateWindow {
         }
     }
 
+    /// 透過 UIA 通知螢幕報讀器在候選窗按 Shift+Delete 的結果。
+    pub fn announce_notice(&self, notice: &Notice) {
+        if let Ok(painter) = self.painter.try_borrow() {
+            painter.announcer.announce_notice(&painter.uia, notice);
+        }
+    }
+
+    /// 候選窗在螢幕上的範圍；沒顯示時是 `None`。
+    pub fn bounds(&self) -> Option<Bounds> {
+        let mut r = RECT::default();
+        // SAFETY: 視窗是我們建立的。
+        unsafe {
+            if !IsWindowVisible(self.hwnd).as_bool() {
+                return None;
+            }
+            GetWindowRect(self.hwnd, &mut r).ok()?;
+        }
+        Some(Bounds {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        })
+    }
+
     /// 透過 UIA 通知螢幕報讀器組字區內容變化（無報讀器監聽時零開銷）。
     pub fn announce_preedit(&self, preedit: &Preedit) {
         if let Ok(mut painter) = self.painter.try_borrow_mut() {
@@ -484,6 +512,7 @@ impl Painter {
                         number: n,
                         word: w,
                         hint: None,
+                        demoted: false,
                     });
                 }
                 let geometry = present::symbol_grid_geometry(
@@ -532,6 +561,7 @@ impl Painter {
                         number: n,
                         word: w,
                         hint: h,
+                        demoted: false,
                     });
                 }
                 let geometry = present::symbol_categories_geometry(
@@ -553,10 +583,20 @@ impl Painter {
                         word: width(&w),
                         hint: 0.0,
                     });
+                    if c.demoted {
+                        let length = c.text.encode_utf16().count() as u32;
+                        let whole = DWRITE_TEXT_RANGE {
+                            startPosition: 0,
+                            length,
+                        };
+                        // SAFETY: 版面有效，範圍是整個字串。
+                        unsafe { w.SetStrikethrough(true, whole)? };
+                    }
                     items.push(ItemLayouts {
                         number: n,
                         word: w,
                         hint: None,
+                        demoted: c.demoted,
                     });
                 }
                 let mut orientation = style.orientation;
@@ -801,6 +841,8 @@ fn draw(target: &ID2D1RenderTarget, scene: &Scene) -> Result<()> {
             }
             let (word_brush, number_brush) = if selected {
                 (&selected_text, &selected_text)
+            } else if layouts.demoted {
+                (&secondary, &secondary)
             } else {
                 (&text, &secondary)
             };

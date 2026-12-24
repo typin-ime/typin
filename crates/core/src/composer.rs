@@ -28,17 +28,20 @@
 //! 整句首選先由 n-gram 決定，再交給 [`Reranker`] 對照周邊文字重排。周邊文字由平台殼在開始
 //! 組字之前設定，只活到這次組字結束（送出、清空、刪空或重置）。
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
-use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Segment, Word};
+use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Segment, Word, phrase_score};
 use crate::dict::Dictionary;
 use crate::keyboard::{KeyResult, Splits, SyllableEditor};
-use crate::learned::Observation;
+use crate::learned::{Context, Learned, Observation};
 use crate::rerank::{self, NoopReranker, Reranker};
 use crate::syllable::Syllable;
 use crate::symbols::SymbolTable;
 use crate::tolerance::{FuzzySounds, Tolerance};
-use crate::user_dict::{DictLayers, LayeredDict, NoopUserDict, UserDict, UserDictData};
+use crate::user_dict::{
+    DictLayers, LayeredDict, NoopUserDict, REJECTION_PENALTY, UserDict, UserDictData,
+};
 
 /// 組字區最多容納的音節數；超過時自動送出最前面的一段。
 pub const MAX_SYLLABLES: usize = 40;
@@ -46,6 +49,8 @@ pub const MAX_SYLLABLES: usize = 40;
 pub const PAGE_SIZE: usize = 10;
 /// Tab 最多在幾個整句之間輪替。
 pub const MAX_ALTERNATIVES: usize = 10;
+/// 按過「別再這樣選」的詞被單字拼回來時，試幾個同音詞來換掉它。
+const REJECTED_REPLACEMENTS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -183,6 +188,8 @@ pub struct Candidate {
     pub syllables: usize,
     /// 這個詞採用的讀音；沒有對應的詞（符號、英文、查不到的注音）時是空的。
     pub reading: Vec<Syllable>,
+    /// 候選窗開著時按了「別再這樣選」；關掉候選窗之前都標著，再按一次復原。
+    pub demoted: bool,
 }
 
 /// 候選窗的版面種類。
@@ -262,18 +269,62 @@ pub enum Effect {
     Candidates(CandidateList),
     /// 候選窗在這個按鍵關閉。
     HideCandidates,
+    /// 用一句話告訴使用者剛才的按鍵做了什麼。
+    Notice(Notice),
     /// 交給宿主插入的文字。
     Commit(String),
     /// 這個按鍵不歸輸入法處理，交還宿主。
     PassThrough,
 }
 
+/// 在候選窗按 Shift+Delete 的結果，附上是哪個詞。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    /// 別再這樣選，之後的組字也算數。
+    Rejected(String),
+    /// 別再這樣選，但前文太少，只有這次組字算數；見 [`crate::learned`]。
+    RejectedHere(String),
+    /// 復原了「別再這樣選」。
+    Restored(String),
+    /// 刪掉了使用者自己加的詞。
+    Removed(String),
+}
+
+impl Notice {
+    fn word(&self) -> &str {
+        match self {
+            Self::Rejected(word)
+            | Self::RejectedHere(word)
+            | Self::Restored(word)
+            | Self::Removed(word) => word,
+        }
+    }
+}
+
+/// 在這次打開的候選窗裡壓低的詞，以及壓低時的前文（復原要用同一組）。
+#[derive(Debug, Clone)]
+struct Rejected {
+    start: usize,
+    text: String,
+    contexts: Vec<Context>,
+    /// 壓低之前是使用者固定的段落；復原時要固定回去。
+    pinned: bool,
+}
+
 /// 候選窗目前打開的內容：一般選字、符號分類層、符號層。
 #[derive(Debug)]
 enum Picker {
-    Words(CandidateList),
-    SymbolCategories { selected: usize },
-    SymbolItems { category: usize, selected: usize },
+    Words {
+        list: CandidateList,
+        rejected: Vec<Rejected>,
+    },
+    SymbolCategories {
+        selected: usize,
+    },
+    SymbolItems {
+        category: usize,
+        selected: usize,
+    },
 }
 
 /// `segments` 中使用者教過的詞：(起始音節, 音節數, 文字)。
@@ -314,6 +365,56 @@ fn keeps(segments: &[Segment], taught: &[(usize, usize, String)]) -> bool {
     })
 }
 
+/// 整句裡使用者說過別再這樣選、卻又出現的一段文字；可能是一個詞，也可能由較短的詞拼成。
+struct RejectedRun {
+    start: usize,
+    reading: Vec<Syllable>,
+    text: String,
+    /// 前面的文字；見 [`Context::Start`]。
+    before: Option<String>,
+    /// 網格已經替它扣過分（整個是一個詞，前一個詞也對得上）；還留著表示沒有合理的替代。
+    penalized: bool,
+    strength: f32,
+}
+
+/// 找出 `segments` 裡所有按過「別再這樣選」的文字。碰到固定段落的不算：那是使用者自己選的。
+fn rejected_runs<D: Dictionary>(
+    dict: &LayeredDict<'_, D>,
+    lattice: &Lattice,
+    segments: &[Segment],
+) -> Vec<RejectedRun> {
+    let mut runs = Vec::new();
+    let (mut start, mut before) = (0, None::<String>);
+    for (i, first) in segments.iter().enumerate() {
+        let (mut text, mut reading) = (String::new(), Vec::new());
+        for (n, s) in segments[i..].iter().enumerate() {
+            if s.word.is_none() || reading.len() + s.syllables > MAX_WORD_SYLLABLES {
+                break;
+            }
+            text.push_str(&s.text);
+            reading.extend_from_slice(&s.reading);
+            let strength = dict.rejection(before.as_deref(), &reading, &text);
+            if strength > 0.0 && !lattice.has_pin(start, start + reading.len()) {
+                runs.push(RejectedRun {
+                    start,
+                    reading: reading.clone(),
+                    text: text.clone(),
+                    before: before.clone(),
+                    penalized: n == 0 && {
+                        let prev = i.checked_sub(1).map(|p| &segments[p]);
+                        let prev = prev.filter(|p| p.word.is_some());
+                        dict.rejection(prev.map(|p| p.text.as_str()), &reading, &text) > 0.0
+                    },
+                    strength,
+                });
+            }
+        }
+        start += first.syllables;
+        before = first.word.map(|_| before.unwrap_or_default() + &first.text);
+    }
+    runs
+}
+
 /// 一個輸入情境的組字狀態。
 #[derive(Debug)]
 pub struct Composer<D> {
@@ -340,6 +441,8 @@ pub struct Composer<D> {
     alternative: usize,
     /// 這次組字按過退格或 Delete：沒選過的字不算「未退格即送出」，不從它們學習。
     erased: bool,
+    /// 這次組字裡按的「別再這樣選」；見 [`DictLayers::rejected`]。
+    rejected: Arc<Learned>,
 }
 
 impl<D: Dictionary> Composer<D> {
@@ -371,6 +474,7 @@ impl<D: Dictionary> Composer<D> {
             picker: None,
             alternative: 0,
             erased: false,
+            rejected: Arc::default(),
         }
     }
 
@@ -408,6 +512,7 @@ impl<D: Dictionary> Composer<D> {
             packs: self.packs.clone(),
             user: self.user_dict.snapshot(),
             learned: self.user_dict.learned(),
+            rejected: Arc::clone(&self.rejected),
         }
     }
 
@@ -684,7 +789,7 @@ impl<D: Dictionary> Composer<D> {
 
         enum Action {
             ChooseWord(usize),
-            RemoveOrHideWord(usize),
+            RejectWord(usize),
             OpenCategory(usize),
             InsertSymbol(String),
             BackToCategories(usize),
@@ -692,9 +797,9 @@ impl<D: Dictionary> Composer<D> {
             Stay,
         }
         let action = match self.picker.as_mut()? {
-            Picker::Words(list) => {
+            Picker::Words { list, .. } => {
                 if event.shift && !event.ctrl && !event.alt && key == Key::Delete {
-                    Action::RemoveOrHideWord(list.selected)
+                    Action::RejectWord(list.selected)
                 } else {
                     let len = list.items.len();
                     let page_size = list.page_size;
@@ -728,9 +833,11 @@ impl<D: Dictionary> Composer<D> {
                 self.choose(index);
                 Some(self.snapshot())
             }
-            Action::RemoveOrHideWord(index) => {
-                self.remove_or_hide_candidate(index);
-                Some(self.snapshot())
+            Action::RejectWord(index) => {
+                let notice = self.reject_candidate(index);
+                let mut effects = self.snapshot();
+                effects.extend(notice.map(Effect::Notice));
+                Some(effects)
             }
             Action::OpenCategory(category) => {
                 self.picker = Some(Picker::SymbolItems {
@@ -783,39 +890,106 @@ impl<D: Dictionary> Composer<D> {
         self.snapshot()
     }
 
-    /// 從候選窗刪除使用者詞，或隱藏基礎模型詞，並重算網格與更新候選列表。
-    fn remove_or_hide_candidate(&mut self, index: usize) {
-        let Some(Picker::Words(list)) = &self.picker else {
-            return;
+    /// 不要這個候選（D10）：使用者自己加的詞就刪掉；其他的詞「別再這樣選」，留在原位、選取移到
+    /// 下一個；這次已經壓低的詞則復原。符號、英文與注音本身沒有別的選擇，不做事。
+    fn reject_candidate(&mut self, index: usize) -> Option<Notice> {
+        let Some(Picker::Words { list, rejected }) = &self.picker else {
+            return None;
         };
-        let Some(c) = list.items.get(index).cloned() else {
-            return;
-        };
+        let c = list.items.get(index)?.clone();
         if c.reading.is_empty() {
-            return;
+            return None;
         }
-        if !self.user_dict.remove_phrase(&c.reading, &c.text) {
-            self.user_dict.hide_phrase(&c.reading, &c.text);
-        }
+        let mut items = list.items.clone();
+        let mut rejected = rejected.clone();
+        let at = rejected
+            .iter()
+            .position(|r| r.start == c.start && r.text == c.text);
+        let own = self.user_dict.snapshot();
+        let mut repin = false;
+        let notice = if let Some(at) = at {
+            let r = rejected.remove(at);
+            repin = r.pinned;
+            self.user_dict.restore(&c.reading, &c.text, &r.contexts);
+            Arc::make_mut(&mut self.rejected).restore(&c.reading, &c.text, &r.contexts);
+            Notice::Restored(c.text)
+        } else if own.phrases(&c.reading).contains(&c.text) {
+            self.user_dict.remove_phrase(&c.reading, &c.text);
+            Notice::Removed(c.text)
+        } else {
+            let mut contexts = vec![Context::Anywhere];
+            contexts.extend(self.context_at(c.start));
+            let boosted = self
+                .user_dict
+                .learned()
+                .prefers(&c.reading, &c.text, &contexts);
+            self.user_dict.reject(&c.reading, &c.text, &contexts);
+            let lasts = boosted
+                || self
+                    .user_dict
+                    .learned()
+                    .rejects(&c.reading, &c.text, &contexts);
+            Arc::make_mut(&mut self.rejected).reject(&c.reading, &c.text, &contexts);
+            let dict = LayeredDict::stacked(&self.dict, self.layers());
+            let pinned = self.lattice.unpin(&dict, c.start, &c.text);
+            rejected.push(Rejected {
+                start: c.start,
+                text: c.text.clone(),
+                contexts,
+                pinned,
+            });
+            if lasts {
+                Notice::Rejected(c.text)
+            } else {
+                Notice::RejectedHere(c.text)
+            }
+        };
         let dict = LayeredDict::stacked(&self.dict, self.layers());
         self.lattice.rebuild(&dict);
-        self.refresh();
-        let items = self.candidate_items();
-        if items.is_empty() {
-            self.picker = None;
-        } else {
-            self.picker = Some(Picker::Words(CandidateList {
-                selected: index.min(items.len() - 1),
-                items,
-                page_size: PAGE_SIZE,
-                layout: CandidateLayout::Words,
-            }));
+        if repin {
+            self.lattice.pin(&dict, c.start, c.syllables, notice.word());
         }
+        self.refresh();
+        if matches!(notice, Notice::Removed(_)) {
+            items = self.candidate_items();
+        }
+        for item in &mut items {
+            item.demoted = rejected
+                .iter()
+                .any(|r| r.start == item.start && r.text == item.text);
+        }
+        let mut selected = index.min(items.len().saturating_sub(1));
+        if matches!(notice, Notice::Rejected(_) | Notice::RejectedHere(_)) {
+            let kept = |i: &usize| !items[*i].demoted;
+            selected = (index + 1..items.len())
+                .find(kept)
+                .or_else(|| (0..index).rev().find(kept))
+                .unwrap_or(index);
+        }
+        self.picker = words_picker(items, selected, rejected);
+        Some(notice)
+    }
+
+    /// 第 `start` 格的前文：前一個詞，或是最前面。`start` 落在一個詞中間時沒有前文可記。
+    fn context_at(&self, start: usize) -> Option<Context> {
+        let mut end = 0;
+        let mut context = Context::Start;
+        for s in &self.segments {
+            if end >= start {
+                break;
+            }
+            end += s.syllables;
+            context = match s.word {
+                Some(_) => Context::After(s.text.clone()),
+                None => Context::Start,
+            };
+        }
+        (end == start).then_some(context)
     }
 
     /// 選定一個候選：固定成段落、關閉候選窗、游標移到這段之後。
     fn choose(&mut self, index: usize) {
-        let Some(Picker::Words(list)) = self.picker.take() else {
+        let Some(Picker::Words { list, .. }) = self.picker.take() else {
             return;
         };
         let c = &list.items[index];
@@ -827,15 +1001,7 @@ impl<D: Dictionary> Composer<D> {
     }
 
     fn open_candidates(&mut self) {
-        let items = self.candidate_items();
-        if !items.is_empty() {
-            self.picker = Some(Picker::Words(CandidateList {
-                items,
-                selected: 0,
-                page_size: PAGE_SIZE,
-                layout: CandidateLayout::Words,
-            }));
-        }
+        self.picker = words_picker(self.candidate_items(), 0, Vec::new());
     }
 
     /// 游標處的候選：句中取從游標開始的詞，句尾取在句尾結束的詞；長詞在前。
@@ -857,6 +1023,7 @@ impl<D: Dictionary> Composer<D> {
                         start,
                         syllables: 1,
                         reading: Vec::new(),
+                        demoted: false,
                     });
                 }
                 continue;
@@ -865,6 +1032,19 @@ impl<D: Dictionary> Composer<D> {
             // 只選過一兩次的詞還不會到處變成首選，但在候選窗裡已經排到前面。
             let favor = |w: &Word<'_>| dict.favor(&w.reading, w.phrase.text);
             words.sort_by(|a, b| favor(b).total_cmp(&favor(a)));
+            // 按過「別再這樣選」的詞讓出第一個位置，但仍在後面不遠處。
+            if let Some(context) = self.context_at(start) {
+                let before = match &context {
+                    Context::After(word) => Some(word.as_str()),
+                    _ => None,
+                };
+                let first = words
+                    .iter()
+                    .position(|w| dict.rejection(before, &w.reading, w.phrase.text) == 0.0);
+                if let Some(first) = first {
+                    words[..=first].rotate_right(1);
+                }
+            }
             // 查不到的音節：注音本身也是候選；靠容錯找到的字排在它前面。
             let zhuyin =
                 (n == 1 && !self.lattice.spells_a_word(start, &words)).then(|| Candidate {
@@ -873,6 +1053,7 @@ impl<D: Dictionary> Composer<D> {
                     start,
                     syllables: 1,
                     reading: Vec::new(),
+                    demoted: false,
                 });
             items.extend(words.into_iter().map(|w| Candidate {
                 text: w.phrase.text.to_owned(),
@@ -880,6 +1061,7 @@ impl<D: Dictionary> Composer<D> {
                 start,
                 syllables: n,
                 reading: w.reading,
+                demoted: false,
             }));
             items.extend(zhuyin);
         }
@@ -1076,6 +1258,8 @@ impl<D: Dictionary> Composer<D> {
         // 送出的這段現在就在組字區前面，接著的重排要看得到它。
         let before = std::mem::take(&mut self.surrounding) + &first.text;
         self.set_surrounding_text(&before);
+        // 這次按過「別再這樣選」、前文正是送出的這段：之後它在最前面，照樣算數。
+        Arc::make_mut(&mut self.rejected).drop_before(&first.text);
         let dict = LayeredDict::stacked(&self.dict, self.layers());
         self.lattice.drain_front(&dict, first.syllables);
         self.cursor = self.cursor.saturating_sub(first.syllables);
@@ -1088,6 +1272,7 @@ impl<D: Dictionary> Composer<D> {
         if self.is_empty() {
             self.surrounding.clear();
             self.erased = false;
+            self.rejected = Arc::default();
         }
     }
 
@@ -1098,6 +1283,7 @@ impl<D: Dictionary> Composer<D> {
         self.first_choice.clear();
         self.surrounding.clear();
         self.erased = false;
+        self.rejected = Arc::default();
         self.cursor = 0;
         self.picker = None;
         self.alternative = 0;
@@ -1111,15 +1297,16 @@ impl<D: Dictionary> Composer<D> {
     /// 整句首選：n-gram 首選，重排器有意見時改用它挑的那句。
     ///
     /// 使用者教過的詞（自己加的詞、學到的偏好）是明確的意思，模型不能推翻：
-    /// 只讓重排器在保留這些詞的候選句之間挑。
+    /// 只讓重排器在保留這些詞的候選句之間挑。按過「別再這樣選」的詞同理，模型不能再選回來。
     fn best_sentence(&self) -> Vec<Segment> {
-        let best = self.lattice.best();
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
+        let lattice = self.without_rejected(&dict);
+        let best = lattice.best();
         let n = self.reranker.n_best();
         if n < 2 || best.is_empty() {
             return best;
         }
-        let dict = LayeredDict::stacked(&self.dict, self.layers());
-        let mut candidates = self.lattice.n_best(&dict, n);
+        let mut candidates = lattice.n_best(&dict, n);
         // 同分時 N-best 的順序可能和 Viterbi 不同；第一句一律是 n-gram 首選。
         let best_text = segments_text(&best);
         let Some(at) = candidates.iter().position(|h| h.text() == best_text) else {
@@ -1130,6 +1317,13 @@ impl<D: Dictionary> Composer<D> {
         if !taught.is_empty() {
             candidates.retain(|h| keeps(&h.segments, &taught));
         }
+        if dict.has_learned() {
+            let mut first = true;
+            candidates.retain(|h| {
+                std::mem::take(&mut first)
+                    || rejected_runs(&dict, &self.lattice, &h.segments).is_empty()
+            });
+        }
         if candidates.len() < 2 {
             return best;
         }
@@ -1139,9 +1333,27 @@ impl<D: Dictionary> Composer<D> {
         }
     }
 
+    /// 扣分只擋得住同樣斷詞的整個詞；同樣的字仍可能由較短的詞拼回來（「版本」變成「版／本」），或
+    /// 因為前面改了斷詞而回來（「今天」變成「今／天」）。這時把那一段換成分數最高的同音詞。沒有同音詞、或都差太多時維持原樣。
+    fn without_rejected<'a>(&'a self, dict: &LayeredDict<'_, D>) -> Cow<'a, Lattice> {
+        let mut lattice = Cow::Borrowed(&self.lattice);
+        if !dict.has_learned() {
+            return lattice;
+        }
+        // 每一輪換掉一段，換過的不會再出現。
+        while let Some(better) = rejected_runs(dict, &lattice, &lattice.best())
+            .iter()
+            .filter(|run| !run.penalized)
+            .find_map(|run| replace_run(dict, &lattice, run))
+        {
+            lattice = Cow::Owned(better);
+        }
+        lattice
+    }
+
     fn picker_list(&self) -> Option<CandidateList> {
         match self.picker.as_ref()? {
-            Picker::Words(list) => Some(list.clone()),
+            Picker::Words { list, .. } => Some(list.clone()),
             Picker::SymbolCategories { selected } => Some(CandidateList {
                 items: self
                     .symbols
@@ -1153,6 +1365,7 @@ impl<D: Dictionary> Composer<D> {
                         start: 0,
                         syllables: 0,
                         reading: Vec::new(),
+                        demoted: false,
                     })
                     .collect(),
                 selected: *selected,
@@ -1171,6 +1384,7 @@ impl<D: Dictionary> Composer<D> {
                             start: 0,
                             syllables: 0,
                             reading: Vec::new(),
+                            demoted: false,
                         })
                         .collect(),
                     selected: *selected,
@@ -1217,6 +1431,44 @@ impl<D: Dictionary> Composer<D> {
         }
         effects
     }
+}
+
+/// 打開一般選字的候選窗；沒有候選時不開。
+fn words_picker(items: Vec<Candidate>, selected: usize, rejected: Vec<Rejected>) -> Option<Picker> {
+    (!items.is_empty()).then_some(Picker::Words {
+        list: CandidateList {
+            items,
+            selected,
+            page_size: PAGE_SIZE,
+            layout: CandidateLayout::Words,
+        },
+        rejected,
+    })
+}
+
+/// 把 `run` 固定成整句分數最高的同音詞。
+fn replace_run<D: Dictionary>(
+    dict: &LayeredDict<'_, D>,
+    lattice: &Lattice,
+    run: &RejectedRun,
+) -> Option<Lattice> {
+    let floor = lattice.best_score() + REJECTION_PENALTY * f64::from(run.strength);
+    let mut words = dict.phrases(&run.reading);
+    words.retain(|p| {
+        p.text != run.text && dict.rejection(run.before.as_deref(), &run.reading, p.text) == 0.0
+    });
+    words.sort_by(|a, b| phrase_score(b).total_cmp(&phrase_score(a)));
+    words
+        .iter()
+        .take(REJECTED_REPLACEMENTS)
+        .filter_map(|p| {
+            let mut trial = lattice.clone();
+            trial
+                .pin(dict, run.start, run.reading.len(), p.text)
+                .then_some(trial)
+        })
+        .filter(|trial| trial.best_score() >= floor)
+        .max_by(|a, b| a.best_score().total_cmp(&b.best_score()))
 }
 
 fn segments_text(segments: &[Segment]) -> String {
@@ -2623,13 +2875,13 @@ mod tests {
     }
 
     #[test]
-    fn shift_delete_removes_user_phrase_and_hides_base_phrase() {
+    fn shift_delete_removes_a_word_the_user_added() {
         let bytes = user_dict_fixture_bytes();
         let dict = BaseDict::from_bytes(&bytes).unwrap();
         let user = Arc::new(crate::user_dict::MemoryUserDict::new());
         let mut c = Composer::new(dict).with_user_dict(user);
 
-        // 1) 加入使用者詞「坂本」，確認成為首選。
+        // 加入使用者詞「坂本」，確認成為首選。
         press(&mut c, "1031p3");
         c.key(Key::Down);
         c.key(Key::Char('2'));
@@ -2639,24 +2891,124 @@ mod tests {
         let eff = press(&mut c, "1031p3");
         assert_eq!(preedit(&eff).text(), "坂本");
 
-        // 2) 開候選窗按 Shift+Delete 刪除使用者詞「坂本」：恢復基礎首選「版本」。
+        // 開候選窗按 Shift+Delete 刪除使用者詞「坂本」：恢復基礎首選「版本」。
         c.key(Key::Down);
         let eff = c.key(shift_delete());
         assert_eq!(preedit(&eff).text(), "版本");
         assert_eq!(texts(candidates(&eff).unwrap())[0], "版本");
-        c.reset();
+    }
 
-        // 3) 再次打 ㄅㄢˇ ㄅㄣˇ，開候選窗按 Shift+Delete 隱藏基礎詞「版本」：改出「坂本」。
-        press(&mut c, "1031p3");
-        c.key(Key::Down);
+    #[test]
+    fn a_rejected_first_choice_is_not_chosen_again() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        press(&mut c, "rup wu0 1031p3");
+        let before = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&before)[..2], ["版本", "坂本"]);
+        // 組字區立刻換成新的首選；被壓低的詞留在原位，選取移到下一個。
         let eff = c.key(shift_delete());
-        assert_eq!(preedit(&eff).text(), "坂本");
-        assert!(!texts(candidates(&eff).unwrap()).contains(&"版本"));
+        assert_eq!(preedit(&eff).text(), "今天坂本");
+        let after = candidates(&eff).unwrap();
+        assert_eq!(texts(after), texts(&before));
+        assert_eq!(after.selected, 1);
+        let demoted: Vec<bool> = after.items.iter().map(|c| c.demoted).collect();
+        assert!(demoted[0] && !demoted[1..].contains(&true));
         c.reset();
 
-        // 重新輸入後，被隱藏的「版本」不再成為首選。
-        let eff = press(&mut c, "1031p3");
-        assert_eq!(preedit(&eff).text(), "坂本");
+        // 下次同一句的首選也不同，但詞還在清單裡、選得到。
+        let eff = press(&mut c, "rup wu0 1031p3");
+        assert_eq!(preedit(&eff).text(), "今天坂本");
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list)[..2], ["坂本", "版本"]);
+    }
+
+    #[test]
+    fn rejecting_a_word_with_little_context_takes_two_tries_to_stick() {
+        let bytes = user_dict_fixture_bytes();
+        // 句首，以及接在單字「你」之後：按的那一句立刻換，之後要按過兩次才算數。
+        for (keys, usual, instead) in [
+            ("1031p3", "版本", "坂本"),
+            ("su31031p3", "你版本", "你坂本"),
+        ] {
+            let (mut c, _) = learning_composer(&bytes);
+            assert_eq!(preedit(&reject_first(&mut c, keys)).text(), instead);
+            c.reset();
+            assert_eq!(type_text(&mut c, keys), usual);
+            assert_eq!(preedit(&reject_first(&mut c, keys)).text(), instead);
+            c.reset();
+            assert_eq!(type_text(&mut c, keys), instead);
+        }
+    }
+
+    #[test]
+    fn rejecting_a_character_with_little_context_only_changes_this_sentence() {
+        let bytes = user_dict_fixture_bytes();
+        // 不要「他」的下一句可能就要「他」：按幾次都不影響之後的句子。
+        for (keys, usual, instead) in [("g4", "是", "市"), ("su3g4", "你是", "你市")] {
+            let (mut c, _) = learning_composer(&bytes);
+            for _ in 0..4 {
+                assert_eq!(preedit(&reject_first(&mut c, keys)).text(), instead);
+                c.reset();
+            }
+            assert_eq!(type_text(&mut c, keys), usual);
+        }
+    }
+
+    #[test]
+    fn the_notice_says_whether_later_sentences_change_too() {
+        let bytes = user_dict_fixture_bytes();
+        let version = || "版本".to_owned();
+        // 前文夠：按一次就記住。
+        let (mut c, _) = learning_composer(&bytes);
+        let eff = reject_first(&mut c, "rup wu0 1031p3");
+        assert_eq!(notice(&eff), Some(&Notice::Rejected(version())));
+        // 句首的詞：第一次只有這一句，第二次才記住。
+        let (mut c, _) = learning_composer(&bytes);
+        let eff = reject_first(&mut c, "1031p3");
+        assert_eq!(notice(&eff), Some(&Notice::RejectedHere(version())));
+        c.reset();
+        let eff = reject_first(&mut c, "1031p3");
+        assert_eq!(notice(&eff), Some(&Notice::Rejected(version())));
+        // 句首的單字：永遠只有這一句。
+        for _ in 0..3 {
+            c.reset();
+            let eff = reject_first(&mut c, "g4");
+            assert_eq!(notice(&eff), Some(&Notice::RejectedHere("是".into())));
+        }
+        // 學錯的詞：取消加分就不再是首選，之後也算數。
+        let (mut c, _) = learning_composer(&bytes);
+        pick(&mut c, "1031p3", '2');
+        c.key(Key::Enter);
+        let eff = reject_first(&mut c, "1031p3");
+        assert_eq!(notice(&eff), Some(&Notice::Rejected("坂本".into())));
+    }
+
+    #[test]
+    fn rejecting_both_homophones_leaves_the_usual_order() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        let keys = "rup wu0 1031p3";
+        for rejected in ["今天版本", "今天坂本"] {
+            assert_eq!(type_text(&mut c, keys), rejected);
+            reject_first(&mut c, keys);
+            c.reset();
+        }
+        assert_eq!(
+            type_text(&mut c, keys),
+            "今天版本",
+            "it depends on the sentence"
+        );
+    }
+
+    #[test]
+    fn a_rejection_for_this_sentence_ends_with_the_composition() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        reject_first(&mut c, "g4");
+        c.key(Key::Esc);
+        c.key(Key::Backspace);
+        assert!(c.is_empty());
+        assert_eq!(type_text(&mut c, "g4"), "是");
     }
 
     /// 測試用主題詞庫：格式沿用使用者詞庫（ADR 0012），唯讀。
@@ -2820,11 +3172,11 @@ mod tests {
         user.add_phrase(&syl("ㄅㄢˇ ㄅㄣˇ"), "坂本");
         assert_eq!(type_text(&mut c, "1031p3"), "坂本");
 
-        // 使用者層也能隱藏主題詞庫的詞。
+        // 使用者層也能壓低主題詞庫的詞。
         open(&mut c);
         c.key(shift_delete()); // 刪掉自己的「板今」
-        c.key(shift_delete()); // 隱藏「版金」
-        let eff = c.key(shift_delete()); // 隱藏「坂今」
+        c.key(shift_delete()); // 別再選「版金」
+        let eff = c.key(shift_delete()); // 別再選「坂今」
         assert_eq!(preedit(&eff).text(), "版今");
     }
 
@@ -3056,7 +3408,7 @@ mod tests {
     }
 
     #[test]
-    fn words_saved_or_hidden_without_tones_keep_the_guessed_reading() {
+    fn words_saved_or_rejected_without_tones_keep_the_guessed_reading() {
         let bytes = omitted_tone_dict_bytes();
         let user = Arc::new(crate::user_dict::MemoryUserDict::new());
         let mut c =
@@ -3075,13 +3427,23 @@ mod tests {
         assert_eq!(texts(&list)[..2], ["台北", "太北"]);
         c.reset();
 
-        // 隱藏時也用猜到的讀音。
+        // 別再這樣選時也用猜到的讀音。
         press(&mut c, "ji2k");
         c.key(Key::Home);
         c.key(Key::Down);
         c.key(shift_delete());
         c.reset();
-        assert!(user.snapshot().is_hidden(&syl("ㄨㄛˇ"), "我"));
+        let learned = user.learned();
+        let rejected: Vec<_> = learned
+            .preferences()
+            .into_iter()
+            .filter(|(_, p)| p.rejections > 0.0)
+            .map(|(reading, p)| (reading.to_vec(), p.word.clone()))
+            .collect();
+        assert!(
+            rejected.contains(&(syl("ㄨㄛˇ"), "我".into())),
+            "{rejected:?}"
+        );
     }
 
     #[test]
@@ -3558,9 +3920,300 @@ mod tests {
         let (mut c, user) = learning_composer(&bytes);
         pick(&mut c, "1031p3", '2');
         c.key(Key::Enter);
+        user.add_phrase(&syl("ㄅㄢˇ ㄅㄣˇ"), "坂本");
+        let eff = reject_first(&mut c, "1031p3");
+        assert_eq!(notice(&eff), Some(&Notice::Removed("坂本".into())));
+        assert_eq!(preedit(&eff).text(), "版本");
+        assert!(user.learned().is_empty());
+    }
+
+    /// 打一串按鍵後打開候選窗，對第一個候選按「別再這樣選」，不送出。
+    fn reject_first(c: &mut Composer<BaseDict<'_>>, keys: &str) -> Vec<Effect> {
+        press(c, keys);
+        c.key(Key::Down);
+        c.key(shift_delete())
+    }
+
+    /// 同 [`reject_first`]，連續兩句都按，每句都丟掉不送出。
+    fn reject_first_twice(c: &mut Composer<BaseDict<'_>>, keys: &str) {
+        for _ in 0..2 {
+            reject_first(c, keys);
+            c.reset();
+        }
+    }
+
+    fn notice(effects: &[Effect]) -> Option<&Notice> {
+        effects.iter().find_map(|e| match e {
+            Effect::Notice(n) => Some(n),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn rejecting_a_wrongly_learned_word_brings_the_usual_one_back() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        for n in ['2', '1', '1'] {
+            pick(&mut c, "1031p3", n);
+            assert_eq!(c.key(Key::Enter)[0], Effect::Commit("坂本".into()));
+        }
+        let eff = reject_first(&mut c, "1031p3");
+        assert_eq!(notice(&eff), Some(&Notice::Rejected("坂本".into())));
+        assert_eq!(preedit(&eff).text(), "版本");
+        c.reset();
+        assert_eq!(type_text(&mut c, "1031p3"), "版本");
+        // 別的前文裡學到的加分也不再作用。
+        assert_eq!(type_text(&mut c, "su31031p3"), "你版本");
+    }
+
+    #[test]
+    fn pressing_again_on_the_rejected_word_restores_everything() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        pick(&mut c, "1031p3", '2');
+        c.key(Key::Enter);
+        reject_first(&mut c, "1031p3");
+        c.key(Key::Left);
+        let eff = c.key(shift_delete());
+        assert_eq!(notice(&eff), Some(&Notice::Restored("坂本".into())));
+        assert_eq!(preedit(&eff).text(), "坂本");
+        let list = candidates(&eff).unwrap();
+        assert_eq!(list.selected, 0);
+        assert!(list.items.iter().all(|c| !c.demoted));
+        c.reset();
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本", "still learned");
+    }
+
+    #[test]
+    fn restoring_a_word_never_chosen_leaves_no_record() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, user) = learning_composer(&bytes);
+        reject_first(&mut c, "1031p3");
+        assert!(!user.learned().is_empty());
+        c.key(Key::Left);
+        c.key(shift_delete());
+        assert!(user.learned().is_empty());
+    }
+
+    #[test]
+    fn a_word_is_only_rejected_where_it_was_rejected() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        // 在「今天」之後不要「是」；別的地方不受影響。
+        assert_eq!(
+            preedit(&reject_first(&mut c, "rup wu0 g4")).text(),
+            "今天市"
+        );
+        c.reset();
+        assert_eq!(type_text(&mut c, "rup wu0 g4"), "今天市");
+        assert_eq!(type_text(&mut c, "cl3g4"), "好是");
+        assert_eq!(type_text(&mut c, "g4"), "是");
+    }
+
+    #[test]
+    fn a_rejected_word_does_not_come_back_through_another_segmentation() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        // 「今天」之後：不能改斷成「今／天／版本」或「今天／版／本」又冒出同樣的字，
+        // 基礎模型的 bigram 再強也一樣。
+        let eff = reject_first(&mut c, "rup wu0 1031p3");
+        assert_eq!(preedit(&eff).text(), "今天坂本");
+        c.reset();
+        assert_eq!(type_text(&mut c, "rup wu0 1031p3"), "今天坂本");
+        assert_eq!(type_text(&mut c, "1031p3"), "版本");
+    }
+
+    #[test]
+    fn a_rejected_word_does_not_come_back_as_separate_characters() {
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        // 「版／本」比「坂本」常用得多：只扣「版本」這個詞的話，畫面上的字不會變。
+        b.add_phrase("版", &syl("ㄅㄢˇ"), -2.0, p);
+        b.add_phrase("本", &syl("ㄅㄣˇ"), -2.0, p);
+        b.add_phrase("版本", &syl("ㄅㄢˇ ㄅㄣˇ"), -3.0, p);
+        b.add_phrase("坂本", &syl("ㄅㄢˇ ㄅㄣˇ"), -6.5, p);
+        let bytes = b.build();
+        let (mut c, _) = learning_composer(&bytes);
+        assert_eq!(preedit(&reject_first(&mut c, "1031p3")).text(), "坂本");
+        c.reset();
+        reject_first(&mut c, "1031p3");
+        c.reset();
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本");
+    }
+
+    #[test]
+    fn a_word_without_a_reasonable_alternative_stays() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        // 「你好」沒有同音詞，拼成別的字只會更糟。
+        let eff = reject_first(&mut c, "su3cl3");
+        assert_eq!(preedit(&eff).text(), "你好");
+    }
+
+    #[test]
+    fn choosing_a_rejected_word_again_clears_the_rejection() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, user) = learning_composer(&bytes);
+        reject_first_twice(&mut c, "1031p3");
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本");
+        pick(&mut c, "1031p3", '2');
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("版本".into()));
+        assert_eq!(type_text(&mut c, "1031p3"), "版本");
+        let learned = user.learned();
+        assert!(
+            learned
+                .preferences()
+                .iter()
+                .all(|(_, p)| p.rejections == 0.0)
+        );
+    }
+
+    #[test]
+    fn a_rejection_fades() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, user) = learning_composer(&bytes);
+        reject_first(&mut c, "rup wu0 1031p3");
+        c.reset();
+        user.pass_days(30);
+        assert_eq!(
+            type_text(&mut c, "rup wu0 1031p3"),
+            "今天坂本",
+            "a month later"
+        );
+        user.pass_days(150);
+        assert_eq!(
+            type_text(&mut c, "rup wu0 1031p3"),
+            "今天版本",
+            "half a year later"
+        );
+        assert!(user.learned().is_empty(), "nothing is kept once it faded");
+    }
+
+    #[test]
+    fn rejecting_a_choice_made_in_this_sentence_undoes_it() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        pick(&mut c, "1031p3", '2');
+        c.key(Key::Home);
+        c.key(Key::Down);
+        c.key(Key::Right);
+        let eff = c.key(shift_delete());
+        assert_eq!(notice(&eff), Some(&Notice::RejectedHere("坂本".into())));
+        assert_eq!(preedit(&eff).text(), "版本");
+    }
+
+    #[test]
+    fn the_reranker_never_brings_a_rejected_word_back() {
+        let bytes = user_dict_fixture_bytes();
+        let (c, _) = learning_composer(&bytes);
+        let mut c = c.with_reranker(FakeReranker::picking("今天版本"));
+        let eff = reject_first(&mut c, "rup wu0 1031p3");
+        assert_eq!(preedit(&eff).text(), "今天坂本");
+        c.reset();
+        assert_eq!(type_text(&mut c, "rup wu0 1031p3"), "今天坂本");
+    }
+
+    #[test]
+    fn several_words_can_be_rejected_in_one_go() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        reject_first(&mut c, "su3g4");
+        let eff = c.key(shift_delete());
+        let list = candidates(&eff).unwrap();
+        let demoted: Vec<bool> = list.items.iter().map(|c| c.demoted).collect();
+        assert_eq!((demoted, list.selected), (vec![true, true], 1));
+    }
+
+    #[test]
+    fn a_rejection_after_a_word_does_not_reach_its_last_character() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        reject_first(&mut c, "rup wu0 g4");
+        c.reset();
+        assert_eq!(type_text(&mut c, "rup wu0 g4"), "今天市");
+        assert_eq!(type_text(&mut c, "wu0 g4"), "天是");
+    }
+
+    #[test]
+    fn undoing_a_rejection_keeps_the_earlier_ones() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        reject_first_twice(&mut c, "1031p3");
+        // 「版本」現在排第二；再按一次又復原，前兩句按的仍然算數。
         press(&mut c, "1031p3");
         c.key(Key::Down);
-        c.key(shift_delete());
+        c.key(Key::Right);
+        let eff = c.key(shift_delete());
+        assert_eq!(notice(&eff), Some(&Notice::Rejected("版本".into())));
+        let list = candidates(&eff).unwrap();
+        let back = list.items.iter().position(|c| c.text == "版本").unwrap();
+        for _ in back..list.selected {
+            c.key(Key::Left);
+        }
+        let eff = c.key(shift_delete());
+        assert_eq!(notice(&eff), Some(&Notice::Restored("版本".into())));
+        c.reset();
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本");
+    }
+
+    #[test]
+    fn undoing_a_rejection_brings_back_the_choice_made_in_this_sentence() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        pick(&mut c, "1031p3", '2');
+        c.key(Key::Home);
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        for _ in 0..list.items.iter().position(|c| c.text == "坂本").unwrap() {
+            c.key(Key::Right);
+        }
+        let eff = c.key(shift_delete());
+        assert_eq!(preedit(&eff).text(), "版本");
+        let list = candidates(&eff).unwrap();
+        let back = list.items.iter().position(|c| c.text == "坂本").unwrap();
+        for _ in back..list.selected {
+            c.key(Key::Left);
+        }
+        let eff = c.key(shift_delete());
+        assert_eq!(notice(&eff), Some(&Notice::Restored("坂本".into())));
+        assert_eq!(preedit(&eff).text(), "坂本");
+        assert!(preedit(&eff).segments[0].pinned);
+    }
+
+    #[test]
+    fn a_rejection_lasts_when_the_word_before_it_is_sent_on_overflow() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        assert_eq!(preedit(&reject_first(&mut c, "su31031p3")).text(), "你坂本");
+        c.key(Key::Esc);
+        c.key(Key::End);
+        let mut sent = String::new();
+        for ch in "g4".repeat(MAX_SYLLABLES - 2).chars() {
+            for e in c.key(Key::Char(ch)) {
+                match e {
+                    Effect::Commit(t) => sent += &t,
+                    Effect::Preedit(p) if sent == "你" => {
+                        assert!(p.text().starts_with("坂本"), "{}", p.text());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(sent, "你");
+    }
+
+    #[test]
+    fn symbols_and_letters_cannot_be_rejected() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, user) = learning_composer(&bytes);
+        press(&mut c, "su3");
+        c.key(KeyEvent {
+            shift: true,
+            ..KeyEvent::plain(Key::Char('a'))
+        });
+        c.key(Key::Down);
+        let eff = c.key(shift_delete());
+        assert_eq!(notice(&eff), None);
+        assert!(candidates(&eff).is_some());
         assert!(user.learned().is_empty());
     }
 

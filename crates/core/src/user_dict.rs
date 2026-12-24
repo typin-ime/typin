@@ -11,7 +11,7 @@ use crate::decoder::{
     Segment, best_as_phrase_score, combination_score_after, phrase_score, phrase_score_after,
 };
 use crate::dict::{BigramRange, Choice, Dictionary, Phrase, Variant, WordId};
-use crate::learned::{Learned, Observation};
+use crate::learned::{Context, Learned, Observation};
 use crate::syllable::{Syllable, Tone};
 
 /// 使用者詞的 `WordId` 起始值（避開基礎詞庫的連續編號，且不參與基礎 bigram）。
@@ -46,6 +46,10 @@ const PACK_RANK_STEP: f32 = 1e-4;
 
 /// 僅剩唯一單音節且被隱藏時的降分，避免罕見單音節完全無字可出。
 const HIDDEN_FALLBACK_PENALTY: f32 = -10.0;
+
+/// 按過「別再這樣選」的詞，在同樣的前文之後扣的分（log10），也是上限：其他寫法都比它差這麼多時，
+/// 仍然選它，不會為了避開它而出現不通順的字。
+pub(crate) const REJECTION_PENALTY: f64 = -6.0;
 
 /// 使用者詞庫的不可變快照，供解碼期間零鎖查詢。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -198,6 +202,12 @@ pub trait UserDict: Send + Sync + std::fmt::Debug {
 
     /// 從一次送出學習。
     fn learn(&self, _observations: &[Observation]) {}
+
+    /// 別再這樣選：在這些前文之後壓低 `word`，直到淡掉、手動選回來或 [`restore`](Self::restore)。
+    fn reject(&self, _reading: &[Syllable], _word: &str, _contexts: &[Context]) {}
+
+    /// 復原 [`reject`](Self::reject)。
+    fn restore(&self, _reading: &[Syllable], _word: &str, _contexts: &[Context]) {}
 }
 
 /// 空的預設實作，不記錄任何詞。
@@ -293,6 +303,16 @@ impl UserDict for MemoryUserDict {
         let mut guard = self.learned.write().expect("learned lock");
         Arc::make_mut(&mut guard).learn(observations);
     }
+
+    fn reject(&self, reading: &[Syllable], word: &str, contexts: &[Context]) {
+        let mut guard = self.learned.write().expect("learned lock");
+        Arc::make_mut(&mut guard).reject(reading, word, contexts);
+    }
+
+    fn restore(&self, reading: &[Syllable], word: &str, contexts: &[Context]) {
+        let mut guard = self.learned.write().expect("learned lock");
+        Arc::make_mut(&mut guard).restore(reading, word, contexts);
+    }
 }
 
 /// 每層在疊加詞庫中的 `WordId` 區段寬度：第 k 層的詞編號為
@@ -311,6 +331,22 @@ pub struct DictLayers {
     pub user: Arc<UserDictData>,
     /// 使用者層學到的偏好，在最上面；只改變既有詞的先後，不會多出詞來。
     pub learned: Arc<Learned>,
+    /// 這次組字裡按的「別再這樣選」。不管前文多弱都立刻作用；之後還算不算數，由 `learned` 決定。
+    pub rejected: Arc<Learned>,
+}
+
+impl DictLayers {
+    fn has_learned(&self) -> bool {
+        !self.learned.is_empty() || !self.rejected.is_empty()
+    }
+
+    /// 使用者說過這個詞接在文字 `before` 之後時別再這樣選，現在還有多強（0–1）。
+    fn rejection(&self, before: Option<&str>, reading: &[Syllable], text: &str) -> f32 {
+        if self.rejected.rejected_now(before, reading, text) {
+            return 1.0;
+        }
+        self.learned.rejection(before, reading, text)
+    }
 }
 
 /// 依序把各層詞庫以有上限的加分疊加在唯讀基礎模型之上（ADR 0006、0012）：
@@ -367,6 +403,16 @@ impl<'a, D> LayeredDict<'a, D> {
         let (reading, text) = (segment.reading.as_slice(), segment.text.as_str());
         learned.strength_after(before, reading, text) > 0.0
             || (reading.len() > 1 && learned.strength_anywhere(reading, text) > 0.0)
+    }
+
+    /// 使用者層有沒有學到任何東西。
+    pub(crate) fn has_learned(&self) -> bool {
+        self.layers.has_learned()
+    }
+
+    /// 使用者說過這個詞接在文字 `before` 之後時別再這樣選，現在還有多強（0–1）。
+    pub(crate) fn rejection(&self, before: Option<&str>, reading: &[Syllable], text: &str) -> f32 {
+        self.layers.rejection(before, reading, text)
     }
 
     /// 使用者最近比較常手動選這個詞的程度；0 是沒有偏好。只給候選窗排序用，不影響首選。
@@ -565,6 +611,7 @@ impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
             packs,
             user,
             learned,
+            ..
         } = &self.layers;
         let below = apply_packs(
             self.base,
@@ -621,15 +668,22 @@ impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
 
     fn may_have_context_bonus(&self, reading: &[Syllable], word: WordId) -> bool {
         let learned = &self.layers.learned;
-        !learned.is_empty() && learned.may_have_context_bonus(reading, self.word(word))
+        let word = self.word(word);
+        self.layers.has_learned()
+            && (learned.may_have_context_bonus(reading, word)
+                || self.layers.rejected.may_have_context_bonus(reading, word))
     }
 
     fn context_bonus(&self, prev: Option<WordId>, reading: &[Syllable], word: WordId) -> f64 {
         let learned = &self.layers.learned;
-        if learned.is_empty() {
+        if !self.layers.has_learned() {
             return 0.0;
         }
         let before = prev.map(|w| self.word(w));
+        let rejection = self.layers.rejection(before, reading, self.word(word));
+        if rejection > 0.0 {
+            return f64::from(rejection) * REJECTION_PENALTY;
+        }
         let strength = learned.strength_after(before, reading, self.word(word));
         if strength <= 0.0 {
             return 0.0;

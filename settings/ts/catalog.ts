@@ -223,8 +223,8 @@ export const pages: Page[] = [
           {
             id: "demote",
             icon: 0xe74d,
-            title: "移除候選",
-            description: "在候選窗中刪除自訂詞，或隱藏其他詞",
+            title: "別再這樣選",
+            description: "候選窗開著時，壓低選取中的候選；移回去再按一次復原",
             control: () => keys("Shift", "Delete"),
           },
           {

@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
 use ime_options::Options;
-use ime_protocol::{CandidateList, Effect, Preedit};
+use ime_protocol::{CandidateList, Effect, Notice, Preedit};
 use windows::Win32::Foundation::{E_INVALIDARG, FALSE, LPARAM, POINT, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -196,14 +196,28 @@ impl TextService {
         }
     }
 
-    /// 在 `anchor` 旁浮出模式小膠囊；畫不出來不影響打字。
+    /// 在 `anchor` 旁浮出模式小膠囊。
     fn show_pill(&self, text: &str, anchor: Bounds) {
+        self.with_pill(|pill| pill.show(text, anchor));
+    }
+
+    /// 收起候選窗的提示（候選窗關掉了，或剛復原）；模式小膠囊照常淡出。
+    fn hide_notice(&self) {
+        if let Ok(pill) = self.pill.try_borrow() {
+            if let Some(p) = pill.as_ref() {
+                p.hide_notice();
+            }
+        }
+    }
+
+    /// 對小膠囊做 `f`，第一次用到時建立；畫不出來不影響打字。
+    fn with_pill(&self, f: impl FnOnce(&Pill) -> Result<()>) {
         let _ = with(&self.pill, |slot| {
             if slot.is_none() {
                 *slot = Pill::new().ok();
             }
             if let Some(pill) = slot.as_ref() {
-                let _ = pill.show(text, anchor);
+                let _ = f(pill);
             }
         });
     }
@@ -214,6 +228,7 @@ impl TextService {
             ui.end();
         }
         self.with_window(CandidateWindow::hide);
+        self.hide_notice();
     }
 
     /// 候選窗已經建立時對它做 `f`；重入或還沒建立就什麼都不做。
@@ -1077,17 +1092,53 @@ impl Inner {
             match effect {
                 Effect::Commit(text) => self.commit(ec, text)?,
                 Effect::Preedit(p) => marks = self.show(ec, p, candidates)?,
-                Effect::PassThrough | Effect::Candidates(_) | Effect::HideCandidates => {}
+                Effect::PassThrough
+                | Effect::Candidates(_)
+                | Effect::HideCandidates
+                | Effect::Notice(_) => {}
             }
+        }
+        let notice = self.effects.iter().find_map(|e| match e {
+            Effect::Notice(n) => Some(n),
+            _ => None,
+        });
+        if let Some(notice) = notice {
+            self.service.with_window(|w| w.announce_notice(notice));
         }
         match candidates {
-            Some(list) => self.show_candidates(ec, list, marks.as_ref()),
+            Some(list) => self.show_candidates(ec, list, marks.as_ref())?,
             // 候選窗關閉、送出、組字區清空：一定關掉。
-            None => {
-                self.service.hide_candidates();
-                Ok(())
-            }
+            None => self.service.hide_candidates(),
         }
+        if let Some(notice) = notice {
+            self.show_notice(ec, notice, candidates.is_some());
+        }
+        Ok(())
+    }
+
+    /// 在候選窗旁用一句話說明剛才按 Shift+Delete 的結果（D10）。復原時刪除線消失就看得出來，
+    /// 只把原本的提示收起來。
+    fn show_notice(&self, ec: u32, notice: &Notice, open: bool) {
+        let (text, sub) = match notice {
+            Notice::Rejected(word) => (format!("不再優先選「{word}」"), Some("移回去再按一次復原")),
+            Notice::RejectedHere(word) => {
+                (format!("這一句不選「{word}」"), Some("移回去再按一次復原"))
+            }
+            Notice::Removed(word) => (format!("已刪除你加的詞「{word}」"), None),
+            Notice::Restored(_) => return self.service.hide_notice(),
+        };
+        let Some(composition) = self.anchor(ec).or_else(caret_bounds) else {
+            return;
+        };
+        let mut window = None;
+        self.service.with_window(|w| window = w.bounds());
+        // 宿主自己畫候選時，我們的提示也不該蓋上去。
+        if open && window.is_none() {
+            return;
+        }
+        let window = window.unwrap_or(composition);
+        self.service
+            .with_pill(|pill| pill.show_notice(&text, sub, window, composition));
     }
 
     /// 小膠囊要靠著的位置：有組字區時是整個組字區（膠囊放在它右邊、不遮字），

@@ -3,10 +3,11 @@
 //! ```text
 //! 坂本	ㄅㄢˇ ㄅㄣˇ	*	1	0	2026-12-24
 //! 市	ㄕˋ	>你	2	0.5	2026-12-24
+//! 版本	ㄅㄢˇ ㄅㄣˇ	^	0	0	2026-12-24	1
 //! ```
 //!
 //! 欄位以 Tab 分隔：詞、音節、前文、手動選字次數、未退格送出次數、最後更新的日期。前文是 `*`
-//! （不管前面是什麼）、`^`（最前面）或 `>` 加上前一個詞。
+//! （不管前面是什麼）、`^`（最前面）或 `>` 加上前一個詞。按過「別再這樣選」的詞多一欄：按了幾次。
 #![allow(clippy::tabs_in_doc_comments, reason = "Tab 就是檔案格式")]
 
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ime_core::decoder::MAX_WORD_SYLLABLES;
-use ime_core::learned::{Context, MAX_PICKS, MAX_USES, Preference};
+use ime_core::learned::{Context, MAX_PICKS, MAX_REJECTIONS, MAX_USES, Preference};
 use ime_core::{Learned, Observation, Syllable, UserDict, UserDictData};
 
 use crate::{
@@ -25,7 +26,8 @@ use crate::{
 
 const FILE_HEADER: &str = "\
 # Typin 注音學習紀錄（UTF-8 純文字，可直接編輯與備份）\n\
-# 詞、音節、前文（* 不限、^ 最前面、>詞）、手動選字次數、未退格送出次數、最後更新日期，以 Tab 分隔\n";
+# 詞、音節、前文（* 不限、^ 最前面、>詞）、手動選字次數、未退格送出次數、最後更新日期，以 Tab 分隔\n\
+# 按過「別再這樣選」的詞在最後多一欄：按了幾次\n";
 
 /// 送出之後過多久才寫檔：連續送出合併成一次，也不讓磁碟卡住按鍵。
 const SAVE_DELAY: Duration = Duration::from_secs(2);
@@ -88,8 +90,12 @@ pub fn parse_learned(bytes: &[u8]) -> Result<Learned, UserDictError> {
 
 fn parse_row(line: &str) -> Result<(Vec<Syllable>, Preference), String> {
     let fields: Vec<&str> = line.trim_end().split('\t').collect();
+    let (fields, rejections) = match fields[..] {
+        [ref fields @ .., rejections] if fields.len() == 6 => (fields, rejections),
+        _ => (&fields[..], "0"),
+    };
     let [word, reading, context, picks, uses, day] = fields[..] else {
-        return Err(format!("expected 6 fields, got {}", fields.len()));
+        return Err(format!("expected 6 or 7 fields, got {}", fields.len()));
     };
     let reading = reading
         .split_whitespace()
@@ -116,6 +122,7 @@ fn parse_row(line: &str) -> Result<(Vec<Syllable>, Preference), String> {
         word: word.to_owned(),
         picks: count(picks, MAX_PICKS)?,
         uses: count(uses, MAX_USES)?,
+        rejections: count(rejections, MAX_REJECTIONS)?,
         day: parse_day(day).ok_or_else(|| format!("invalid date '{day}'"))?,
     };
     Ok((reading, preference))
@@ -131,7 +138,7 @@ pub fn format_learned(learned: &Learned) -> String {
             Context::Start => "^".to_owned(),
             Context::After(before) => format!(">{before}"),
         };
-        let _ = writeln!(
+        let _ = write!(
             out,
             "{}\t{}\t{context}\t{}\t{}\t{}",
             p.word,
@@ -140,6 +147,10 @@ pub fn format_learned(learned: &Learned) -> String {
             p.uses,
             format_day(p.day),
         );
+        if p.rejections > 0.0 {
+            let _ = write!(out, "\t{}", p.rejections);
+        }
+        out.push('\n');
     }
     out
 }
@@ -149,6 +160,8 @@ pub fn format_learned(learned: &Learned) -> String {
 enum Change {
     Learn(Vec<Observation>),
     Forget(Vec<Syllable>, String),
+    Reject(Vec<Syllable>, String, Vec<Context>),
+    Restore(Vec<Syllable>, String, Vec<Context>),
 }
 
 impl Change {
@@ -156,6 +169,8 @@ impl Change {
         match self {
             Self::Learn(observations) => learned.learn(observations),
             Self::Forget(reading, word) => learned.forget(reading, word),
+            Self::Reject(reading, word, contexts) => learned.reject(reading, word, contexts),
+            Self::Restore(reading, word, contexts) => learned.restore(reading, word, contexts),
         }
     }
 }
@@ -302,6 +317,16 @@ impl LearnedFile {
         self.change(Change::Forget(reading.to_vec(), word.to_owned()));
     }
 
+    pub fn reject(&self, reading: &[Syllable], word: &str, contexts: &[Context]) {
+        let (reading, contexts) = (reading.to_vec(), contexts.to_vec());
+        self.change(Change::Reject(reading, word.to_owned(), contexts));
+    }
+
+    pub fn restore(&self, reading: &[Syllable], word: &str, contexts: &[Context]) {
+        let (reading, contexts) = (reading.to_vec(), contexts.to_vec());
+        self.change(Change::Restore(reading, word.to_owned(), contexts));
+    }
+
     fn change(&self, change: Change) {
         let mut state = self.shared.lock();
         if change.apply(Arc::make_mut(&mut state.data)) {
@@ -395,6 +420,14 @@ impl UserDict for UserLayer {
     fn learn(&self, observations: &[Observation]) {
         self.learned.learn(observations);
     }
+
+    fn reject(&self, reading: &[Syllable], word: &str, contexts: &[Context]) {
+        self.learned.reject(reading, word, contexts);
+    }
+
+    fn restore(&self, reading: &[Syllable], word: &str, contexts: &[Context]) {
+        self.learned.restore(reading, word, contexts);
+    }
 }
 
 #[cfg(test)]
@@ -452,6 +485,31 @@ mod tests {
     }
 
     #[test]
+    fn rejections_are_saved_and_survive_reopening_until_restored() {
+        let dir = temp_dir("learned-rejected");
+        let path = dir.join("user_dict.txt");
+        let (reading, contexts) = (syl("ㄅㄢˇ ㄅㄣˇ"), [Context::Anywhere, Context::Start]);
+        let layer = UserLayer::open(&path);
+        layer.learn(&[picked("坂本", "ㄅㄢˇ ㄅㄣˇ", None)]);
+        let chosen = layer.learned();
+        layer.reject(&reading, "坂本", &contexts);
+        let rejected = layer.learned();
+        drop(layer);
+
+        let text = fs::read_to_string(learned_path_beside(&path)).unwrap();
+        let today = format_day(system_day());
+        let line = format!("坂本\tㄅㄢˇ ㄅㄣˇ\t^\t1\t0\t{today}\t1\n");
+        assert!(text.contains(&line), "{text}");
+        let layer = UserLayer::open(&path);
+        assert_eq!(layer.learned(), rejected);
+
+        layer.restore(&reading, "坂本", &contexts);
+        drop(layer);
+        assert_eq!(UserLayer::open(&path).learned(), chosen);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn old_choices_have_faded_by_the_time_the_file_is_read_again() {
         let dir = temp_dir("learned-old");
         let path = dir.join("user_dict.txt");
@@ -469,6 +527,8 @@ mod tests {
             "坂本\tban3\t*\t1\t0\t2026-12-24\n",
             "坂本\tㄅㄢˇ ㄅㄣˇ\t?\t1\t0\t2026-12-24\n",
             "坂本\tㄅㄢˇ ㄅㄣˇ\t*\tNaN\t0\t2026-12-24\n",
+            "坂本\tㄅㄢˇ ㄅㄣˇ\t*\t1\t0\t2026-12-24\t-1\n",
+            "坂本\tㄅㄢˇ ㄅㄣˇ\t*\t1\t0\t2026-12-24\t1\t1\n",
             "坂本\n",
         ] {
             fs::write(&path, bad).unwrap();

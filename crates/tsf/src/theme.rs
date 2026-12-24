@@ -85,6 +85,8 @@ pub struct Palette {
     pub accent: Color,
     pub selected_fill: Color,
     pub selected_text: Color,
+    /// 讀音列的淡底（D28）；高對比沒有淡底，改畫分隔線。
+    pub band: Color,
     /// 邊框粗細（DIP）。
     pub border: f32,
     /// 是否為 Windows 對比佈景主題。
@@ -107,6 +109,7 @@ impl Palette {
             accent: Color::rgb(0x005fb8),
             selected_fill: Color::rgba(0x000000, 0.06),
             selected_text: Color::rgb(0x1b1b1b),
+            band: Color::rgba(0x000000, 0.035),
             border: 1.0,
             high_contrast: false,
         }
@@ -128,6 +131,7 @@ impl Palette {
             accent: Color::rgb(0x60cdff),
             selected_fill: Color::rgba(0xffffff, 0.08),
             selected_text: Color::rgb(0xffffff),
+            band: Color::rgba(0xffffff, 0.045),
             border: 1.0,
             high_contrast: false,
         }
@@ -185,6 +189,7 @@ impl Palette {
             accent: highlight_text,
             selected_fill: highlight,
             selected_text: highlight_text,
+            band: window,
             border: 2.0,
             high_contrast: true,
         }

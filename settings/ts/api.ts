@@ -13,6 +13,7 @@ export interface Options {
   fuzzySounds: boolean;
   fuzzyPairs: { sounds: [string, string]; on: boolean }[];
   mixedEnglish: boolean;
+  readingLookup: boolean;
   reconvertKey: Shortcut;
 }
 
@@ -119,6 +120,7 @@ export const api = {
   setFuzzySounds: (on: boolean) => invoke<void>("set_fuzzy_sounds", { on }),
   setFuzzyPairs: (on: boolean[]) => invoke<void>("set_fuzzy_pairs", { on }),
   setMixedEnglish: (on: boolean) => invoke<void>("set_mixed_english", { on }),
+  setReadingLookup: (on: boolean) => invoke<void>("set_reading_lookup", { on }),
   setReconvertKey: (key: Shortcut) => invoke<void>("set_reconvert_key", { key }),
   open: (target: Target) => invoke<void>("open", { target }),
   /** 位置是實體像素；回傳視窗是否已放到最大。 */

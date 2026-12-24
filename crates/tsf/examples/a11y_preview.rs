@@ -140,7 +140,7 @@ mod preview {
         ];
 
         for (name, list, style, scale, work) in cases {
-            let canvas = candidate::render_offscreen(list, style, scale, work)?;
+            let canvas = candidate::render_offscreen(list, style, scale, work, false)?;
             let path = out_dir.join(name);
             write_png(&path, &canvas)
                 .map_err(|e| windows_core::Error::new(windows_core::HRESULT(-1), e.to_string()))?;
@@ -164,6 +164,7 @@ mod preview {
             selected: 0,
             page_size: 10,
             layout: CandidateLayout::Words,
+            lookup: None,
         }
     }
 
@@ -191,6 +192,7 @@ mod preview {
             layout: CandidateLayout::SymbolGrid {
                 title: "箭頭".into(),
             },
+            lookup: None,
         }
     }
 

@@ -127,6 +127,12 @@ fn check_candidates(list: &CandidateList, shown: &Preedit) {
         assert!(!c.text.is_empty(), "{c:?}");
         assert!(c.start + c.syllables <= syllables(shown), "{c:?}");
     }
+    if let Some(lookup) = &list.lookup {
+        assert_eq!(lookup.text.chars().count(), 1, "只查一個字");
+        let readings: Vec<_> = lookup.readings.iter().map(|r| r.syllable).collect();
+        let first = readings.first().expect("至少有目前的讀音");
+        assert!(!readings[1..].contains(first), "{lookup:?}");
+    }
 }
 
 /// 一次執行裡不變的設定。

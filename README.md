@@ -82,9 +82,9 @@ cargo run --manifest-path settings/Cargo.toml -- --dict data/base.dict
 
 裝好後在記事本按 Win+Space 切到「Typin 注音」，用大千配列打字、Enter 送出。
 第一次用時薄殼會在背景啟動 `ime-engine.exe`，之後同一個登入工作階段的所有程式共用它。
-方向鍵 ↓ 打開候選窗，數字鍵 1–0 選字，Space／PageDown 翻頁。組字中按 Ctrl+A 選取整個組字區，沒有正在組的注音時按 Space 插入空格。只裝 64 位元 DLL。
+方向鍵 ↓ 打開候選窗，數字鍵 1–0 選字，Space／PageDown 翻頁。在設定打開「讀音查詢」（預設關）後，選取一個字按 Win+/，候選窗會多一列那個字的所有讀音。組字中按 Ctrl+A 選取整個組字區，沒有正在組的注音時按 Space 插入空格。只裝 64 位元 DLL。
 
-候選窗方向、工作列圖示、半形標點、Ctrl 標點、自動補聲調、鄰鍵容錯、模糊音、中英混打、自訂詞與主題詞庫在開始功能表的「Typin 設定」裡調整。選項在切回打字的視窗時生效，主題詞庫立刻生效。
+候選窗方向、工作列圖示、半形標點、Ctrl 標點、自動補聲調、鄰鍵容錯、模糊音、中英混打、讀音查詢、自訂詞與主題詞庫在開始功能表的「Typin 設定」裡調整。選項在切回打字的視窗時生效，主題詞庫立刻生效。
 
 不安裝也能看候選窗長什麼樣子：`cargo run -p ime-tsf --example candidate_preview -- 1a`
 （參數是 mockup 的 frame 代碼 `1a`–`1h`，見 `docs/design/mockups/README.md`）。

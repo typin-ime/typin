@@ -114,6 +114,8 @@ struct State {
     mixed_english: bool,
     /// 重新轉換用哪個快捷鍵；和半形標點同時重讀。
     reconvert_key: ReconvertKey,
+    /// 重新轉換一個字時列出它的讀音；和半形標點同時重讀。
+    reading_lookup: bool,
     /// 焦點是否在密碼欄位（強制半形英文，離開後還原原本模式）。
     password: bool,
     /// 所有程式共用的模式 compartment 與它的變動通知訂閱。
@@ -135,6 +137,7 @@ impl State {
         self.fuzzy = options.active_fuzzy_pairs();
         self.mixed_english = options.mixed_english();
         self.reconvert_key = options.reconvert_key();
+        self.reading_lookup = options.reading_lookup();
     }
 
     fn look(&self) -> Look {
@@ -193,6 +196,7 @@ impl TextService {
                 fuzzy: 0,
                 mixed_english: false,
                 reconvert_key: ReconvertKey::default(),
+                reading_lookup: false,
                 password: false,
                 compartment: None,
                 fullwidth_compartment: None,
@@ -854,8 +858,10 @@ impl TextService_Impl {
             return Err(nothing);
         }
         let (target, range) = found.take().ok_or(nothing)?;
-        let effects = with(&self.state, |s| s.link.reconvert(target, Instant::now()))
-            .unwrap_or(Err(nothing))?;
+        let effects = with(&self.state, |s| {
+            s.link.reconvert(target, s.reading_lookup, Instant::now())
+        })
+        .unwrap_or(Err(nothing))?;
         let written = match &place.parent {
             Some(parent) => self.move_text(parent, &place.typing, effects, range, client_id),
             None => self.write(&place.typing, effects, range, client_id),
@@ -1639,8 +1645,7 @@ impl Inner {
                     *slot = CandidateWindow::new().ok();
                 }
                 if let Some(window) = slot.as_ref() {
-                    window.hide();
-                    window.announce_candidate(list);
+                    window.announce_only(list);
                 }
             });
             return Ok(());

@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 
-use ime_protocol::{CandidateLayout, CandidateList, Notice, Preedit};
+use ime_protocol::{CandidateLayout, CandidateList, Lookup, Notice, Preedit};
 use windows::Win32::Foundation::{HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_UNKNOWN, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
@@ -18,9 +18,9 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
-    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat,
-    IDWriteTextLayout,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS,
+    DWRITE_TEXT_RANGE, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
+    IDWriteTextFormat, IDWriteTextLayout, IDWriteTextLayout1,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED,
@@ -48,7 +48,7 @@ use windows_core::{BOOL, ComObject, Interface, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
 use crate::a11y::{Announcer, CandidateUiaProvider};
-use crate::present::{self, Bounds, Frame, Geometry, ItemSize, Orientation};
+use crate::present::{self, Bounds, Frame, Geometry, ItemSize, Orientation, ReadingSizes};
 use crate::theme::{self, Color, Palette};
 
 /// 候選窗的視窗類別；測試工具用它找候選窗。
@@ -60,6 +60,11 @@ const NUMBER_SIZE: f32 = 12.0;
 const GRID_NUMBER_SIZE: f32 = 10.0;
 const HEADER_SIZE: f32 = 13.0;
 const ARROW_SIZE: f32 = 10.0;
+/// 讀音列（mockup `.rd`、D28）：比候選字小一級，注音的字距收緊，聲調再貼近一點（單位是字級）。
+const READING_SIZE: f32 = 12.0;
+const EXAMPLE_GAP: f32 = 5.0;
+const ZHUYIN_SPACING: f32 = -0.08;
+const TONE_SPACING: f32 = -0.2;
 /// 候選字的行高（mockup `line-height: 1.35`）。
 const LINE_HEIGHT: f32 = 1.35;
 const CORNER: f32 = 8.0;
@@ -97,6 +102,12 @@ struct ItemLayouts {
     demoted: bool,
 }
 
+/// 讀音列的一個讀音；第一個是目前的讀音，畫成粗體。
+struct ReadingLayouts {
+    zhuyin: IDWriteTextLayout,
+    example: Option<IDWriteTextLayout>,
+}
+
 struct Arrow {
     layout: IDWriteTextLayout,
     enabled: bool,
@@ -105,12 +116,14 @@ struct Arrow {
 /// 畫一頁候選或符號表需要的一切。
 struct Scene {
     geometry: Geometry,
+    frame: Frame,
     palette: Palette,
     scale: f32,
     selected: usize,
     stacked: bool,
     header: Option<IDWriteTextLayout>,
     items: Vec<ItemLayouts>,
+    readings: Vec<ReadingLayouts>,
     previous: Option<Arrow>,
     next: Option<Arrow>,
 }
@@ -123,6 +136,7 @@ struct Fonts {
     number: IDWriteTextFormat,
     grid_number: IDWriteTextFormat,
     header: IDWriteTextFormat,
+    reading: IDWriteTextFormat,
     icons: IDWriteTextFormat,
 }
 
@@ -279,6 +293,13 @@ impl CandidateWindow {
             size
         };
         let (x, y) = present::place((width, height), first_word_x, focus_left, composition, work);
+        if y < composition.top {
+            if let Ok(mut painter) = self.painter.try_borrow_mut() {
+                if let Some(scene) = &mut painter.scene {
+                    scene.geometry.move_readings_to_bottom(scene.frame);
+                }
+            }
+        }
         // SAFETY: 視窗是我們建立的；不搶焦點。
         unsafe {
             SetWindowPos(
@@ -307,6 +328,15 @@ impl CandidateWindow {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
+    }
+
+    /// 候選清單由宿主自己畫：收起我們的窗，但照樣報讀。
+    pub fn announce_only(&self, list: &CandidateList) {
+        if let Ok(mut painter) = self.painter.try_borrow_mut() {
+            painter.scene = None;
+        }
+        self.suspend();
+        self.announce_candidate(list);
     }
 
     /// 透過 UIA 通知螢幕報讀器目前選取的候選與頁次（無報讀器監聽時零開銷）。
@@ -435,6 +465,45 @@ impl Painter {
         }
     }
 
+    fn readings(
+        &self,
+        lookup: &Lookup,
+        format: &IDWriteTextFormat,
+        scale: f32,
+    ) -> Result<Vec<ReadingLayouts>> {
+        let em = READING_SIZE * scale;
+        let range = |start: usize, length: usize| DWRITE_TEXT_RANGE {
+            startPosition: start as u32,
+            length: length as u32,
+        };
+        let readings = lookup.readings.iter().enumerate().map(|(i, r)| {
+            let zhuyin = self.layout(&r.zhuyin, format)?;
+            let example = (!r.example.is_empty())
+                .then(|| self.layout(&r.example, format))
+                .transpose()?;
+            // 注音符號與聲調都在 BMP，一個字元一個 UTF-16 單位。
+            let length = r.zhuyin.chars().count();
+            let spaced: IDWriteTextLayout1 = zhuyin.cast()?;
+            // SAFETY: 版面有效，範圍都在字串裡。
+            unsafe {
+                spaced.SetCharacterSpacing(0.0, ZHUYIN_SPACING * em, 0.0, range(0, length))?;
+                if length > 1 && r.zhuyin.ends_with(['ˊ', 'ˇ', 'ˋ', '˙']) {
+                    let before_tone = range(length - 2, 1);
+                    spaced.SetCharacterSpacing(0.0, TONE_SPACING * em, 0.0, before_tone)?;
+                }
+                if i == 0 {
+                    zhuyin.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range(0, length))?;
+                    if let Some(example) = &example {
+                        let length = r.example.encode_utf16().count();
+                        example.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range(0, length))?;
+                    }
+                }
+            }
+            Ok(ReadingLayouts { zhuyin, example })
+        });
+        readings.collect()
+    }
+
     /// 候選字、數字、箭頭的字型；倍率與字級不變時沿用，不在每個按鍵重建。
     fn fonts(&mut self, scale: f32, word_size: f32) -> Result<Fonts> {
         let key = (scale, word_size);
@@ -459,6 +528,10 @@ impl Painter {
                 &[w!("Microsoft JhengHei UI"), w!("Microsoft JhengHei")],
                 HEADER_SIZE * scale,
             )?,
+            reading: self.format(
+                &[w!("Microsoft JhengHei UI"), w!("Microsoft JhengHei")],
+                READING_SIZE * scale,
+            )?,
             icons: self.format(
                 &[w!("Segoe Fluent Icons"), w!("Segoe MDL2 Assets")],
                 ARROW_SIZE * scale,
@@ -481,6 +554,7 @@ impl Painter {
             number,
             grid_number,
             header: header_font,
+            reading,
             icons,
             ..
         } = self.fonts(scale, style.word_size)?;
@@ -493,7 +567,7 @@ impl Painter {
         let mut items = Vec::new();
         let mut sizes = Vec::new();
         let multi_page = list.has_previous_page() || list.has_next_page();
-        let (geometry, orientation, header, stacked) = match &list.layout {
+        let (mut geometry, orientation, header, stacked) = match &list.layout {
             CandidateLayout::SymbolGrid { title } => {
                 let header_layout = self.layout(title, &header_font)?;
                 let mut max_num_h = 0.0f32;
@@ -636,14 +710,39 @@ impl Painter {
                 })
             })
             .transpose()?;
+        let mut readings = Vec::new();
+        if let Some(lookup) = &list.lookup {
+            readings = self.readings(lookup, &reading, scale)?;
+            let example_gap = EXAMPLE_GAP * scale;
+            let widths: Vec<f32> = readings
+                .iter()
+                .map(|r| {
+                    let example = r.example.as_ref();
+                    width(&r.zhuyin) + example.map_or(0.0, |e| example_gap + width(e))
+                })
+                .collect();
+            geometry.add_readings(
+                frame(orientation),
+                ReadingSizes {
+                    widths: &widths,
+                    line_height: readings
+                        .iter()
+                        .map(|r| height(&r.zhuyin))
+                        .fold(0.0, f32::max),
+                    max_width: (work.right - work.left) as f32,
+                },
+            );
+        }
         Ok(Scene {
             geometry,
+            frame: frame(orientation),
             palette: style.palette,
             scale,
             selected: list.selected as usize % list.page_size.max(1) as usize,
             stacked,
             header,
             items,
+            readings,
             previous,
             next,
         })
@@ -738,11 +837,13 @@ fn rect(r: present::Rect) -> D2D_RECT_F {
 }
 
 /// 把候選窗或符號表離屏畫成點陣圖（預覽與 mockup 並排比較用，和視窗共用同一份 `draw`）。
+/// `above`：窗在組字區上方。
 pub fn render_offscreen(
     list: &CandidateList,
     style: Style,
     scale: f32,
     work: Bounds,
+    above: bool,
 ) -> Result<crate::canvas::Canvas> {
     // SAFETY: 單執行緒工廠。
     let (d2d, dwrite) = unsafe {
@@ -760,7 +861,10 @@ pub fn render_offscreen(
         uia: ComObject::new(CandidateUiaProvider::new(HWND::default())),
         announcer: Announcer::default(),
     };
-    let scene = painter.compose(list, &style, scale, work)?;
+    let mut scene = painter.compose(list, &style, scale, work)?;
+    if above {
+        scene.geometry.move_readings_to_bottom(scene.frame);
+    }
     let factories = crate::canvas::Factories::new()?;
     let canvas = crate::canvas::Canvas::new(
         &factories,
@@ -789,6 +893,19 @@ fn draw(target: &ID2D1RenderTarget, scene: &Scene) -> Result<()> {
         target.Clear(Some(&color(p.surface)));
         let border = p.border * s;
         let half = border / 2.0;
+        if let Some(row) = &g.readings {
+            target.FillRectangle(&rect(row.band), &brush(p.band)?);
+            if p.high_contrast {
+                let on_top = row.band.y <= border;
+                let edge = row.band.y + if on_top { row.band.h - s } else { 0.0 };
+                let line = present::Rect {
+                    y: edge,
+                    h: s,
+                    ..row.band
+                };
+                target.FillRectangle(&rect(line), &brush(p.stroke)?);
+            }
+        }
         target.DrawRoundedRectangle(
             &D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
@@ -811,6 +928,28 @@ fn draw(target: &ID2D1RenderTarget, scene: &Scene) -> Result<()> {
                 &secondary,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
             );
+        }
+        if let Some(row) = &g.readings {
+            for (i, (r, layouts)) in row.boxes.iter().zip(&scene.readings).enumerate() {
+                let ink = if i == 0 { &text } else { &secondary };
+                target.DrawTextLayout(
+                    Vector2 { x: r.x, y: r.y },
+                    &layouts.zhuyin,
+                    ink,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                if let Some(example) = &layouts.example {
+                    target.DrawTextLayout(
+                        Vector2 {
+                            x: r.x + width(&layouts.zhuyin) + EXAMPLE_GAP * s,
+                            y: r.y + baseline(&layouts.zhuyin) - baseline(example),
+                        },
+                        example,
+                        ink,
+                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    );
+                }
+            }
         }
         for (i, (item, layouts)) in g.items.iter().zip(&scene.items).enumerate() {
             let r = item.rect;

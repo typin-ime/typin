@@ -148,6 +148,7 @@ struct OptionValues {
     fuzzy_sounds: bool,
     fuzzy_pairs: Vec<FuzzyPair>,
     mixed_english: bool,
+    reading_lookup: bool,
     reconvert_key: Shortcut,
 }
 
@@ -186,6 +187,7 @@ fn options(app: State<App>) -> OptionValues {
                 .collect()
         },
         mixed_english: app.options.mixed_english(),
+        reading_lookup: app.options.reading_lookup(),
     }
 }
 
@@ -237,6 +239,12 @@ fn set_neighbouring_keys(app: State<App>, on: bool) -> Result<(), String> {
 #[tauri::command(async)]
 fn set_mixed_english(app: State<App>, on: bool) -> Result<(), String> {
     let saved = app.options.set_mixed_english(on);
+    saved.map_err(|e| not_saved(&e))
+}
+
+#[tauri::command(async)]
+fn set_reading_lookup(app: State<App>, on: bool) -> Result<(), String> {
+    let saved = app.options.set_reading_lookup(on);
     saved.map_err(|e| not_saved(&e))
 }
 
@@ -347,6 +355,7 @@ fn main() {
             set_fuzzy_sounds,
             set_fuzzy_pairs,
             set_mixed_english,
+            set_reading_lookup,
             set_reconvert_key,
             open,
             caption::place_caption_buttons,

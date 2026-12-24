@@ -1,15 +1,16 @@
 //! 用真的繪圖程式離屏畫出 mockup：符號表（sym-3a 分類層、sym-3b 符號層）與候選窗的
-//! 「別再這樣選」（dont-2a 按之前、2b 按之後、2c 刪除自己加的詞、2d 高對比），存成 PNG 給並排比較用（docs/design/mockups/README.md）。
+//! 「別再這樣選」（dont-2a 按之前、2b 按之後、2c 刪除自己加的詞、2d 高對比）、讀音列（look-5a
+//! 一般、5c 翻到上方、5d 深色、5e 高對比、5f 文字 200%），存成 PNG 給並排比較用（docs/design/mockups/README.md）。
 //!
 //! ```text
-//! cargo run -p ime-tsf --example symbol_preview -- <2a|2b|2c|2d|3a|3b> <out.png>
+//! cargo run -p ime-tsf --example symbol_preview -- <2a|2b|2c|2d|3a|3b|5a|5c|5d|5e|5f> <out.png>
 //! ```
 
 #[cfg(windows)]
 fn main() -> windows_core::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(id), Some(out)) = (args.first(), args.get(1)) else {
-        eprintln!("用法：symbol_preview <2a|2b|2c|2d|3a|3b> <out.png>");
+        eprintln!("用法：symbol_preview <2a|2b|2c|2d|3a|3b|5a|5c|5d|5e|5f> <out.png>");
         std::process::exit(2);
     };
     preview::run(id, out)
@@ -20,7 +21,7 @@ fn main() {}
 
 #[cfg(windows)]
 mod preview {
-    use ime_protocol::{Candidate, CandidateLayout, CandidateList};
+    use ime_protocol::{Candidate, CandidateLayout, CandidateList, Lookup, Reading};
     use ime_tsf::candidate::{self, Style};
     use ime_tsf::canvas::{self, Canvas, Factories};
     use ime_tsf::pill;
@@ -43,6 +44,16 @@ mod preview {
             popup_left: 41.0,
             notice: None,
             high_contrast: false,
+            dark: false,
+            text_scale: 1.0,
+            above: false,
+        };
+        let look = Board {
+            size: (620.0, 210.0),
+            label: "記事本　選取「重」按 Win＋/",
+            text: ["我們", "重", "新開始吧"],
+            popup_left: 44.6,
+            ..base
         };
         let rejected = Some(("不再優先選「坂本」", Some("移回去再按一次復原")));
         let (b, list) = match id {
@@ -104,6 +115,45 @@ mod preview {
                 },
                 arrows_list(),
             ),
+            "5a" => (look, again_list()),
+            "5c" => (
+                Board {
+                    size: (620.0, 230.0),
+                    label: "",
+                    text: ["步", "行", "上學"],
+                    popup_left: 24.6,
+                    above: true,
+                    ..look
+                },
+                walk_list(),
+            ),
+            "5d" => (
+                Board {
+                    label: "深色宿主",
+                    dark: true,
+                    ..look
+                },
+                again_list(),
+            ),
+            "5e" => (
+                Board {
+                    label: "對比佈景主題「水生」",
+                    high_contrast: true,
+                    ..look
+                },
+                again_list(),
+            ),
+            "5f" => (
+                Board {
+                    size: (620.0, 780.0),
+                    label: "文字大小 200%",
+                    text: ["步", "行", "上學"],
+                    popup_left: 13.2,
+                    text_scale: 2.0,
+                    ..look
+                },
+                walk_list(),
+            ),
             _ => {
                 eprintln!("不認得的 frame：{id}");
                 std::process::exit(2);
@@ -111,7 +161,7 @@ mod preview {
         };
         let style = Style {
             palette: b.palette(),
-            text_scale: 1.0,
+            text_scale: b.text_scale,
             // 符號表不看這個設定，自己決定排法。
             orientation: Orientation::Horizontal,
             word_size: candidate::WORD_SIZE,
@@ -122,7 +172,7 @@ mod preview {
             right: (b.size.0 * S) as i32,
             bottom: (b.size.1 * S) as i32,
         };
-        let popup = candidate::render_offscreen(&list, style, S, work)?;
+        let popup = candidate::render_offscreen(&list, style, S * b.text_scale, work, b.above)?;
         let scene = board(&f, &b, &popup, work)?;
         write_png(out, &scene)
             .map_err(|e| windows_core::Error::new(windows_core::HRESULT(-1), e.to_string()))?;
@@ -140,6 +190,10 @@ mod preview {
         popup_left: f32,
         notice: Option<(&'static str, Option<&'static str>)>,
         high_contrast: bool,
+        dark: bool,
+        text_scale: f32,
+        /// 宿主在底部，候選窗翻到上方。
+        above: bool,
     }
 
     impl Board {
@@ -151,6 +205,8 @@ mod preview {
                     Color::rgb(0x8ee3f0),
                     Color::rgb(0x263b50),
                 )
+            } else if self.dark {
+                Palette::dark(None)
             } else {
                 Palette::light(None)
             }
@@ -177,7 +233,43 @@ mod preview {
             selected: selected as u32,
             page_size: 10,
             layout: CandidateLayout::Words,
+            lookup: None,
         }
+    }
+
+    fn lookup_list(words: &[&str], readings: &[(&str, &str)]) -> CandidateList {
+        CandidateList {
+            lookup: Some(Lookup {
+                text: words[0].to_owned(),
+                readings: readings
+                    .iter()
+                    .map(|(zhuyin, example)| Reading {
+                        zhuyin: (*zhuyin).to_owned(),
+                        example: (*example).to_owned(),
+                    })
+                    .collect(),
+            }),
+            ..words_list(words, 0, None)
+        }
+    }
+
+    fn again_list() -> CandidateList {
+        lookup_list(
+            &["重", "蟲", "崇", "种"],
+            &[("ㄔㄨㄥˊ", "重新"), ("ㄓㄨㄥˋ", "重要")],
+        )
+    }
+
+    fn walk_list() -> CandidateList {
+        lookup_list(
+            &["行", "型", "形", "刑", "邢", "滎"],
+            &[
+                ("ㄒㄧㄥˊ", "行走"),
+                ("ㄏㄤˊ", "銀行"),
+                ("ㄒㄧㄥˋ", "品行"),
+                ("ㄏㄥˋ", "道行"),
+            ],
+        )
     }
 
     fn categories_list() -> CandidateList {
@@ -203,6 +295,7 @@ mod preview {
             selected: 0,
             page_size: 10,
             layout: CandidateLayout::SymbolCategories,
+            lookup: None,
         }
     }
 
@@ -230,6 +323,7 @@ mod preview {
             layout: CandidateLayout::SymbolGrid {
                 title: "箭頭".into(),
             },
+            lookup: None,
         }
     }
 
@@ -244,7 +338,7 @@ mod preview {
         )?;
         let text_fmt = f.format(
             &[w!("Microsoft JhengHei UI")],
-            20.0 * S,
+            20.0 * S * b.text_scale,
             DWRITE_FONT_WEIGHT_NORMAL,
         )?;
         let label_layout = f.layout(b.label, &label_fmt)?;
@@ -254,8 +348,15 @@ mod preview {
         let ch = text_m.width / b.text.concat().chars().count() as f32;
         let (desk, host, muted, ink) = if b.high_contrast {
             (0x202020, 0x202020, 0xffffff, 0xffffff)
+        } else if b.dark {
+            (0x121212, 0x1f1f1f, 0xc8c8c8, 0xffffff)
         } else {
             (0xe9eef3, 0xffffff, 0x606060, 0x1b1b1b)
+        };
+        let (card_top, card_bottom, text_top) = if b.above {
+            (height - 92.0, height - 20.0, height - 76.0)
+        } else {
+            (20.0, 72.0 + 30.0 * b.text_scale, 56.0)
         };
         // SAFETY: 都在 BeginDraw 與 EndDraw 之間。
         unsafe {
@@ -263,9 +364,9 @@ mod preview {
             target.Clear(Some(&canvas::color(Color::rgb(desk))));
             let card = D2D_RECT_F {
                 left: 20.0 * S,
-                top: 20.0 * S,
+                top: card_top * S,
                 right: (width - 20.0) * S,
-                bottom: 102.0 * S,
+                bottom: card_bottom * S,
             };
             let white = target.CreateSolidColorBrush(&canvas::color(Color::rgb(host)), None)?;
             let border =
@@ -300,7 +401,7 @@ mod preview {
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
             );
             let tx = 36.0 * S;
-            let ty = 56.0 * S;
+            let ty = text_top * S;
             target.DrawTextLayout(
                 Vector2 { x: tx, y: ty },
                 &text_layout,
@@ -330,7 +431,12 @@ mod preview {
             );
             target.EndDraw(None, None)?;
         }
-        let (left, top) = ((b.popup_left * S) as i32, (112.0 * S) as i32);
+        let left = (b.popup_left * S) as i32;
+        let top = if b.above {
+            (card_top * S) as i32 - popup.height
+        } else {
+            ((card_bottom + 10.0) * S) as i32
+        };
         blit(&mut out, popup, left, top);
         if let Some((text, sub)) = b.notice {
             let notice = pill::render(f, text, sub, b.palette(), S)?;

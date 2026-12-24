@@ -152,9 +152,11 @@ impl<E: Engine> Link<E> {
     }
 
     /// 請引擎把選取的文字放回組字區，沒有選取時是游標前剛送出的那一段；不能轉時回傳原因。
+    /// `lookup`：只有一個字時附上它的所有讀音。
     pub fn reconvert(
         &mut self,
         target: Target,
+        lookup: bool,
         now: Instant,
     ) -> Result<Vec<Effect>, CannotReconvert> {
         let Target {
@@ -167,6 +169,7 @@ impl<E: Engine> Link<E> {
             before,
             selected,
             after,
+            lookup,
         };
         match self.call(&req, now) {
             Some(Response::Effects(effects)) => Ok(effects),

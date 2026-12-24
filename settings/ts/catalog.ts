@@ -269,6 +269,22 @@ export const pages: Page[] = [
         ],
       },
       {
+        title: "特殊輸入",
+        rows: [
+          {
+            id: "reading-lookup",
+            icon: 0xe82d,
+            title: "讀音查詢",
+            description: "選取一個字按重新轉換，候選窗多一列讀音　重 ㄓㄨㄥˋ 重要　ㄔㄨㄥˊ 重新",
+            control: (options) =>
+              toggle("讀音查詢", options.readingLookup, async (on) => {
+                await api.setReadingLookup(on);
+                options.readingLookup = on;
+              }),
+          },
+        ],
+      },
+      {
         title: "快捷鍵",
         rows: [
           {

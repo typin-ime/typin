@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use ime_core::{DictBuilder, Syllable, Variant};
 use ime_protocol::client::Client;
-use ime_protocol::{CannotReconvert, Effect, Key, KeyEvent, Notice, Request, Response, VERSION};
+use ime_protocol::{
+    CannotReconvert, Effect, Key, KeyEvent, Lookup, Notice, Reading, Request, Response, VERSION,
+};
 use support::{
     CONTEXT, Engine, char_key, command, key, key_event, percentile, spawn, type_sentence, unique,
 };
@@ -271,11 +273,22 @@ fn reconvert_selection(
     selected: &str,
     after: &str,
 ) -> Result<Vec<Effect>, CannotReconvert> {
+    reconvert_with(c, before, selected, after, true)
+}
+
+fn reconvert_with(
+    c: &mut Client,
+    before: &str,
+    selected: &str,
+    after: &str,
+    lookup: bool,
+) -> Result<Vec<Effect>, CannotReconvert> {
     let request = Request::Reconvert {
         context: CONTEXT,
         before: before.into(),
         selected: selected.into(),
         after: after.into(),
+        lookup,
     };
     match c.call(&request).unwrap() {
         Response::Effects(e) => Ok(e),
@@ -329,6 +342,34 @@ fn text_written_by_someone_else_can_be_reconverted() {
     }
     let _ = std::fs::remove_file(dict);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_readings_of_a_character_travel_over_the_pipe_unless_turned_off() {
+    let dict = test_dict();
+    let engine = Engine::start(&dict);
+    let mut c = engine.session();
+    let mut lookup = |on| {
+        let effects = reconvert_with(&mut c, "", "好", "", on).unwrap();
+        let Some(Effect::Candidates(list)) = effects.last() else {
+            panic!("{effects:?}")
+        };
+        let lookup = list.lookup.clone();
+        key(&mut c, Key::Esc);
+        key(&mut c, Key::Esc);
+        lookup
+    };
+    let expected = Lookup {
+        text: "好".into(),
+        readings: vec![Reading {
+            zhuyin: "ㄏㄠˇ".into(),
+            example: "你好".into(),
+        }],
+    };
+    assert_eq!(lookup(true), Some(expected));
+    assert_eq!(lookup(false), None);
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
 }
 
 #[test]

@@ -184,8 +184,10 @@ impl<D: Dictionary + Copy> Session<D> {
                 before,
                 selected,
                 after,
+                lookup,
             } => match self.contexts.get_mut(&context) {
                 Some(c) => {
+                    c.composer.set_reading_lookup(lookup);
                     let result = if selected.is_empty() {
                         Ok(c.composer.reconvert(&before))
                     } else {
@@ -301,6 +303,17 @@ fn wire_effect(e: ime_core::Effect) -> proto::Effect {
                     proto::CandidateLayout::SymbolGrid { title }
                 }
             },
+            lookup: list.lookup.map(|lookup| proto::Lookup {
+                text: lookup.text,
+                readings: lookup
+                    .readings
+                    .into_iter()
+                    .map(|r| proto::Reading {
+                        zhuyin: r.syllable.to_string(),
+                        example: r.example,
+                    })
+                    .collect(),
+            }),
         }),
         ime_core::Effect::HideCandidates => proto::Effect::HideCandidates,
         ime_core::Effect::Notice(notice) => proto::Effect::Notice(match notice {

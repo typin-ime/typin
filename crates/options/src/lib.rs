@@ -25,6 +25,7 @@ const FUZZY_SOUNDS: &str = "FuzzySounds";
 const FUZZY_PAIRS: &str = "FuzzyPairs";
 const MIXED_ENGLISH: &str = "MixedEnglish";
 const RECONVERT_KEY: &str = "ReconvertKey";
+const READING_LOOKUP: &str = "ReadingLookup";
 const TASKBAR_ICON: &str = "TaskbarIcon";
 
 /// 叫出重新轉換的快捷鍵（D9）。
@@ -215,6 +216,19 @@ impl Options {
         Ok(key.set_string(RECONVERT_KEY, value)?)
     }
 
+    /// DWORD 值 `ReadingLookup`（讀音查詢）：非零才是開啟，預設關閉（D29）。
+    pub fn reading_lookup(&self) -> bool {
+        CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_u32(READING_LOOKUP))
+            .is_ok_and(|v| v != 0)
+    }
+
+    pub fn set_reading_lookup(&self, on: bool) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_u32(READING_LOOKUP, on.into())?)
+    }
+
     /// 字串值 `TaskbarIcon`：工作列圖示的款式，見 [`TaskbarIcon::id`]。圖示檔另外寫。
     pub fn taskbar_icon(&self) -> TaskbarIcon {
         CURRENT_USER
@@ -317,6 +331,13 @@ mod tests {
             options.set_reconvert_key(key).unwrap();
             assert_eq!(shell.reconvert_key(), key);
         }
+
+        assert!(!shell.reading_lookup());
+        options.set_reading_lookup(true).unwrap();
+        assert!(shell.reading_lookup());
+        assert_eq!(raw.get_u32("ReadingLookup").unwrap(), 1);
+        options.set_reading_lookup(false).unwrap();
+        assert!(!shell.reading_lookup());
 
         assert_eq!(shell.taskbar_icon(), TaskbarIcon::Zhuyin);
         options.set_taskbar_icon(TaskbarIcon::ToneFace).unwrap();

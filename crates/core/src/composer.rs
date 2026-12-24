@@ -46,6 +46,7 @@ use crate::dict::Dictionary;
 use crate::english::{self, End, Judge, Reading};
 use crate::keyboard::{self, KeyResult, Splits, SyllableEditor};
 use crate::learned::{Context, Learned, Observation};
+use crate::lookup::Lookup;
 use crate::rerank::{self, NoopReranker, Reranker};
 use crate::syllable::{Syllable, Tone};
 use crate::symbols::SymbolTable;
@@ -227,6 +228,8 @@ pub struct CandidateList {
     pub selected: usize,
     pub page_size: usize,
     pub layout: CandidateLayout,
+    /// 重新轉換一個字時，候選窗多的一列讀音（D13）；其他時候是 `None`。
+    pub lookup: Option<Lookup>,
 }
 
 impl CandidateList {
@@ -524,6 +527,8 @@ pub struct Composer<D> {
     restored: Option<Restored>,
     /// 這次組字裡按的「別再這樣選」；見 [`DictLayers::rejected`]。
     rejected: Arc<Learned>,
+    /// 重新轉換一個字時列出它的讀音（設定的「讀音查詢」）。
+    reading_lookup: bool,
 }
 
 impl<D: Dictionary> Composer<D> {
@@ -561,6 +566,7 @@ impl<D: Dictionary> Composer<D> {
             sent: None,
             restored: None,
             rejected: Arc::default(),
+            reading_lookup: true,
         }
     }
 
@@ -600,6 +606,11 @@ impl<D: Dictionary> Composer<D> {
             learned: self.user_dict.learned(),
             rejected: Arc::clone(&self.rejected),
         }
+    }
+
+    /// 重新轉換一個字時，候選窗要不要列出它的所有讀音；預設要。下一次重新轉換起生效。
+    pub fn set_reading_lookup(&mut self, on: bool) {
+        self.reading_lookup = on;
     }
 
     pub fn dictionary(&self) -> &D {
@@ -791,6 +802,13 @@ impl<D: Dictionary> Composer<D> {
                 self.cursor = word.start;
             }
             self.open_candidates();
+            let mut chars = text.chars();
+            let lookup = match (chars.next(), chars.next()) {
+                (Some(c), None) if self.reading_lookup => {
+                    Some(Lookup::new(&self.dict, c, self.shown_reading()[word.start]))
+                }
+                _ => None,
+            };
             if let Some(Picker::Words { list, .. }) = &mut self.picker {
                 let original = list.items.iter().position(|c| {
                     (c.start, c.syllables) == (word.start, word.syllables) && c.text == word.text
@@ -798,6 +816,7 @@ impl<D: Dictionary> Composer<D> {
                 if let Some(at) = original {
                     list.items[..=at].rotate_right(1);
                 }
+                list.lookup = lookup;
             }
         }
         let mut effects = vec![Effect::Reclaim(sent.text.clone())];
@@ -1309,6 +1328,7 @@ impl<D: Dictionary> Composer<D> {
         let Some(Picker::Words { list, rejected }) = &self.picker else {
             return None;
         };
+        let lookup = list.lookup.clone();
         let c = list.items.get(index)?.clone();
         if c.reading.is_empty() {
             return None;
@@ -1380,6 +1400,9 @@ impl<D: Dictionary> Composer<D> {
                 .unwrap_or(index);
         }
         self.picker = words_picker(items, selected, rejected);
+        if let Some(Picker::Words { list, .. }) = &mut self.picker {
+            list.lookup = lookup;
+        }
         Some(notice)
     }
 
@@ -2067,6 +2090,7 @@ impl<D: Dictionary> Composer<D> {
                 selected: *selected,
                 page_size: PAGE_SIZE,
                 layout: CandidateLayout::SymbolCategories,
+                lookup: None,
             }),
             Picker::SymbolItems { category, selected } => {
                 let cat = &self.symbols.categories()[*category];
@@ -2088,6 +2112,7 @@ impl<D: Dictionary> Composer<D> {
                     layout: CandidateLayout::SymbolGrid {
                         title: cat.name.clone(),
                     },
+                    lookup: None,
                 })
             }
         }
@@ -2145,6 +2170,7 @@ fn words_picker(items: Vec<Candidate>, selected: usize, rejected: Vec<Rejected>)
             selected,
             page_size: PAGE_SIZE,
             layout: CandidateLayout::Words,
+            lookup: None,
         },
         rejected,
     })
@@ -2660,6 +2686,135 @@ mod tests {
             let list = candidates(&effects).expect("candidates open right away");
             assert_eq!(texts(list), ["重", expected]);
         }
+    }
+
+    /// 讀音列查的字，以及每個讀音與例詞。
+    fn lookup(effects: &[Effect]) -> Option<(String, Vec<(String, String)>)> {
+        let lookup = candidates(effects)?.lookup.as_ref()?;
+        let readings = lookup.readings.iter();
+        let readings = readings.map(|r| (r.syllable.to_string(), r.example.clone()));
+        Some((lookup.text.clone(), readings.collect()))
+    }
+
+    #[test]
+    fn a_selected_character_shows_all_its_readings_with_the_one_in_use_first() {
+        let bytes = polyphone_dict_bytes();
+        let chong = ("ㄔㄨㄥˊ".to_owned(), "重新".to_owned());
+        let zhong = ("ㄓㄨㄥˋ".to_owned(), "重要".to_owned());
+        for (before, after, expected) in [
+            ("", "新", [chong.clone(), zhong.clone()]),
+            ("很", "要", [zhong, chong]),
+        ] {
+            let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+            let effects = c.reconvert_selection(before, "重", after).unwrap();
+            let expected = Some(("重".to_owned(), expected.to_vec()));
+            assert_eq!(lookup(&effects), expected);
+            // 移動選取時還在，關掉候選窗才消失。
+            assert_eq!(lookup(&c.key(Key::Down)), expected);
+            c.key(Key::Esc);
+            assert_eq!(lookup(&c.key(Key::Down)), None);
+        }
+    }
+
+    #[test]
+    fn a_reading_no_word_uses_is_shown_without_an_example() {
+        let bytes = polyphone_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        let effects = c.reconvert_selection("", "蟲", "").unwrap();
+        let only = ("ㄔㄨㄥˊ".to_owned(), String::new());
+        assert_eq!(lookup(&effects), Some(("蟲".to_owned(), vec![only])));
+    }
+
+    #[test]
+    fn a_reading_found_only_inside_words_is_listed_last() {
+        let mut b = DictBuilder::new();
+        for (text, zhuyin, score, variant) in [
+            ("咖", "ㄎㄚ", -4.0, Variant::Primary),
+            ("咖", "ㄐㄧㄚ", -4.0, Variant::Uncommon),
+            ("咖啡", "ㄎㄚ ㄈㄟ", -3.0, Variant::Primary),
+            ("咖喱", "ㄍㄚ ㄌㄧˊ", -2.0, Variant::Primary),
+            // 罕用讀音的詞不算數。
+            ("咖哩", "ㄎㄚˇ ㄌㄧˇ", -2.0, Variant::Uncommon),
+        ] {
+            b.add_phrase(text, &syl(zhuyin), score, variant);
+        }
+        let bytes = b.build();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        let effects = c.reconvert_selection("", "咖", "啡").unwrap();
+        let (_, readings) = lookup(&effects).unwrap();
+        let expected = [("ㄎㄚ", "咖啡"), ("ㄐㄧㄚ", ""), ("ㄍㄚ", "咖喱")];
+        assert_eq!(readings, expected.map(|(r, w)| (r.into(), w.into())));
+    }
+
+    #[test]
+    fn examples_are_words_with_only_one_way_to_read_the_character() {
+        let mut b = DictBuilder::new();
+        for (text, zhuyin, score) in [
+            ("處", "ㄔㄨˇ", -3.5),
+            ("處", "ㄔㄨˋ", -3.5),
+            // 最常用，但看不出是哪個音。
+            ("處理", "ㄔㄨˇ ㄌㄧˇ", -3.0),
+            ("處理", "ㄔㄨˋ ㄌㄧˇ", -3.0),
+            ("到處", "ㄉㄠˋ ㄔㄨˋ", -4.0),
+        ] {
+            b.add_phrase(text, &syl(zhuyin), score, Variant::Primary);
+        }
+        let bytes = b.build();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        let effects = c.reconvert_selection("到", "處", "").unwrap();
+        let (_, readings) = lookup(&effects).unwrap();
+        let expected = [("ㄔㄨˋ", "到處"), ("ㄔㄨˇ", "處理")];
+        assert_eq!(readings, expected.map(|(r, w)| (r.into(), w.into())));
+    }
+
+    #[test]
+    fn readings_are_shown_only_when_one_character_is_reconverted() {
+        let bytes = polyphone_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        // 一個詞也會直接打開候選窗，但沒有讀音列（D13）。
+        for selected in ["重新", "重，"] {
+            let effects = c.reconvert_selection("", selected, "").unwrap();
+            assert!(candidates(&effects).is_some(), "{selected}");
+            assert_eq!(lookup(&effects), None, "{selected}");
+            c.reset();
+        }
+        // 平常打字時按 ↓ 也沒有。
+        press(&mut c, "5j/4");
+        assert_eq!(lookup(&c.key(Key::Down)), None);
+    }
+
+    #[test]
+    fn a_character_that_was_just_sent_shows_the_typed_reading_first() {
+        let bytes = polyphone_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "tj/6"); // ㄔㄨㄥˊ
+        assert_eq!(commits(&c.key(Key::Enter)), ["重"]);
+        let (_, readings) = lookup(&c.reconvert("很重")).expect("one character");
+        assert_eq!(readings[0].0, "ㄔㄨㄥˊ");
+        assert_eq!(readings.len(), 2);
+    }
+
+    #[test]
+    fn rejecting_a_candidate_keeps_the_readings() {
+        let bytes = polyphone_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        let before = lookup(&c.reconvert_selection("", "重", "新").unwrap());
+        assert!(before.is_some());
+        let reject = KeyEvent {
+            shift: true,
+            ..KeyEvent::plain(Key::Delete)
+        };
+        assert_eq!(lookup(&c.key(reject)), before);
+    }
+
+    #[test]
+    fn readings_are_not_shown_when_reading_lookup_is_off() {
+        let bytes = polyphone_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        c.set_reading_lookup(false);
+        let effects = c.reconvert_selection("", "重", "新").unwrap();
+        assert_eq!(texts(candidates(&effects).unwrap()), ["重", "蟲"]);
+        assert_eq!(lookup(&effects), None);
     }
 
     #[test]

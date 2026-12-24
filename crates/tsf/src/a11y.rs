@@ -9,7 +9,7 @@
 
 use std::sync::Mutex;
 
-use ime_protocol::{CandidateLayout, CandidateList, Notice, Preedit};
+use ime_protocol::{CandidateLayout, CandidateList, Lookup, Notice, Preedit};
 use windows::Win32::Foundation::{HWND, S_OK, VARIANT_BOOL};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4};
 use windows::Win32::UI::Accessibility::{
@@ -60,6 +60,19 @@ pub fn notice_announcement(notice: &Notice) -> String {
         Notice::Restored(word) => format!("{word}，已復原"),
         Notice::Removed(word) => format!("{word}，已刪除你加的詞"),
     }
+}
+
+/// 螢幕報讀器朗讀的讀音列（mockup 5a）。
+pub fn lookup_announcement(lookup: &Lookup) -> String {
+    let readings = lookup.readings.iter().map(|r| {
+        if r.example.is_empty() {
+            r.zhuyin.clone()
+        } else {
+            format!("{}，如{}", r.zhuyin, r.example)
+        }
+    });
+    let readings: Vec<String> = readings.collect();
+    format!("{}，讀 {}", lookup.text, readings.join("；也讀 "))
 }
 
 /// 產生螢幕報讀器朗讀組字區用的文字；組字區為空時回傳 `None`。
@@ -142,6 +155,8 @@ impl IRawElementProviderSimple_Impl for CandidateUiaProvider_Impl {
 #[derive(Default)]
 pub struct Announcer {
     last_candidate: Option<String>,
+    /// 讀音列開著候選窗時只念一次。
+    last_lookup: Option<String>,
     last_preedit: Option<String>,
 }
 
@@ -154,6 +169,19 @@ impl Announcer {
         let Some(text) = candidate_announcement(list) else {
             return;
         };
+        let lookup = list.lookup.as_ref().map(lookup_announcement);
+        if lookup != self.last_lookup {
+            if let Some(text) = &lookup {
+                // 緊接著就會朗讀選取的候選；這一句不能被它蓋掉。
+                raise_notification(
+                    provider,
+                    text,
+                    "TypinLookup",
+                    NotificationProcessing_ImportantAll,
+                );
+            }
+            self.last_lookup = lookup;
+        }
         provider.set_name(&text);
         if self.last_candidate.as_deref() == Some(text.as_str()) {
             return;
@@ -200,6 +228,7 @@ impl Announcer {
 
     pub fn clear_candidate(&mut self) {
         self.last_candidate = None;
+        self.last_lookup = None;
     }
 
     pub fn clear_preedit(&mut self) {
@@ -266,7 +295,7 @@ fn variant_bstr(val: &str) -> VARIANT {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ime_protocol::{Candidate, PreeditSegment};
+    use ime_protocol::{Candidate, PreeditSegment, Reading};
 
     #[test]
     fn formats_candidate_announcement_with_page_info() {
@@ -284,6 +313,7 @@ mod tests {
             selected: 10,
             page_size: 10,
             layout: CandidateLayout::Words,
+            lookup: None,
         };
         assert_eq!(
             candidate_announcement(&list).as_deref(),
@@ -306,6 +336,7 @@ mod tests {
             layout: CandidateLayout::SymbolGrid {
                 title: "箭頭".into(),
             },
+            lookup: None,
         };
         assert_eq!(
             candidate_announcement(&list).as_deref(),
@@ -336,10 +367,32 @@ mod tests {
             selected: 0,
             page_size: 10,
             layout: CandidateLayout::Words,
+            lookup: None,
         };
         assert_eq!(
             candidate_announcement(&list).as_deref(),
             Some("第 1 項，坂本，不再優先選")
+        );
+    }
+
+    #[test]
+    fn every_reading_is_announced_with_its_example() {
+        let reading = |zhuyin: &str, example: &str| Reading {
+            zhuyin: zhuyin.into(),
+            example: example.into(),
+        };
+        let lookup = |text: &str, readings| Lookup {
+            text: text.into(),
+            readings,
+        };
+        let both = vec![reading("ㄔㄨㄥˊ", "重新"), reading("ㄓㄨㄥˋ", "重要")];
+        assert_eq!(
+            lookup_announcement(&lookup("重", both)),
+            "重，讀 ㄔㄨㄥˊ，如重新；也讀 ㄓㄨㄥˋ，如重要"
+        );
+        assert_eq!(
+            lookup_announcement(&lookup("蟲", vec![reading("ㄔㄨㄥˊ", "")])),
+            "蟲，讀 ㄔㄨㄥˊ"
         );
     }
 

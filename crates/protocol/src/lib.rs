@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -232,6 +232,23 @@ pub enum CandidateLayout {
     SymbolGrid { title: String },
 }
 
+/// 一個字的一種讀音。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    pub zhuyin: String,
+    /// 念這個音的常見詞；找不到時是空的。
+    pub example: String,
+}
+
+/// 讀音查詢：一個字的所有讀音，候選窗多畫一列。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lookup {
+    /// 查的字。
+    pub text: String,
+    /// 至少一個；第一個是它在原文裡的讀音。
+    pub readings: Vec<Reading>,
+}
+
 /// 候選窗的完整狀態，足以畫候選窗、提供 TSF 候選清單 UI element 與螢幕報讀器。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CandidateList {
@@ -241,6 +258,8 @@ pub struct CandidateList {
     pub selected: u32,
     pub page_size: u32,
     pub layout: CandidateLayout,
+    /// 只有重新轉換一個字時才有。
+    pub lookup: Option<Lookup>,
 }
 
 impl CandidateList {
@@ -346,6 +365,8 @@ pub enum Request {
         before: String,
         selected: String,
         after: String,
+        /// 只有一個字時要不要附上它的所有讀音（設定由薄殼讀取）。
+        lookup: bool,
     },
     /// 設定介面改了主題詞庫：請引擎重新讀取。所有連線的輸入情境都會在下一次開始組字時換上，
     /// 正在組的字不受影響。不需要輸入情境，回應 [`Response::Ok`]。
@@ -503,12 +524,14 @@ pub fn encode_request(req: &Request) -> Vec<u8> {
             before,
             selected,
             after,
+            lookup,
         } => {
             w.push(tag::RECONVERT);
             put_u32(&mut w, *context);
             put_str(&mut w, before);
             put_str(&mut w, selected);
             put_str(&mut w, after);
+            w.push(u8::from(*lookup));
         }
         Request::Reload => w.push(tag::RELOAD),
     }
@@ -540,6 +563,7 @@ pub fn decode_request(buf: &[u8]) -> io::Result<Request> {
             before: r.string()?,
             selected: r.string()?,
             after: r.string()?,
+            lookup: r.bool()?,
         },
         tag::RELOAD => Request::Reload,
         t => return Err(invalid_owned(format!("unknown request tag {t}"))),
@@ -708,6 +732,15 @@ fn put_effect(w: &mut Vec<u8>, e: &Effect) {
                     put_str(w, title);
                 }
             }
+            w.push(u8::from(list.lookup.is_some()));
+            if let Some(lookup) = &list.lookup {
+                put_str(w, &lookup.text);
+                put_u32(w, lookup.readings.len() as u32);
+                for r in &lookup.readings {
+                    put_str(w, &r.zhuyin);
+                    put_str(w, &r.example);
+                }
+            }
         }
         Effect::HideCandidates => w.push(tag::E_HIDE_CANDIDATES),
         Effect::Notice(notice) => {
@@ -840,6 +873,7 @@ impl Reader<'_> {
                     },
                     t => return Err(invalid_owned(format!("unknown candidate layout {t}"))),
                 };
+                let lookup = self.bool()?.then(|| self.lookup()).transpose()?;
                 if page_size == 0 || (selected as usize) >= items.len() {
                     return Err(invalid("invalid candidate list"));
                 }
@@ -848,6 +882,7 @@ impl Reader<'_> {
                     selected,
                     page_size,
                     layout,
+                    lookup,
                 })
             }
             tag::E_HIDE_CANDIDATES => Effect::HideCandidates,
@@ -860,6 +895,22 @@ impl Reader<'_> {
             }),
             t => return Err(invalid_owned(format!("unknown effect tag {t}"))),
         })
+    }
+
+    fn lookup(&mut self) -> io::Result<Lookup> {
+        let text = self.string()?;
+        let n = self.u32()? as usize;
+        let mut readings = Vec::with_capacity(n.min(16));
+        for _ in 0..n {
+            readings.push(Reading {
+                zhuyin: self.string()?,
+                example: self.string()?,
+            });
+        }
+        if readings.is_empty() {
+            return Err(invalid("a lookup without readings"));
+        }
+        Ok(Lookup { text, readings })
     }
 
     fn finish(&self) -> io::Result<()> {
@@ -938,12 +989,14 @@ mod tests {
                 before: "剛送出的𠀀".into(),
                 selected: String::new(),
                 after: String::new(),
+                lookup: false,
             },
             Request::Reconvert {
                 context: 3,
                 before: "前文".into(),
                 selected: "選取的𠀀".into(),
                 after: "\n後文".into(),
+                lookup: true,
             },
             Request::Reload,
             Request::TestKey { context: 1, event },
@@ -972,6 +1025,11 @@ mod tests {
                 Effect::Preedit(sample_preedit()),
                 Effect::PassThrough,
                 Effect::Candidates(sample_candidates()),
+                Effect::Candidates(CandidateList {
+                    layout: CandidateLayout::Words,
+                    lookup: Some(sample_lookup()),
+                    ..sample_candidates()
+                }),
                 Effect::HideCandidates,
                 Effect::Notice(Notice::Rejected("坂本".into())),
                 Effect::Notice(Notice::RejectedHere("坂本".into())),
@@ -1061,6 +1119,17 @@ mod tests {
         assert_eq!(preedit(&[], 0, "ㄋㄧ").layout(), ("ㄋㄧ".into(), 2));
     }
 
+    fn sample_lookup() -> Lookup {
+        let reading = |zhuyin: &str, example: &str| Reading {
+            zhuyin: zhuyin.into(),
+            example: example.into(),
+        };
+        Lookup {
+            text: "重".into(),
+            readings: vec![reading("ㄔㄨㄥˊ", "重新"), reading("ㄓㄨㄥˋ", "")],
+        }
+    }
+
     fn sample_candidates() -> CandidateList {
         let items = (0..23)
             .map(|i| Candidate {
@@ -1082,6 +1151,7 @@ mod tests {
             layout: CandidateLayout::SymbolGrid {
                 title: "箭頭".into(),
             },
+            lookup: None,
         }
     }
 
@@ -1103,6 +1173,12 @@ mod tests {
         list.selected = 23;
         let bytes = encode_response(&Response::Effects(vec![Effect::Candidates(list)]));
         assert!(decode_response(&bytes).is_err(), "selection out of range");
+        let mut list = sample_candidates();
+        let mut lookup = sample_lookup();
+        lookup.readings.clear();
+        list.lookup = Some(lookup);
+        let bytes = encode_response(&Response::Effects(vec![Effect::Candidates(list)]));
+        assert!(decode_response(&bytes).is_err(), "no reading to show");
     }
 
     #[test]

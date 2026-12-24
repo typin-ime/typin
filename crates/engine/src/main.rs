@@ -185,6 +185,7 @@ fn describe(req: &ime_protocol::Request) -> String {
             before,
             selected,
             after,
+            lookup: _,
         } => format!(
             "Reconvert {{ context: {context}, before: {} 字, selected: {} 字, after: {} 字 }}",
             before.chars().count(),

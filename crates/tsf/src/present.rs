@@ -184,6 +184,107 @@ pub struct Geometry {
     pub next: Rect,
     /// 第一個候選的字離窗左緣多遠；窗要往左移這麼多，字才對齊游標所在段（D6）。
     pub first_word_x: f32,
+    /// 讀音列；見 [`Geometry::add_readings`]。
+    pub readings: Option<ReadingRow>,
+}
+
+/// 候選窗貼著組字區那一側的一列讀音（mockup 第 5 節）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadingRow {
+    /// 每個讀音（注音加例詞）的位置。
+    pub boxes: Vec<Rect>,
+    /// 整列的淡底，從邊框到邊框。
+    pub band: Rect,
+}
+
+/// 讀音列量出來的尺寸（實際像素）。
+#[derive(Debug, Clone, Copy)]
+pub struct ReadingSizes<'a> {
+    /// 每個讀音（注音加例詞）的寬度。
+    pub widths: &'a [f32],
+    pub line_height: f32,
+    /// 橫式的窗最寬到哪裡；直式照窗本來的寬度。
+    pub max_width: f32,
+}
+
+impl Geometry {
+    /// 在候選上方加一列讀音，靠左對齊候選的數字（D28）。放不下就換行，絕不截斷；
+    /// 窗只在連一個讀音都放不下時才為它加寬（橫式先加寬到 `max_width`）。
+    pub fn add_readings(&mut self, frame: Frame, sizes: ReadingSizes<'_>) {
+        let s = frame.scale;
+        let border = frame.border * s;
+        let gap = dip::READING_GAP * s;
+        let left = border + (dip::PAD + dip::ITEM_LEFT) * s;
+        let around = left + dip::READING_RIGHT * s + border;
+        let widest = sizes.widths.iter().copied().fold(0.0, f32::max);
+        let one_line =
+            sizes.widths.iter().sum::<f32>() + gap * sizes.widths.len().saturating_sub(1) as f32;
+        let wanted = match frame.orientation {
+            Orientation::Horizontal => (around + one_line).min(sizes.max_width),
+            Orientation::Vertical => 0.0,
+        };
+        let width = self.width.max(wanted).max(around + widest);
+        if frame.orientation == Orientation::Vertical {
+            // 直式的候選撐滿窗寬，箭頭以中線為界。
+            let extra = width - self.width;
+            for item in &mut self.items {
+                item.rect.w += extra;
+            }
+            self.previous.x += extra / 2.0;
+            self.next.x += extra / 2.0;
+        }
+        self.width = width;
+
+        // 多留一點誤差，剛好放得下的一行才不會因為浮點數誤差換行。
+        let right = width - around + left + 0.01;
+        let (mut x, mut y) = (left, border + dip::READING_VERTICAL * s);
+        let mut boxes = Vec::with_capacity(sizes.widths.len());
+        for &w in sizes.widths {
+            if x > left && x + w > right {
+                x = left;
+                y += sizes.line_height + dip::READING_LINE_GAP * s;
+            }
+            boxes.push(Rect {
+                x,
+                y,
+                w,
+                h: sizes.line_height,
+            });
+            x += w + gap;
+        }
+        let band = Rect {
+            x: border,
+            y: border,
+            w: width - 2.0 * border,
+            h: y + sizes.line_height + dip::READING_VERTICAL * s - border,
+        };
+        self.move_candidates(band.h);
+        self.height += band.h;
+        self.readings = Some(ReadingRow { boxes, band });
+    }
+
+    /// 窗翻到組字區上方時，把讀音列換到窗的底端，仍然緊貼組字區。
+    pub fn move_readings_to_bottom(&mut self, frame: Frame) {
+        let Some(mut row) = self.readings.take() else {
+            return;
+        };
+        let border = frame.border * frame.scale;
+        self.move_candidates(-row.band.h);
+        let dy = self.height - border - row.band.h - row.band.y;
+        row.band.y += dy;
+        for b in &mut row.boxes {
+            b.y += dy;
+        }
+        self.readings = Some(row);
+    }
+
+    fn move_candidates(&mut self, dy: f32) {
+        for item in &mut self.items {
+            item.rect.y += dy;
+        }
+        self.previous.y += dy;
+        self.next.y += dy;
+    }
 }
 
 pub const GRID_CELL_VERTICAL: f32 = 4.0;
@@ -211,6 +312,11 @@ mod dip {
     pub const HEADER_LEFT: f32 = 6.0;
     pub const HEADER_TOP: f32 = 4.0;
     pub const HEADER_BOTTOM: f32 = 6.0;
+    pub const READING_VERTICAL: f32 = 6.0;
+    pub const READING_RIGHT: f32 = 14.0;
+    /// 同一行的兩個讀音之間、以及兩行之間。
+    pub const READING_GAP: f32 = 16.0;
+    pub const READING_LINE_GAP: f32 = 4.0;
 }
 
 /// 排版候選窗。`line_height` 是候選字一行的高度（實際像素）；
@@ -358,6 +464,7 @@ fn geometry_with_min_width(
         previous,
         next,
         first_word_x,
+        readings: None,
     }
 }
 
@@ -477,6 +584,7 @@ pub fn symbol_grid_geometry(frame: Frame, items: &[ItemSize], spec: SymbolGridSp
         previous,
         next,
         first_word_x,
+        readings: None,
     }
 }
 
@@ -559,6 +667,7 @@ mod tests {
             selected: 0,
             page_size: 10,
             layout: CandidateLayout::Words,
+            lookup: None,
         }
     }
 
@@ -627,6 +736,7 @@ mod tests {
             selected,
             page_size: 10,
             layout: CandidateLayout::Words,
+            lookup: None,
         }
     }
 
@@ -749,6 +859,78 @@ mod tests {
         assert!(approx(h.width, 154.8) && approx(h.height, 44.0), "{h:?}");
         let v = geometry(frame(Orientation::Vertical), &TWO, 24.0, false);
         assert!(approx(v.width, 138.0) && approx(v.height, 78.0), "{v:?}");
+    }
+
+    fn with_readings(orientation: Orientation, widths: &[f32], max_width: f32) -> Geometry {
+        let frame = Frame {
+            orientation,
+            scale: 1.0,
+            border: 1.0,
+        };
+        let mut g = geometry(frame, &TWO, 24.0, false);
+        let line_height = 20.0;
+        g.add_readings(
+            frame,
+            ReadingSizes {
+                widths,
+                line_height,
+                max_width,
+            },
+        );
+        g
+    }
+
+    #[test]
+    fn readings_sit_above_the_candidates_aligned_with_the_numbers() {
+        // mockup 5a。
+        let g = with_readings(Orientation::Horizontal, &[70.0, 70.0], 1000.0);
+        let row = g.readings.as_ref().unwrap();
+        // 上下各留 6，兩個讀音隔 16。
+        assert_rect(row.boxes[0], 17.0, 7.0, 70.0, 20.0);
+        assert_rect(row.boxes[1], 103.0, 7.0, 70.0, 20.0);
+        // 窗為讀音列加寬（17 + 156 + 14 + 1），淡底從邊框到邊框。
+        assert!(approx(g.width, 188.0), "{}", g.width);
+        assert_rect(row.band, 1.0, 1.0, 186.0, 32.0);
+        // 候選整組往下移，自己的高度不變。
+        assert_rect(g.items[0].rect, 5.0, 37.0, 72.4, 34.0);
+        assert!(approx(g.height, 76.0), "{}", g.height);
+        assert!(approx(g.first_word_x, 31.4));
+    }
+
+    #[test]
+    fn readings_move_to_the_bottom_when_the_window_is_above_the_text() {
+        // mockup 5c：窗在上方時讀音列在底端，窗的大小不變。
+        let mut g = with_readings(Orientation::Horizontal, &[70.0, 70.0], 1000.0);
+        let frame = Frame {
+            orientation: Orientation::Horizontal,
+            scale: 1.0,
+            border: 1.0,
+        };
+        g.move_readings_to_bottom(frame);
+        assert_rect(g.items[0].rect, 5.0, 5.0, 72.4, 34.0);
+        let row = g.readings.as_ref().unwrap();
+        assert_rect(row.band, 1.0, 43.0, 186.0, 32.0);
+        assert_rect(row.boxes[0], 17.0, 49.0, 70.0, 20.0);
+        assert!(approx(g.height, 76.0), "{}", g.height);
+    }
+
+    #[test]
+    fn readings_that_do_not_fit_wrap_instead_of_being_cut_off() {
+        // 橫式最寬到螢幕邊緣。
+        let g = with_readings(Orientation::Horizontal, &[70.0; 4], 250.0);
+        let row = g.readings.as_ref().unwrap();
+        assert!(approx(g.width, 250.0), "{}", g.width);
+        assert_rect(row.boxes[1], 103.0, 7.0, 70.0, 20.0);
+        assert_rect(row.boxes[2], 17.0, 31.0, 70.0, 20.0);
+        // mockup 5f：直式照窗寬（138），一行放不下兩個。
+        let g = with_readings(Orientation::Vertical, &[70.0, 70.0], 1000.0);
+        let row = g.readings.as_ref().unwrap();
+        assert!(approx(g.width, 138.0), "{}", g.width);
+        assert_rect(row.boxes[1], 17.0, 31.0, 70.0, 20.0);
+        // 連一個都放不下時才加寬，候選跟著撐滿。
+        let g = with_readings(Orientation::Vertical, &[120.0], 1000.0);
+        assert!(approx(g.width, 152.0), "{}", g.width);
+        assert_rect(g.items[0].rect, 5.0, 37.0, 142.0, 34.0);
     }
 
     #[test]

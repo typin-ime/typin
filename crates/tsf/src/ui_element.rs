@@ -277,6 +277,7 @@ mod tests {
             selected,
             page_size: 10,
             layout: CandidateLayout::Words,
+            lookup: None,
         }
     }
 

@@ -5,7 +5,7 @@
 #   pwsh scripts/tsf-install.ps1 -NoBuild   # 直接用現有的 target/release 產物
 #
 # 需要先有 data/base.dict（cargo run -p ime-tools --release -- build-dict），以及 Node.js（編譯設定介面的畫面）。
-# 有 data/reranker.bin（重排模型，見 scripts/train-reranker）時一起裝，沒有就只用 n-gram 選字。
+# 有 data/reranker.bin（重排模型，見 scripts/train-reranker）時一起裝，沒有就警告並只用 n-gram 選字。
 # 只裝 64 位元 DLL：32 位元的程式暫時用不到這個輸入法。
 # 移除：pwsh scripts/tsf-uninstall.ps1
 
@@ -58,6 +58,11 @@ if (-not $NoBuild) {
 }
 foreach ($f in $Artifacts) {
     if (-not (Test-Path $f)) { throw "找不到 $f" }
+}
+foreach ($f in $OptionalArtifacts) {
+    if (-not (Test-Path $f)) {
+        Write-Warning "找不到 $f：這次安裝沒有神經重排模型，只用 n-gram 選字，先前裝的模型也會移除。取得方式見 scripts/train-reranker。"
+    }
 }
 
 # 註冊的圖示是使用者資料夾裡的檔案（crates/options/src/taskbar_icon.rs），註冊前就要有；之後由引擎補。

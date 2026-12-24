@@ -84,38 +84,6 @@ impl UserDictData {
         self.added.get(syllables).map_or(&[], Vec::as_slice)
     }
 
-    /// 使用者詞的讀音中符合 `pattern` 的，規則同 [`Dictionary::readings`]。
-    fn collect_readings(
-        &self,
-        pattern: &[Vec<Choice>],
-        slipped: bool,
-        prefix: &mut Vec<Syllable>,
-        out: &mut Vec<Vec<Syllable>>,
-    ) {
-        use std::ops::Bound::{Included, Unbounded};
-        let Some(choices) = pattern.get(prefix.len()) else {
-            if self.added.contains_key(prefix.as_slice()) {
-                out.push(prefix.clone());
-            }
-            return;
-        };
-        for choice in choices.iter().filter(|c| !(slipped && c.slip)) {
-            let typed = choice.syllable.tone.as_slice();
-            for &tone in if typed.is_empty() { Tone::ALL } else { typed } {
-                prefix.push(Syllable {
-                    tone: Some(tone),
-                    ..choice.syllable
-                });
-                let from = (Included(prefix.as_slice()), Unbounded);
-                let next = self.added.range::<[Syllable], _>(from).next();
-                if next.is_some_and(|(reading, _)| reading.starts_with(prefix)) {
-                    self.collect_readings(pattern, slipped || choice.slip, prefix, out);
-                }
-                prefix.pop();
-            }
-        }
-    }
-
     /// 查詢這個 `(音節, 詞)` 是否已被隱藏。
     pub fn is_hidden(&self, syllables: &[Syllable], text: &str) -> bool {
         self.hidden.contains(&(syllables.to_vec(), text.to_owned()))
@@ -179,6 +147,38 @@ impl UserDictData {
     /// 解除一筆基礎詞的隱藏。回傳是否原本隱藏著。
     pub fn remove_hidden(&mut self, syllables: &[Syllable], text: &str) -> bool {
         self.hidden.remove(&(syllables.to_vec(), text.to_owned()))
+    }
+}
+
+/// `words` 的讀音中符合 `pattern` 的，規則同 [`Dictionary::readings`]。
+fn collect_readings<V>(
+    words: &BTreeMap<Vec<Syllable>, V>,
+    pattern: &[Vec<Choice>],
+    slipped: bool,
+    prefix: &mut Vec<Syllable>,
+    out: &mut Vec<Vec<Syllable>>,
+) {
+    use std::ops::Bound::{Included, Unbounded};
+    let Some(choices) = pattern.get(prefix.len()) else {
+        if words.contains_key(prefix.as_slice()) {
+            out.push(prefix.clone());
+        }
+        return;
+    };
+    for choice in choices.iter().filter(|c| !(slipped && c.slip)) {
+        let typed = choice.syllable.tone.as_slice();
+        for &tone in if typed.is_empty() { Tone::ALL } else { typed } {
+            prefix.push(Syllable {
+                tone: Some(tone),
+                ..choice.syllable
+            });
+            let from = (Included(prefix.as_slice()), Unbounded);
+            let next = words.range::<[Syllable], _>(from).next();
+            if next.is_some_and(|(reading, _)| reading.starts_with(prefix)) {
+                collect_readings(words, pattern, slipped || choice.slip, prefix, out);
+            }
+            prefix.pop();
+        }
     }
 }
 
@@ -327,8 +327,8 @@ impl UserDict for MemoryUserDict {
 /// `USER_WORD_ID_BASE + k * LAYER_ID_SPAN + 層內編號`。只有使用者層時與原本的編號相同。
 const LAYER_ID_SPAN: u32 = 1 << 24;
 
-/// 疊加詞庫最多可掛的層數（主題詞庫加上使用者層）。
-pub const MAX_LAYERS: usize = ((u32::MAX - USER_WORD_ID_BASE) / LAYER_ID_SPAN + 1) as usize;
+/// 疊加詞庫最多可掛的層數（主題詞庫加上使用者層）。最後一個區段留給學到的詞。
+pub const MAX_LAYERS: usize = ((u32::MAX - USER_WORD_ID_BASE) / LAYER_ID_SPAN) as usize;
 
 /// 疊在基礎模型之上的各層詞庫。
 #[derive(Debug, Clone, Default)]
@@ -337,7 +337,7 @@ pub struct DictLayers {
     pub packs: Vec<Arc<UserDictData>>,
     /// 使用者層的自訂詞與隱藏的詞，在所有主題詞庫之上。
     pub user: Arc<UserDictData>,
-    /// 使用者層學到的偏好，在最上面；只改變既有詞的先後，不會多出詞來。
+    /// 使用者層學到的偏好，在最上面：改變既有詞的先後，並補上手動選過、其他各層都沒有的詞。
     pub learned: Arc<Learned>,
     /// 這次組字裡按的「別再這樣選」。不管前文多弱都立刻作用；之後還算不算數，由 `learned` 決定。
     pub rejected: Arc<Learned>,
@@ -395,6 +395,13 @@ impl<'a, D> LayeredDict<'a, D> {
         let idx = data.word_id(text).0 - USER_WORD_ID_BASE;
         debug_assert!(idx < LAYER_ID_SPAN, "layer word index overflow");
         WordId(USER_WORD_ID_BASE + layer as u32 * LAYER_ID_SPAN + idx)
+    }
+
+    /// 學到的詞的編號，接在使用者層之後。
+    fn learned_word_id(&self, id: u32) -> WordId {
+        debug_assert!(id < LAYER_ID_SPAN, "learned word index overflow");
+        let layer = self.layers.packs.len() as u32 + 1;
+        WordId(USER_WORD_ID_BASE + layer * LAYER_ID_SPAN + id)
     }
 
     /// 這個詞是不是使用者教過的：使用者層自己加的詞，或學到的偏好在這個前文下會替它加分。
@@ -576,7 +583,7 @@ fn learned_bonus(own: f64, rival: f64, strength: f32) -> f64 {
     f64::from(strength) * (rival + f64::from(USER_BOOST) - own)
 }
 
-/// 把學到的偏好疊在其他各層的結果 `below` 之上。
+/// 把學到的偏好疊在其他各層的結果 `below` 之上。`novel` 是學到、但 `below` 沒有的詞。
 ///
 /// 單字太依賴前後文（他／她、在／再），不管前文的偏好只用在兩個音節以上的詞；單字只靠
 /// [`Dictionary::context_bonus`]。
@@ -584,10 +591,23 @@ fn apply_learned<'s>(
     dict: &impl Dictionary,
     learned: &Learned,
     syllables: &[Syllable],
-    below: Vec<Phrase<'s>>,
+    mut below: Vec<Phrase<'s>>,
+    novel: Vec<(&'s str, WordId)>,
 ) -> Vec<Phrase<'s>> {
     if learned.is_empty() || syllables.len() < 2 {
         return below;
+    }
+    if !novel.is_empty() {
+        // 沒有加分時一定輸給同樣讀音的其他寫法，不會只因為學過就到處出現。
+        let combined = best_as_phrase_score(dict, syllables) as f32;
+        let log_prob = UNLISTED_PACK_SCORE.min(combined - USER_BOOST);
+        below.extend(novel.into_iter().map(|(text, word)| Phrase {
+            word,
+            text,
+            log_prob,
+            variant: Variant::Primary,
+        }));
+        below.sort_by(|a, b| phrase_score(b).total_cmp(&phrase_score(a)));
     }
     let Some((at, strength)) = below
         .iter()
@@ -631,14 +651,26 @@ impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
         let below = apply_user(user, syllables, below, |text| {
             Self::layer_word_id(packs.len(), user, text)
         });
-        apply_learned(self.base, learned, syllables, below)
+        let novel = learned
+            .phrases(syllables)
+            .into_iter()
+            .filter(|(text, _)| {
+                !below.iter().any(|p| p.text == *text) && !user.is_hidden(syllables, text)
+            })
+            .map(|(text, id)| (text, self.learned_word_id(id)))
+            .collect();
+        apply_learned(self.base, learned, syllables, below, novel)
     }
 
     fn readings(&self, pattern: &[Vec<Choice>]) -> Vec<Vec<Syllable>> {
         let mut out = self.base.readings(pattern);
         let layers = self.layers.packs.iter().chain([&self.layers.user]);
         for layer in layers.filter(|l| !l.added.is_empty()) {
-            layer.collect_readings(pattern, false, &mut Vec::new(), &mut out);
+            collect_readings(&layer.added, pattern, false, &mut Vec::new(), &mut out);
+        }
+        if pattern.len() > 1 && !self.layers.learned.is_empty() {
+            let learned = self.layers.learned.readings();
+            collect_readings(learned, pattern, false, &mut Vec::new(), &mut out);
         }
         out.sort_unstable();
         out.dedup();
@@ -663,6 +695,9 @@ impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
         if id.0 >= USER_WORD_ID_BASE {
             let offset = id.0 - USER_WORD_ID_BASE;
             let layer = (offset / LAYER_ID_SPAN) as usize;
+            if layer > self.layers.packs.len() {
+                return self.layers.learned.word(offset % LAYER_ID_SPAN);
+            }
             let local = WordId(USER_WORD_ID_BASE + offset % LAYER_ID_SPAN);
             self.layers
                 .packs
@@ -685,6 +720,21 @@ impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
                         word: Self::layer_word_id(k, layer, text),
                         text,
                         log_prob: NOVEL_USER_SCORE,
+                        variant: Variant::Primary,
+                    };
+                    out.push((reading.clone(), phrase));
+                }
+            }
+        }
+        for reading in self.layers.learned.readings().keys() {
+            for (text, id) in self.layers.learned.phrases(reading) {
+                if text.chars().any(|c| chars.contains(&c))
+                    && !out.iter().any(|(r, p)| r == reading && p.text == text)
+                {
+                    let phrase = Phrase {
+                        word: self.learned_word_id(id),
+                        text,
+                        log_prob: UNLISTED_PACK_SCORE,
                         variant: Variant::Primary,
                     };
                     out.push((reading.clone(), phrase));

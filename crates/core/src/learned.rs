@@ -12,7 +12,7 @@
 //! 計數有上限，每 [`HALF_LIFE_DAYS`] 天減半。學到的詞只會被拉到比最好的同音選擇高
 //! [`crate::user_dict::USER_BOOST`]，不會更高；計算在 [`crate::user_dict::LayeredDict`]。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::syllable::Syllable;
 
@@ -173,17 +173,28 @@ pub struct Observation {
 }
 
 /// 學到的全部偏好，以及計算衰減用的今天。
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Learned {
-    readings: HashMap<Vec<Syllable>, Vec<Preference>>,
+    readings: BTreeMap<Vec<Syllable>, Vec<Preference>>,
     today: u32,
+    /// 兩個音節以上的詞的編號，給其他各層都沒有的詞用（見 [`Self::phrases`]）。只增不減，
+    /// 所以忘掉一個詞不會改變別的詞的編號。
+    words: Vec<String>,
+    word_ids: HashMap<String, u32>,
+}
+
+/// 編號只看學的先後，不算內容。
+impl PartialEq for Learned {
+    fn eq(&self, other: &Self) -> bool {
+        self.today == other.today && self.readings == other.readings
+    }
 }
 
 impl Learned {
     pub fn new(today: u32) -> Self {
         Self {
-            readings: HashMap::new(),
             today,
+            ..Self::default()
         }
     }
 
@@ -219,8 +230,39 @@ impl Learned {
         all
     }
 
+    pub(crate) fn readings(&self) -> &BTreeMap<Vec<Syllable>, Vec<Preference>> {
+        &self.readings
+    }
+
+    /// 這段讀音手動選過、還沒淡掉的詞與編號，不重複。只有兩個音節以上的才有。
+    pub(crate) fn phrases(&self, reading: &[Syllable]) -> Vec<(&str, u32)> {
+        let mut out: Vec<(&str, u32)> = Vec::new();
+        if reading.len() < 2 {
+            return out;
+        }
+        for p in self.readings.get(reading).into_iter().flatten() {
+            if p.is_alive(self.today) && !out.iter().any(|(text, _)| *text == p.word) {
+                out.push((&p.word, self.word_ids[&p.word]));
+            }
+        }
+        out
+    }
+
+    pub(crate) fn word(&self, id: u32) -> &str {
+        &self.words[id as usize]
+    }
+
+    fn intern(&mut self, reading: &[Syllable], word: &str) {
+        if reading.len() > 1 && !self.word_ids.contains_key(word) {
+            self.word_ids
+                .insert(word.to_owned(), self.words.len() as u32);
+            self.words.push(word.to_owned());
+        }
+    }
+
     /// 放進一筆偏好（讀檔用）；同一筆重複出現時取後者。
     pub fn insert(&mut self, reading: Vec<Syllable>, preference: Preference) {
+        self.intern(&reading, &preference.word);
         let list = self.readings.entry(reading).or_default();
         list.retain(|p| p.context != preference.context || p.word != preference.word);
         list.push(preference);
@@ -260,6 +302,7 @@ impl Learned {
     }
 
     fn entry(&mut self, reading: &[Syllable], word: &str, context: Context) -> &mut Preference {
+        self.intern(reading, word);
         let list = self.readings.entry(reading.to_vec()).or_default();
         let at = list
             .iter()

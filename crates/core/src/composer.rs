@@ -1753,6 +1753,9 @@ impl<D: Dictionary> Composer<D> {
     /// 固定的段落與按 Tab 換出來的段落是手動選字；其他段落只有整次組字都沒按過退格才算數。
     /// 沒送出就清掉、或被退格刪掉的選字走不到這裡，所以不會被學習。
     /// 重新轉換時沒有改的詞，上次送出就學過了，不再算一次。
+    ///
+    /// 連在一起選的單字另外合成一個詞來學：「佳」「樹」各自的加分贏不了「家數」這種常見的
+    /// 組合，要當成「佳樹」一起比。
     fn learn(&self, count: usize) {
         let spans = |segments: &[Segment]| -> Vec<(usize, String)> {
             let mut start = 0;
@@ -1768,6 +1771,8 @@ impl<D: Dictionary> Composer<D> {
         let mut start = 0;
         let mut before = None;
         let mut observations = Vec::new();
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
+        let mut run: Option<Observation> = None;
         for s in &self.segments[..count] {
             let picked = pins
                 .iter()
@@ -1779,12 +1784,28 @@ impl<D: Dictionary> Composer<D> {
             let Some(_) = s.word else {
                 // 原樣字元與查不到的注音不是詞，也不當前文。
                 before = None;
+                observations.extend(run.take().and_then(joined));
                 continue;
             };
             let unchanged = self.restored.as_ref().is_some_and(|r| {
                 let mut sent = r.sent.segments.iter();
                 sent.any(|o| o.text == s.text && o.reading == s.reading)
             });
+            // 之前學到、這次自動選對的字也算在內；整段至少要有一個是這次選的。
+            let picked_now = picked && !unchanged;
+            if s.syllables == 1 && (picked_now || dict.taught(before.as_deref(), s)) {
+                let run = run.get_or_insert_with(|| Observation {
+                    reading: Vec::new(),
+                    word: String::new(),
+                    before: before.clone(),
+                    picked: false,
+                });
+                run.reading.extend_from_slice(&s.reading);
+                run.word.push_str(&s.text);
+                run.picked |= picked_now;
+            } else {
+                observations.extend(run.take().and_then(joined));
+            }
             if !unchanged && (picked || !self.erased) {
                 observations.push(Observation {
                     reading: s.reading.clone(),
@@ -1795,6 +1816,7 @@ impl<D: Dictionary> Composer<D> {
             }
             before = Some(s.text.clone());
         }
+        observations.extend(run.take().and_then(joined));
         if !observations.is_empty() {
             self.user_dict.learn(&observations);
         }
@@ -2017,6 +2039,11 @@ impl<D: Dictionary> Composer<D> {
         }
         effects
     }
+}
+
+/// 連續的單字要不要合成一個詞來學：至少兩個字、有一個是這次手動選的，而且沒有長過一個詞。
+fn joined(run: Observation) -> Option<Observation> {
+    (run.picked && (2..=MAX_WORD_SYLLABLES).contains(&run.reading.len())).then_some(run)
 }
 
 /// 打開一般選字的候選窗；沒有候選時不開。
@@ -4696,6 +4723,92 @@ mod tests {
         assert_eq!(preedit(&press(&mut c, "g4")).text(), "是");
         let list = candidates(&c.key(Key::Down)).unwrap().clone();
         assert_eq!(texts(&list), ["市", "是"]);
+    }
+
+    /// 「溫水佳樹」：詞庫裡沒有「佳樹」，單字的加分又贏不了「家數」。
+    fn name_dict_bytes() -> Vec<u8> {
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        b.add_phrase("溫水", &syl("ㄨㄣ ㄕㄨㄟˇ"), -5.2, p);
+        b.add_phrase("我", &syl("ㄨㄛˇ"), -2.0, p);
+        b.add_phrase("家", &syl("ㄐㄧㄚ"), -3.1, p);
+        b.add_phrase("佳", &syl("ㄐㄧㄚ"), -4.0, p);
+        b.add_phrase("數", &syl("ㄕㄨˋ"), -3.6, p);
+        b.add_phrase("樹", &syl("ㄕㄨˋ"), -4.0, p);
+        b.add_bigram("家", "數", -1.0);
+        b.build()
+    }
+
+    /// 把游標移到第 `at` 格，選定候選窗裡的 `word`。
+    fn choose_at(c: &mut Composer<BaseDict<'_>>, at: usize, word: &str) {
+        c.key(Key::Home);
+        for _ in 0..at {
+            c.key(Key::Right);
+        }
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        let n = texts(&list).iter().position(|t| *t == word).unwrap();
+        c.key(Key::Char(char::from(b'1' + n as u8)));
+    }
+
+    #[test]
+    fn characters_chosen_side_by_side_are_learned_as_one_word() {
+        let bytes = name_dict_bytes();
+        let (mut c, user) = learning_composer(&bytes);
+        let keys = "jp gjo3ru8 gj4";
+        assert_eq!(preedit(&press(&mut c, keys)).text(), "溫水家數");
+        choose_at(&mut c, 2, "佳");
+        choose_at(&mut c, 3, "樹");
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("溫水佳樹".into()));
+        assert_eq!(type_text(&mut c, keys), "溫水佳樹");
+        // 漏打聲調也找得到。
+        assert_eq!(type_text(&mut c, "jp gjo3ru8 gj "), "溫水佳樹");
+        assert_eq!(
+            type_text(&mut c, "ru8 gj4"),
+            "家數",
+            "not chosen at the start"
+        );
+        // 只在「溫水」之後選過一次，別的地方還是原本的字，但候選窗裡有這個詞。
+        assert_eq!(preedit(&press(&mut c, "ji3ru8 gj4")).text(), "我家數");
+        c.key(Key::Home);
+        c.key(Key::Right);
+        assert_eq!(texts(candidates(&c.key(Key::Down)).unwrap())[0], "佳樹");
+        c.reset();
+        // 不用之後就忘掉，詞也跟著消失。
+        user.pass_days(365);
+        assert_eq!(type_text(&mut c, keys), "溫水家數");
+    }
+
+    #[test]
+    fn a_word_learned_from_characters_can_be_rejected() {
+        let bytes = name_dict_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        let keys = "jp gjo3ru8 gj4";
+        press(&mut c, keys);
+        choose_at(&mut c, 2, "佳");
+        choose_at(&mut c, 3, "樹");
+        c.key(Key::Enter);
+        assert_eq!(preedit(&reject_first(&mut c, keys)).text(), "溫水家數");
+        c.reset();
+        assert_eq!(type_text(&mut c, keys), "溫水家數");
+    }
+
+    #[test]
+    fn a_character_already_learned_joins_the_one_chosen_next_to_it() {
+        let bytes = name_dict_bytes();
+        let (mut c, user) = learning_composer(&bytes);
+        let tree = Observation {
+            reading: syl("ㄕㄨˋ"),
+            word: "樹".into(),
+            before: Some("佳".into()),
+            picked: true,
+        };
+        user.learn(&[tree.clone(), tree]);
+        let keys = "jp gjo3ru8 gj4";
+        press(&mut c, keys);
+        // 選了「佳」，「樹」就自動對了；下次兩個字都要對。
+        choose_at(&mut c, 2, "佳");
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("溫水佳樹".into()));
+        assert_eq!(type_text(&mut c, keys), "溫水佳樹");
     }
 
     #[test]

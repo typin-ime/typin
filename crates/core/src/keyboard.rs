@@ -79,6 +79,12 @@ pub fn daqian_keys(syllable: &Syllable) -> String {
     symbols.into_iter().flatten().map(key_for).collect()
 }
 
+/// 大千配列的這個鍵打出來的注音符號或聲調；不是注音鍵時是 `None`。
+pub fn daqian_symbol(key: char) -> Option<String> {
+    let symbol = daqian(key)?;
+    Some(put(Syllable::default(), symbol).to_string())
+}
+
 /// 這個鍵代表的聲調；不是聲調鍵時是 `None`。
 pub(crate) fn tone(key: char) -> Option<Tone> {
     match daqian(key)? {

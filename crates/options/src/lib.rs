@@ -4,12 +4,14 @@
 //! 薄殼在宿主回到前景時重讀，所以改了之後切回正在打字的程式就生效。
 #![cfg(windows)]
 
+pub mod shortcuts;
 pub mod taskbar_icon;
 
 use std::path::{Path, PathBuf};
 
 use windows_registry::CURRENT_USER;
 
+use shortcuts::{Function, UserShortcuts};
 use taskbar_icon::TaskbarIcon;
 
 /// 選項所在的登錄機碼（在 `HKEY_CURRENT_USER` 底下）。
@@ -24,20 +26,19 @@ const NEIGHBOURING_KEYS: &str = "NeighbouringKeys";
 const FUZZY_SOUNDS: &str = "FuzzySounds";
 const FUZZY_PAIRS: &str = "FuzzyPairs";
 const MIXED_ENGLISH: &str = "MixedEnglish";
-const RECONVERT_KEY: &str = "ReconvertKey";
 const READING_LOOKUP: &str = "ReadingLookup";
 const EMOJI: &str = "Emoji";
 const QUICK_PHRASES: &str = "QuickPhrases";
 const TASKBAR_ICON: &str = "TaskbarIcon";
 
-/// 叫出重新轉換的快捷鍵（D9）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ReconvertKey {
-    /// Win+/：Windows 自己的「輸入法重新轉換」鍵。
-    #[default]
-    WinSlash,
-    /// Ctrl+Shift+Backspace：別的工具佔用了 Win+/ 時用。
-    CtrlShiftBackspace,
+/// 每個可以自訂的快捷鍵存在哪個字串值。
+fn shortcut_value(function: Function) -> &'static str {
+    match function {
+        Function::Reconvert => "ReconvertKey",
+        Function::Reject => "RejectKey",
+        Function::AddPhrase => "AddPhraseKey",
+        Function::Symbols => "SymbolsKey",
+    }
 }
 
 /// 候選窗的排列方向。
@@ -196,26 +197,23 @@ impl Options {
         Ok(key.set_u32(MIXED_ENGLISH, on.into())?)
     }
 
-    /// 字串值 `ReconvertKey`：`ctrl+shift+backspace`，其他都是 Win+/。
-    pub fn reconvert_key(&self) -> ReconvertKey {
-        let other = CURRENT_USER
-            .open(&self.key)
-            .and_then(|k| k.get_string(RECONVERT_KEY))
-            .is_ok_and(|v| v.eq_ignore_ascii_case("ctrl+shift+backspace"));
-        if other {
-            ReconvertKey::CtrlShiftBackspace
-        } else {
-            ReconvertKey::WinSlash
-        }
+    /// 字串值 `ReconvertKey`、`RejectKey`、`AddPhraseKey`、`SymbolsKey`：四個可以自訂的快捷鍵，
+    /// 寫法見 [`shortcuts::Pressed`]。不能用的值當作沒設定。
+    pub fn shortcuts(&self) -> UserShortcuts {
+        let Ok(key) = CURRENT_USER.open(&self.key) else {
+            return UserShortcuts::default();
+        };
+        UserShortcuts::read(|f| key.get_string(shortcut_value(f)).ok())
     }
 
-    pub fn set_reconvert_key(&self, key: ReconvertKey) -> std::io::Result<()> {
-        let value = match key {
-            ReconvertKey::WinSlash => "win+/",
-            ReconvertKey::CtrlShiftBackspace => "ctrl+shift+backspace",
-        };
+    /// 存下 `shortcuts` 裡 `function` 的快捷鍵。
+    pub fn set_shortcut(
+        &self,
+        shortcuts: &UserShortcuts,
+        function: Function,
+    ) -> std::io::Result<()> {
         let key = CURRENT_USER.create(&self.key)?;
-        Ok(key.set_string(RECONVERT_KEY, value)?)
+        Ok(key.set_string(shortcut_value(function), shortcuts.text(function))?)
     }
 
     /// DWORD 值 `ReadingLookup`（讀音查詢）：非零才是開啟，預設關閉（D29）。
@@ -354,10 +352,21 @@ mod tests {
         options.set_ctrl_punctuation(false).unwrap();
         assert!(!shell.ctrl_punctuation());
 
-        assert_eq!(shell.reconvert_key(), ReconvertKey::WinSlash);
-        for key in [ReconvertKey::CtrlShiftBackspace, ReconvertKey::WinSlash] {
-            options.set_reconvert_key(key).unwrap();
-            assert_eq!(shell.reconvert_key(), key);
+        // 可以自訂之前就選了這個鍵的人，登錄值不必改。
+        assert_eq!(shell.shortcuts(), UserShortcuts::default());
+        raw.set_string("ReconvertKey", "ctrl+shift+backspace")
+            .unwrap();
+        let mut chosen = shell.shortcuts();
+        assert_eq!(chosen.text(Function::Reconvert), "ctrl+shift+backspace");
+        for (function, text) in [
+            (Function::Reconvert, "win+/"),
+            (Function::Reject, "ctrl+shift+d"),
+            (Function::AddPhrase, "alt"),
+            (Function::Symbols, "f8"),
+        ] {
+            chosen = chosen.check(function, text).unwrap();
+            options.set_shortcut(&chosen, function).unwrap();
+            assert_eq!(shell.shortcuts(), chosen);
         }
 
         assert!(!shell.reading_lookup());

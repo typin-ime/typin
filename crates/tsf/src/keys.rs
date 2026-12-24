@@ -3,7 +3,7 @@
 //! 大千配列綁在實體鍵位上，所以這裡依美式鍵盤的鍵位取字元，不經過目前的鍵盤配置；
 //! 修飾鍵狀態另外帶上，由引擎決定要不要組注音。
 
-use ime_protocol::{Key, KeyEvent};
+use ime_protocol::{Chord, Key, KeyEvent, Shortcuts};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -29,12 +29,13 @@ pub struct Mode {
     pub fuzzy: u8,
     /// 打開了中英混打。
     pub mixed_english: bool,
+    /// 使用者選的快捷鍵。
+    pub shortcuts: Shortcuts,
 }
 
-/// 輸入法不處理的鍵（修飾鍵本身、功能鍵、數字鍵盤……）回傳 `None`，直接交還宿主。
-/// `mode` 是目前的中英、全半形狀態與影響按鍵的選項，跟著按鍵交給引擎。
-pub fn key_event(vk: u16, m: Modifiers, mode: Mode) -> Option<KeyEvent> {
-    let key = match vk {
+/// 虛擬鍵碼對應的鍵；輸入法不處理的鍵是 `None`。
+fn key(vk: u16) -> Option<Key> {
+    Some(match vk {
         0x41..=0x5A => Key::Char(char::from(vk as u8).to_ascii_lowercase()),
         0x30..=0x39 => Key::Char(char::from(vk as u8)),
         0x20 => Key::Space,
@@ -62,8 +63,15 @@ pub fn key_event(vk: u16, m: Modifiers, mode: Mode) -> Option<KeyEvent> {
         0xDC => Key::Char('\\'),
         0xDD => Key::Char(']'),
         0xDE => Key::Char('\''),
+        0x70..=0x7B => Key::F((vk - 0x6F) as u8),
         _ => return None,
-    };
+    })
+}
+
+/// 輸入法不處理的鍵（修飾鍵本身、數字鍵盤……）回傳 `None`，直接交還宿主。
+/// `mode` 是目前的中英、全半形狀態與影響按鍵的選項，跟著按鍵交給引擎。
+pub fn key_event(vk: u16, m: Modifiers, mode: Mode) -> Option<KeyEvent> {
+    let key = key(vk)?;
     let as_shift = mode.ctrl_punctuation && is_ctrl_punctuation(key, m, mode.english);
     Some(KeyEvent {
         key,
@@ -78,6 +86,7 @@ pub fn key_event(vk: u16, m: Modifiers, mode: Mode) -> Option<KeyEvent> {
         strict_keys: mode.strict_keys,
         fuzzy: mode.fuzzy,
         mixed_english: mode.mixed_english,
+        shortcuts: mode.shortcuts,
     })
 }
 
@@ -93,9 +102,14 @@ pub fn is_fullwidth_toggle(vk: u16, m: Modifiers) -> bool {
     vk == 0x20 && m.shift && !m.ctrl && !m.alt
 }
 
-/// Ctrl+Shift+Backspace：重新轉換的另一個快捷鍵（D9），使用者選了它才有作用。
-pub fn is_ctrl_shift_backspace(vk: u16, m: Modifiers) -> bool {
-    vk == 0x08 && m.ctrl && m.shift && !m.alt
+/// 按下的正好是 `chord`，修飾鍵不多也不少。
+pub fn is_chord(vk: u16, m: Modifiers, chord: Chord) -> bool {
+    let held = ime_protocol::Modifiers {
+        shift: m.shift,
+        ctrl: m.ctrl,
+        alt: m.alt,
+    };
+    key(vk) == Some(chord.key) && held == chord.modifiers
 }
 
 fn is_shift(vk: u16) -> bool {
@@ -166,6 +180,10 @@ mod tests {
 
     #[test]
     fn modes_are_carried_with_the_key() {
+        let shortcuts = Shortcuts {
+            add_phrase: ime_protocol::Modifiers::ALT,
+            ..Shortcuts::DEFAULT
+        };
         let e = key_event(
             0x41,
             Modifiers::default(),
@@ -178,16 +196,19 @@ mod tests {
                 strict_keys: true,
                 fuzzy: 0b101,
                 mixed_english: true,
+                shortcuts,
             },
         )
         .unwrap();
         assert!(e.english && e.fullwidth && e.halfwidth_punctuation && e.strict_tones);
         assert_eq!((e.strict_keys, e.fuzzy), (true, 0b101));
         assert!(e.mixed_english);
+        assert_eq!(e.shortcuts, shortcuts);
         let p = key_event(0x41, Modifiers::default(), Mode::default()).unwrap();
         assert!(!p.english && !p.fullwidth && !p.halfwidth_punctuation && !p.strict_tones);
         assert_eq!((p.strict_keys, p.fuzzy), (false, 0));
         assert!(!p.mixed_english);
+        assert_eq!(p.shortcuts, Shortcuts::DEFAULT);
     }
 
     #[test]
@@ -257,14 +278,18 @@ mod tests {
     }
 
     #[test]
-    fn the_other_reconversion_key_needs_exactly_ctrl_and_shift() {
+    fn a_chosen_key_needs_exactly_its_modifiers() {
+        let chord = Chord {
+            key: Key::Backspace,
+            modifiers: ime_protocol::Modifiers::CTRL_SHIFT,
+        };
         let both = Modifiers {
             ctrl: true,
             shift: true,
             ..Modifiers::default()
         };
-        assert!(is_ctrl_shift_backspace(0x08, both));
-        assert!(!is_ctrl_shift_backspace(0x2E, both));
+        assert!(is_chord(0x08, both, chord));
+        assert!(!is_chord(0x2E, both, chord));
         for m in [
             Modifiers {
                 ctrl: false,
@@ -276,7 +301,7 @@ mod tests {
             },
             Modifiers { alt: true, ..both },
         ] {
-            assert!(!is_ctrl_shift_backspace(0x08, m), "{m:?}");
+            assert!(!is_chord(0x08, m, chord), "{m:?}");
         }
     }
 
@@ -332,7 +357,9 @@ mod tests {
         assert_eq!(plain(0x08), Some(Key::Backspace));
         assert_eq!(plain(0x1B), Some(Key::Esc));
         assert_eq!(plain(0x10), None, "Shift itself");
-        assert_eq!(plain(0x70), None, "F1");
+        assert_eq!(plain(0x70), Some(Key::F(1)));
+        assert_eq!(plain(0x7B), Some(Key::F(12)));
+        assert_eq!(plain(0x7C), None, "F13");
         assert_eq!(plain(0x60), None, "numpad 0");
     }
 }

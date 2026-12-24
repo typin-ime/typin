@@ -1,7 +1,18 @@
 // Rust 端指令的型別（settings/src/*.rs）。畫面只透過這裡和系統打交道。
 
 export type Layout = "horizontal" | "vertical";
-export type Shortcut = "winSlash" | "ctrlShiftBackspace";
+export type ShortcutName = "reconvert" | "reject" | "addPhrase" | "symbols";
+
+export interface Shortcut {
+  /** 登錄值的寫法，例如 `ctrl+shift+backspace`。 */
+  value: string;
+  /** 鍵帽上的字。 */
+  keys: string[];
+  /** 和預設不同。 */
+  changed: boolean;
+}
+
+export type Shortcuts = Record<ShortcutName, Shortcut>;
 
 export interface Options {
   candidateLayout: Layout;
@@ -16,7 +27,7 @@ export interface Options {
   readingLookup: boolean;
   emoji: boolean;
   quickPhrases: boolean;
-  reconvertKey: Shortcut;
+  shortcuts: Shortcuts;
 }
 
 export interface QuickPhrase {
@@ -136,7 +147,8 @@ export const api = {
     invoke<QuickPhrase[]>("add_quick_phrase", { keyword, content, line }),
   removeQuickPhrase: (keyword: string, content: string) =>
     invoke<{ phrases: QuickPhrase[]; line: number | null }>("remove_quick_phrase", { keyword, content }),
-  setReconvertKey: (key: Shortcut) => invoke<void>("set_reconvert_key", { key }),
+  /** `key` 是 `null` 時還原預設；不能用時失敗，錯誤是原因。 */
+  setShortcut: (name: ShortcutName, key: string | null) => invoke<Shortcuts>("set_shortcut", { name, key }),
   open: (target: Target) => invoke<void>("open", { target }),
   /** 位置是實體像素；回傳視窗是否已放到最大。 */
   placeCaptionButtons: (area: { x: number; y: number; width: number; height: number }) =>

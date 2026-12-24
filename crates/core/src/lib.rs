@@ -14,6 +14,7 @@ pub mod learned;
 mod lookup;
 mod quick_phrases;
 pub mod rerank;
+mod shortcuts;
 pub mod syllable;
 pub mod symbols;
 pub mod tolerance;
@@ -34,6 +35,7 @@ pub use quick_phrases::{
     MAX_PER_KEYWORD as MAX_PHRASES_PER_KEYWORD, QuickPhrase, QuickPhrases,
 };
 pub use rerank::{NoopReranker, Reranker};
+pub use shortcuts::{Chord, Modifiers, Shortcuts};
 pub use syllable::{Final, Initial, Medial, ParseSyllableError, Syllable, Tone};
 pub use symbols::{SymbolCategory, SymbolError, SymbolTable};
 pub use tolerance::{FuzzySounds, Tolerance};

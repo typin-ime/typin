@@ -238,10 +238,10 @@ fn unknown(context: ContextId) -> Response {
     Response::Error(format!("unknown context {context}"))
 }
 
-fn core_event(e: proto::KeyEvent) -> ime_core::KeyEvent {
+fn core_key(key: proto::Key) -> ime_core::Key {
     use ime_core::Key as C;
     use proto::Key as P;
-    let key = match e.key {
+    match key {
         P::Char(c) => C::Char(c),
         P::Space => C::Space,
         P::Enter => C::Enter,
@@ -257,9 +257,28 @@ fn core_event(e: proto::KeyEvent) -> ime_core::KeyEvent {
         P::End => C::End,
         P::PageUp => C::PageUp,
         P::PageDown => C::PageDown,
-    };
+        P::F(n) => C::F(n),
+    }
+}
+
+fn core_modifiers(m: proto::Modifiers) -> ime_core::Modifiers {
+    ime_core::Modifiers {
+        shift: m.shift,
+        ctrl: m.ctrl,
+        alt: m.alt,
+    }
+}
+
+fn core_chord(c: proto::Chord) -> ime_core::Chord {
+    ime_core::Chord {
+        key: core_key(c.key),
+        modifiers: core_modifiers(c.modifiers),
+    }
+}
+
+fn core_event(e: proto::KeyEvent) -> ime_core::KeyEvent {
     ime_core::KeyEvent {
-        key,
+        key: core_key(e.key),
         shift: e.shift,
         ctrl: e.ctrl,
         alt: e.alt,
@@ -271,6 +290,11 @@ fn core_event(e: proto::KeyEvent) -> ime_core::KeyEvent {
         strict_keys: e.strict_keys,
         fuzzy: ime_core::FuzzySounds(e.fuzzy),
         mixed_english: e.mixed_english,
+        shortcuts: ime_core::Shortcuts {
+            reject: core_chord(e.shortcuts.reject),
+            add_phrase: core_modifiers(e.shortcuts.add_phrase),
+            symbols: core_chord(e.shortcuts.symbols),
+        },
     }
 }
 

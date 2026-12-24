@@ -11,6 +11,7 @@ mod import;
 mod learned;
 mod packs;
 mod quick_phrases;
+mod shortcuts;
 mod taskbar;
 
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use std::time::Duration;
 use ime_core::{BaseDict, FuzzySounds};
 use ime_learn::{PackStore, QuickPhraseFile, UserFiles, quick_phrases_path_beside};
 use ime_options::taskbar_icon::TaskbarIcon;
-use ime_options::{CandidateOrientation, Options, ReconvertKey};
+use ime_options::{CandidateOrientation, Options};
 use ime_protocol::client::{Client, Handshake};
 use ime_protocol::{Request, Response};
 use ime_tools::g2p::G2p;
@@ -42,7 +43,7 @@ struct App {
     draft: Mutex<Option<import::Draft>>,
     /// 學習紀錄頁最近一次單筆操作的復原資料。
     learned_undo: Mutex<Option<learned::Undo>>,
-    /// 改主題詞庫、學習紀錄（含通知引擎）或快速片語，一次只做一件；指令在不同執行緒上跑，同時改會互相蓋掉。
+    /// 改主題詞庫、學習紀錄（含通知引擎）、快速片語或快捷鍵，一次只做一件；指令在不同執行緒上跑，同時改會互相蓋掉。
     changing: Mutex<()>,
     /// 換工作列圖示也一次只做一件：會寫同一個檔案，還會切換輸入法。
     changing_icon: Mutex<()>,
@@ -132,14 +133,6 @@ enum Layout {
     Vertical,
 }
 
-/// 重新轉換的快捷鍵。
-#[derive(Serialize, Deserialize, Clone, Copy)]
-#[serde(rename_all = "camelCase")]
-enum Shortcut {
-    WinSlash,
-    CtrlShiftBackspace,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OptionValues {
@@ -155,7 +148,7 @@ struct OptionValues {
     reading_lookup: bool,
     emoji: bool,
     quick_phrases: bool,
-    reconvert_key: Shortcut,
+    shortcuts: shortcuts::AllShown,
 }
 
 /// 一組模糊音，以及打開模糊音時用不用它。
@@ -172,10 +165,7 @@ fn options(app: State<App>) -> OptionValues {
             CandidateOrientation::Horizontal => Layout::Horizontal,
             CandidateOrientation::Vertical => Layout::Vertical,
         },
-        reconvert_key: match app.options.reconvert_key() {
-            ReconvertKey::WinSlash => Shortcut::WinSlash,
-            ReconvertKey::CtrlShiftBackspace => Shortcut::CtrlShiftBackspace,
-        },
+        shortcuts: shortcuts::show(&app.options.shortcuts()),
         taskbar_icon: app.options.taskbar_icon().id(),
         halfwidth_punctuation: app.options.halfwidth_punctuation(),
         ctrl_punctuation: app.options.ctrl_punctuation(),
@@ -282,14 +272,18 @@ fn set_fuzzy_pairs(app: State<App>, on: Vec<bool>) -> Result<(), String> {
     saved.map_err(|e| not_saved(&e))
 }
 
+/// `key` 是按下的鍵，`None` 是還原預設。回傳改完的四個快捷鍵。
 #[tauri::command(async)]
-fn set_reconvert_key(app: State<App>, key: Shortcut) -> Result<(), String> {
-    let key = match key {
-        Shortcut::WinSlash => ReconvertKey::WinSlash,
-        Shortcut::CtrlShiftBackspace => ReconvertKey::CtrlShiftBackspace,
-    };
-    let saved = app.options.set_reconvert_key(key);
-    saved.map_err(|e| not_saved(&e))
+fn set_shortcut(
+    app: State<App>,
+    name: shortcuts::Row,
+    key: Option<&str>,
+) -> Result<shortcuts::AllShown, String> {
+    let _turn = app.changing.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = shortcuts::change(app.options.shortcuts(), name.into(), key)?;
+    let saved = app.options.set_shortcut(&changed, name.into());
+    saved.map_err(|e| not_saved(&e))?;
+    Ok(shortcuts::show(&changed))
 }
 
 fn not_saved(e: &dyn std::fmt::Display) -> String {
@@ -326,7 +320,10 @@ fn open(app: State<App>, target: Target) -> Result<(), String> {
         Target::DataFolder => path(app.dict.parent().unwrap_or(Path::new("."))),
         Target::UserDict if app.user_dict.exists() => path(&app.user_dict),
         Target::UserDict => {
-            Err("還沒有自訂詞。打字時按 Ctrl＋2 到 9 就能新增，之後可以在這裡看到".into())
+            let keys = shortcuts::add_phrase_keys(&app.options.shortcuts());
+            Err(format!(
+                "還沒有自訂詞。打字時按 {keys} 就能新增，之後可以在這裡看到"
+            ))
         }
         Target::QuickPhrases => {
             let file = &app.quick_phrases;
@@ -383,7 +380,7 @@ fn main() {
             set_reading_lookup,
             set_emoji,
             set_quick_phrases,
-            set_reconvert_key,
+            set_shortcut,
             open,
             caption::place_caption_buttons,
             caption::press_caption_button,

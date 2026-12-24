@@ -3,14 +3,16 @@
 // 只列現在能用的選項；還沒做好的功能不出現在畫面上（D17）。名稱用功能名詞，
 // 白話的解釋寫在說明（D16）；之後要加的功能，名稱已經在 D16 定好。
 
-import { api, type Layout, type Options, type Shortcut } from "./api.js";
+import { api, type Layout, type Options } from "./api.js";
 import { quickPhrasesControl } from "./phrases.js";
+import { addPhraseControl, shortcutControl } from "./shortcuts.js";
 import { attempt, expander, h, message, toast, toggle, type Icon } from "./ui.js";
 
 export interface Row {
   id: string;
   icon: Icon;
   title: string;
+  /** `{symbols}` 這類是目前的快捷鍵。 */
   description: string;
   /** 打開的副作用，收在標題旁的提示裡。 */
   caution?: string;
@@ -38,9 +40,6 @@ export interface Page {
   sections: Section[];
 }
 
-const keys = (...parts: string[]) =>
-  h("span", {}, ...parts.map((p) => (p === "–" ? p : h("kbd", {}, p))));
-
 function layoutSelect(options: Options): HTMLElement {
   const select = h(
     "select",
@@ -57,28 +56,6 @@ function layoutSelect(options: Options): HTMLElement {
         options.candidateLayout = layout;
       } finally {
         select.value = options.candidateLayout;
-      }
-    }),
-  );
-  return select;
-}
-
-function reconvertSelect(options: Options): HTMLElement {
-  const select = h(
-    "select",
-    { "aria-label": "重新轉換的快捷鍵" },
-    h("option", { value: "winSlash" }, "Win＋/"),
-    h("option", { value: "ctrlShiftBackspace" }, "Ctrl＋Shift＋Backspace"),
-  );
-  select.value = options.reconvertKey;
-  select.addEventListener("change", () =>
-    attempt(async () => {
-      const key = select.value as Shortcut;
-      try {
-        await api.setReconvertKey(key);
-        options.reconvertKey = key;
-      } finally {
-        select.value = options.reconvertKey;
       }
     }),
   );
@@ -284,7 +261,7 @@ export const pages: Page[] = [
             id: "emoji",
             icon: 0xe76e,
             title: "表情符號與顏文字",
-            description: "候選窗開著時按 `　打「笑」找到 😂 (≧▽≦)",
+            description: "候選窗開著時按 {symbols}　打「笑」找到 😂 (≧▽≦)",
             control: (options) =>
               toggle("表情符號與顏文字", options.emoji, async (on) => {
                 await api.setEmoji(on);
@@ -319,21 +296,28 @@ export const pages: Page[] = [
             icon: 0xe72c,
             title: "重新轉換",
             description: "把剛送出的字放回組字區重新選字",
-            control: reconvertSelect,
+            control: (options) => shortcutControl(options, "reconvert", "重新轉換"),
           },
           {
             id: "demote",
             icon: 0xe74d,
             title: "別再這樣選",
             description: "候選窗開著時，壓低選取中的候選；移回去再按一次復原",
-            control: () => keys("Shift", "Delete"),
+            control: (options) => shortcutControl(options, "reject", "別再這樣選"),
           },
           {
             id: "add",
             icon: 0xe710,
             title: "新增自訂詞",
-            description: "將游標前 2 到 9 個字存成自訂詞",
-            control: () => keys("Ctrl", "2", "–", "9"),
+            description: "將游標前 2 到 9 個字存成自訂詞；數字是字數",
+            control: (options) => addPhraseControl(options, "新增自訂詞"),
+          },
+          {
+            id: "symbols",
+            icon: 0xe76e,
+            title: "符號表與表情",
+            description: "打開符號表；候選窗開著時找選取的詞的表情",
+            control: (options) => shortcutControl(options, "symbols", "符號表與表情"),
           },
         ],
       },

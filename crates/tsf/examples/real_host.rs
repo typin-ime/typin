@@ -167,6 +167,7 @@ fn dry(script: &str) {
                         strict_keys: false,
                         fuzzy: 0,
                         mixed_english: false,
+                        shortcuts: ime_protocol::Shortcuts::DEFAULT,
                     },
                 )
                 .expect("不認得的鍵"),

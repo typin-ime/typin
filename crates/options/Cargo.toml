@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[dependencies]
+ime-protocol.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.101.0"
 

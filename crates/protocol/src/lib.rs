@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -37,6 +37,79 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
+    /// 功能鍵 F1–F12。
+    F(u8),
+}
+
+/// 一起按住的修飾鍵。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+impl Modifiers {
+    pub const NONE: Self = Self {
+        shift: false,
+        ctrl: false,
+        alt: false,
+    };
+    pub const SHIFT: Self = Self {
+        shift: true,
+        ..Self::NONE
+    };
+    pub const CTRL: Self = Self {
+        ctrl: true,
+        ..Self::NONE
+    };
+    pub const ALT: Self = Self {
+        alt: true,
+        ..Self::NONE
+    };
+    pub const CTRL_SHIFT: Self = Self {
+        shift: true,
+        ctrl: true,
+        alt: false,
+    };
+}
+
+/// 一個按鍵組合。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chord {
+    pub key: Key,
+    pub modifiers: Modifiers,
+}
+
+/// 引擎處理的快捷鍵。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shortcuts {
+    /// 別再這樣選。
+    pub reject: Chord,
+    /// 新增自訂詞：按住這些再按 2 到 9。
+    pub add_phrase: Modifiers,
+    /// 符號表與表情。
+    pub symbols: Chord,
+}
+
+impl Shortcuts {
+    pub const DEFAULT: Self = Self {
+        reject: Chord {
+            key: Key::Delete,
+            modifiers: Modifiers::SHIFT,
+        },
+        add_phrase: Modifiers::CTRL,
+        symbols: Chord {
+            key: Key::Char('`'),
+            modifiers: Modifiers::NONE,
+        },
+    };
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +133,8 @@ pub struct KeyEvent {
     pub fuzzy: u8,
     /// 使用者打開了中英混打（設定由薄殼讀取）。
     pub mixed_english: bool,
+    /// 使用者選的快捷鍵（設定由薄殼讀取）。
+    pub shortcuts: Shortcuts,
 }
 
 impl KeyEvent {
@@ -77,6 +152,7 @@ impl KeyEvent {
             strict_keys: false,
             fuzzy: 0,
             mixed_english: false,
+            shortcuts: Shortcuts::DEFAULT,
         }
     }
 }
@@ -657,8 +733,8 @@ fn put_str(w: &mut Vec<u8>, s: &str) {
     w.extend_from_slice(s.as_bytes());
 }
 
-fn put_key_event(w: &mut Vec<u8>, e: &KeyEvent) {
-    let (code, ch) = match e.key {
+fn put_key(w: &mut Vec<u8>, key: Key) {
+    let (code, value) = match key {
         Key::Char(c) => (0u8, c as u32),
         Key::Space => (1, 0),
         Key::Enter => (2, 0),
@@ -674,9 +750,23 @@ fn put_key_event(w: &mut Vec<u8>, e: &KeyEvent) {
         Key::End => (12, 0),
         Key::PageUp => (13, 0),
         Key::PageDown => (14, 0),
+        Key::F(n) => (15, n.into()),
     };
     w.push(code);
-    put_u32(w, ch);
+    put_u32(w, value);
+}
+
+fn put_modifiers(w: &mut Vec<u8>, m: Modifiers) {
+    w.push(u8::from(m.shift) | u8::from(m.ctrl) << 1 | u8::from(m.alt) << 2);
+}
+
+fn put_chord(w: &mut Vec<u8>, c: Chord) {
+    put_key(w, c.key);
+    put_modifiers(w, c.modifiers);
+}
+
+fn put_key_event(w: &mut Vec<u8>, e: &KeyEvent) {
+    put_key(w, e.key);
     let mods = u8::from(e.shift)
         | u8::from(e.ctrl) << 1
         | u8::from(e.alt) << 2
@@ -689,6 +779,9 @@ fn put_key_event(w: &mut Vec<u8>, e: &KeyEvent) {
     w.push(u8::from(e.strict_keys));
     w.push(e.fuzzy);
     w.push(u8::from(e.mixed_english));
+    put_chord(w, e.shortcuts.reject);
+    put_modifiers(w, e.shortcuts.add_phrase);
+    put_chord(w, e.shortcuts.symbols);
 }
 
 fn put_effect(w: &mut Vec<u8>, e: &Effect) {
@@ -797,11 +890,11 @@ impl Reader<'_> {
         String::from_utf8(bytes).map_err(|_| invalid("invalid UTF-8"))
     }
 
-    fn key_event(&mut self) -> io::Result<KeyEvent> {
+    fn key(&mut self) -> io::Result<Key> {
         let code = self.u8()?;
-        let ch = self.u32()?;
-        let key = match code {
-            0 => Key::Char(char::from_u32(ch).ok_or_else(|| invalid("invalid char"))?),
+        let value = self.u32()?;
+        Ok(match code {
+            0 => Key::Char(char::from_u32(value).ok_or_else(|| invalid("invalid char"))?),
             1 => Key::Space,
             2 => Key::Enter,
             3 => Key::Backspace,
@@ -816,8 +909,34 @@ impl Reader<'_> {
             12 => Key::End,
             13 => Key::PageUp,
             14 => Key::PageDown,
+            15 => match value {
+                1..=12 => Key::F(value as u8),
+                n => return Err(invalid_owned(format!("invalid function key {n}"))),
+            },
             c => return Err(invalid_owned(format!("unknown key code {c}"))),
-        };
+        })
+    }
+
+    fn modifiers(&mut self) -> io::Result<Modifiers> {
+        match self.u8()? {
+            bits @ 0..=7 => Ok(Modifiers {
+                shift: bits & 1 != 0,
+                ctrl: bits & 2 != 0,
+                alt: bits & 4 != 0,
+            }),
+            bits => Err(invalid_owned(format!("invalid modifiers {bits}"))),
+        }
+    }
+
+    fn chord(&mut self) -> io::Result<Chord> {
+        Ok(Chord {
+            key: self.key()?,
+            modifiers: self.modifiers()?,
+        })
+    }
+
+    fn key_event(&mut self) -> io::Result<KeyEvent> {
+        let key = self.key()?;
         let mods = self.u8()?;
         Ok(KeyEvent {
             key,
@@ -832,6 +951,11 @@ impl Reader<'_> {
             strict_keys: self.bool()?,
             fuzzy: self.u8()?,
             mixed_english: self.bool()?,
+            shortcuts: Shortcuts {
+                reject: self.chord()?,
+                add_phrase: self.modifiers()?,
+                symbols: self.chord()?,
+            },
         })
     }
 
@@ -978,6 +1102,17 @@ mod tests {
             strict_keys: true,
             fuzzy: 0b101,
             mixed_english: true,
+            shortcuts: Shortcuts {
+                reject: Chord {
+                    key: Key::Backspace,
+                    modifiers: Modifiers::CTRL_SHIFT,
+                },
+                add_phrase: Modifiers::ALT,
+                symbols: Chord {
+                    key: Key::F(12),
+                    modifiers: Modifiers::NONE,
+                },
+            },
         };
         let reqs = [
             Request::Hello { version: VERSION },
@@ -1012,6 +1147,10 @@ mod tests {
             Request::Key {
                 context: 2,
                 event: KeyEvent::plain(Key::PageDown),
+            },
+            Request::Key {
+                context: 2,
+                event: KeyEvent::plain(Key::F(1)),
             },
         ];
         for req in reqs {

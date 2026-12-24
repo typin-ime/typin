@@ -54,6 +54,7 @@ use crate::learned::{Context, Learned, Observation};
 use crate::lookup::Lookup;
 use crate::quick_phrases::QuickPhrases;
 use crate::rerank::{self, NoopReranker, Reranker};
+use crate::shortcuts::Shortcuts;
 use crate::syllable::{Syllable, Tone};
 use crate::symbols::SymbolTable;
 use crate::tolerance::{FuzzySounds, Tolerance};
@@ -89,6 +90,8 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
+    /// 功能鍵 F1–F12：只拿來當快捷鍵，其他時候都交還宿主。
+    F(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +115,8 @@ pub struct KeyEvent {
     pub fuzzy: FuzzySounds,
     /// 使用者打開了中英混打：中文模式下自動判斷一串按鍵是不是英文。生效時機同 `strict_tones`。
     pub mixed_english: bool,
+    /// 使用者選的快捷鍵。
+    pub shortcuts: Shortcuts,
 }
 
 impl KeyEvent {
@@ -130,11 +135,12 @@ impl KeyEvent {
             strict_keys: false,
             fuzzy: FuzzySounds::NONE,
             mixed_english: false,
+            shortcuts: Shortcuts::DEFAULT,
         }
     }
 
     /// 這個鍵要打英文：英文模式，或 Caps Lock 開著。
-    fn latin(&self) -> bool {
+    pub(crate) fn latin(&self) -> bool {
         self.english || self.caps_lock
     }
 
@@ -920,12 +926,18 @@ impl<D: Dictionary> Composer<D> {
         if is_select_all(event) {
             return !self.is_empty();
         }
-        if let Some(n) = add_phrase_length(event) {
+        if let Some(n) = event.add_phrase_length() {
             return self.editor.can_finish()
                 || self.run.english
                 || self.add_phrase_target(n).is_some();
         }
-        if event.ctrl || event.alt {
+        if event.is_symbols() {
+            return !self.is_empty() || self.picker.is_some() || !self.symbols.is_empty();
+        }
+        if event.is_reject() && self.choosing_words() {
+            return true;
+        }
+        if event.ctrl || event.alt || matches!(event.key, Key::F(_)) {
             return false;
         }
         if !self.is_empty() || self.picker.is_some() {
@@ -945,7 +957,6 @@ impl<D: Dictionary> Composer<D> {
             };
         }
         match event.key {
-            Key::Char('`') => !self.symbols.is_empty(),
             Key::Char(c) => self.editor.clone().key(c) != KeyResult::Ignored,
             Key::Space => self.editor.clone().key(' ') != KeyResult::Ignored,
             _ => false,
@@ -979,6 +990,9 @@ impl<D: Dictionary> Composer<D> {
 
     /// 整個組字區選取著時的按鍵；選取已經取消。
     fn key_on_selection(&mut self, event: KeyEvent) -> Vec<Effect> {
+        if event.is_symbols() {
+            return self.replace_all(event);
+        }
         match event.key {
             Key::Esc => self.snapshot(),
             Key::Backspace | Key::Delete => {
@@ -997,7 +1011,7 @@ impl<D: Dictionary> Composer<D> {
                 effects.extend(self.snapshot());
                 effects
             }
-            Key::Char(_) | Key::Space if !event.ctrl => self.replace_all(event),
+            Key::Char(_) | Key::Space if !event.ctrl && !event.alt => self.replace_all(event),
             _ => self.press(event),
         }
     }
@@ -1068,7 +1082,7 @@ impl<D: Dictionary> Composer<D> {
     }
 
     fn handle(&mut self, event: KeyEvent) -> Vec<Effect> {
-        if let Some(n) = add_phrase_length(event) {
+        if let Some(n) = event.add_phrase_length() {
             // 最後一個音節只差聲調時先放進組字區；那時音節不夠也吞下，不讓宿主當成快捷鍵。
             let finished = self.editor.can_finish() || self.run.english;
             let mut effects = self.finish_pending();
@@ -1079,11 +1093,23 @@ impl<D: Dictionary> Composer<D> {
             });
             return effects;
         }
-        // 其餘 Ctrl、Alt 組合鍵是宿主的快捷鍵，組字中也照常交給宿主。
-        if event.ctrl || event.alt {
+        let empty = self.is_empty() && self.picker.is_none();
+        if event.is_symbols() {
+            return self.open_symbols(empty);
+        }
+        if event.is_reject()
+            && let Some(Picker::Words { list, .. }) = &self.picker
+        {
+            let selected = list.selected;
+            let notice = self.reject_candidate(selected);
+            let mut effects = self.snapshot();
+            effects.extend(notice.map(Effect::Notice));
+            return effects;
+        }
+        // 其餘 Ctrl、Alt 組合鍵與功能鍵是宿主的快捷鍵，組字中也照常交給宿主。
+        if event.ctrl || event.alt || matches!(event.key, Key::F(_)) {
             return vec![Effect::PassThrough];
         }
-        let empty = self.is_empty() && self.picker.is_none();
         let mixed = self.mixed_english && !event.fullwidth;
         if event.latin() {
             if let Some(c) = event.typed() {
@@ -1131,26 +1157,13 @@ impl<D: Dictionary> Composer<D> {
             }
         }
         if self.picker.is_some() {
-            if event.key == Key::Char('`') && self.open_emoji() {
-                return self.snapshot();
-            }
-            if let Some(effects) = self.selection_key(event) {
+            if let Some(effects) = self.selection_key(event.key) {
                 return effects;
             }
             // 與選字或符號表無關的鍵：關掉候選窗，再照一般方式處理。
             self.picker = None;
         }
         match event.key {
-            Key::Char('`') => {
-                let mut effects = self.finish_pending();
-                if self.editor.pending().is_empty() && !self.symbols.is_empty() {
-                    self.picker = Some(Picker::SymbolCategories { selected: 0 });
-                    effects.extend(self.snapshot());
-                } else {
-                    effects.extend(self.ignore(empty));
-                }
-                effects
-            }
             // 沒有注音可以補第一聲，空白鍵就是空格。
             Key::Space if !empty && self.space_is_literal(mixed) => {
                 self.insert_literal(if event.fullwidth { '\u{3000}' } else { ' ' })
@@ -1159,6 +1172,8 @@ impl<D: Dictionary> Composer<D> {
             Key::Space if mixed => self.mixed_key(' ', empty),
             Key::Char(c) => self.settle_then_zhuyin_key(c, empty),
             Key::Space => self.settle_then_zhuyin_key(' ', empty),
+            // 功能鍵前面已經交還宿主。
+            Key::F(_) => self.ignore(empty),
             _ if empty => vec![Effect::PassThrough],
             Key::Enter | Key::Left | Key::Right | Key::Home | Key::End | Key::Down | Key::Tab => {
                 // 這些鍵都不會再補聲調：正在組的音節完整的話，先當作漏打聲調放進組字區。
@@ -1256,9 +1271,29 @@ impl<D: Dictionary> Composer<D> {
         self.refresh();
     }
 
+    /// 開著的是一般候選。
+    fn choosing_words(&self) -> bool {
+        matches!(self.picker, Some(Picker::Words { .. }))
+    }
+
+    /// 符號表與表情的快捷鍵：候選窗開著時先找選取的詞的表情，沒有就打開符號表。
+    fn open_symbols(&mut self, empty: bool) -> Vec<Effect> {
+        if self.open_emoji() {
+            return self.snapshot();
+        }
+        self.picker = None;
+        let mut effects = self.finish_pending();
+        if self.editor.pending().is_empty() && !self.symbols.is_empty() {
+            self.picker = Some(Picker::SymbolCategories { selected: 0 });
+            effects.extend(self.snapshot());
+        } else {
+            effects.extend(self.ignore(empty));
+        }
+        effects
+    }
+
     /// 候選窗或符號表開著時的按鍵；與選擇無關時回傳 `None`。
-    fn selection_key(&mut self, event: KeyEvent) -> Option<Vec<Effect>> {
-        let key = event.key;
+    fn selection_key(&mut self, key: Key) -> Option<Vec<Effect>> {
         enum Nav {
             Pick(usize),
             Escape,
@@ -1305,7 +1340,6 @@ impl<D: Dictionary> Composer<D> {
 
         enum Action {
             ChooseWord(usize),
-            RejectWord(usize),
             OpenCategory(usize),
             InsertSymbol(String),
             BackToCategories(usize),
@@ -1315,16 +1349,12 @@ impl<D: Dictionary> Composer<D> {
         }
         let action = match self.picker.as_mut()? {
             Picker::Words { list, .. } => {
-                if event.shift && !event.ctrl && !event.alt && key == Key::Delete {
-                    Action::RejectWord(list.selected)
-                } else {
-                    let len = list.items.len();
-                    let page_size = list.page_size;
-                    match navigate(&mut list.selected, len, page_size, key)? {
-                        Nav::Pick(i) => Action::ChooseWord(i),
-                        Nav::Escape => Action::Close,
-                        Nav::Moved => Action::Stay,
-                    }
+                let len = list.items.len();
+                let page_size = list.page_size;
+                match navigate(&mut list.selected, len, page_size, key)? {
+                    Nav::Pick(i) => Action::ChooseWord(i),
+                    Nav::Escape => Action::Close,
+                    Nav::Moved => Action::Stay,
                 }
             }
             Picker::SymbolCategories { selected } => {
@@ -1356,12 +1386,6 @@ impl<D: Dictionary> Composer<D> {
             Action::ChooseWord(index) => {
                 self.choose(index);
                 Some(self.snapshot())
-            }
-            Action::RejectWord(index) => {
-                let notice = self.reject_candidate(index);
-                let mut effects = self.snapshot();
-                effects.extend(notice.map(Effect::Notice));
-                Some(effects)
             }
             Action::OpenCategory(category) => {
                 self.picker = Some(Picker::SymbolItems {
@@ -2432,16 +2456,6 @@ fn output_text(segments: &[Segment]) -> String {
 /// Ctrl+A：選取整個組字區。
 fn is_select_all(event: KeyEvent) -> bool {
     event.key == Key::Char('a') && event.ctrl && !event.alt && !event.shift
-}
-
-fn add_phrase_length(event: KeyEvent) -> Option<usize> {
-    if !event.ctrl || event.alt || event.shift {
-        return None;
-    }
-    match event.key {
-        Key::Char(c @ '2'..='9') => Some((c as u8 - b'0') as usize),
-        _ => None,
-    }
 }
 
 /// 從目前顯示的段落擷取音節範圍 `[start, end)` 對應的文字。

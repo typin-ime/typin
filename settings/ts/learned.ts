@@ -1,7 +1,8 @@
 // 學習紀錄頁（mockup 3b、3c、3i）：學到的偏好與不再優先。
 
-import { api, type LearnedChanged, type LearnedItem, type LearnedView } from "./api.js";
+import { api, type LearnedChanged, type LearnedItem, type LearnedView, type Options } from "./api.js";
 import { forgetAllRow } from "./catalog.js";
+import { withKeys } from "./shortcuts.js";
 import { attempt, button, count, h, head, icon, toast } from "./ui.js";
 
 type Tab = "preferences" | "rejected";
@@ -103,11 +104,11 @@ function confirmForgetAll(view: LearnedView, onDone: (changed: LearnedChanged) =
 }
 
 export async function learnedPage(content: HTMLElement) {
-  const view = await api.learned();
-  draw(content, view);
+  const [view, options] = await Promise.all([api.learned(), api.options()]);
+  draw(content, view, options);
 }
 
-function draw(content: HTMLElement, view: LearnedView) {
+function draw(content: HTMLElement, view: LearnedView, options: Options) {
   let current = view;
   const listHost = h("div", { class: "list learned", role: "tabpanel" });
   const prefCount = h("span", { class: "cnt" }, count(view.preferences.length));
@@ -229,8 +230,8 @@ function draw(content: HTMLElement, view: LearnedView) {
       const emptyMsg =
         activeTab === "preferences"
           ? "目前還沒有學到的偏好。打字時手動選字或重新轉換，輸入法就會記住你的習慣。"
-          : "目前沒有設為「不再優先」的詞。在候選窗按 Shift＋Delete 可以壓低不想優先選的詞。";
-      listHost.replaceChildren(h("p", { class: "empty" }, emptyMsg));
+          : "目前沒有設為「不再優先」的詞。在候選窗按 {reject} 可以壓低不想優先選的詞。";
+      listHost.replaceChildren(h("p", { class: "empty" }, withKeys(emptyMsg, options)));
       return;
     }
 

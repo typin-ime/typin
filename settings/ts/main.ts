@@ -6,6 +6,7 @@ import { pages, type Page, type Row } from "./catalog.js";
 import { learnedPage } from "./learned.js";
 import { packsPage } from "./packs.js";
 import { setUpSearch } from "./search.js";
+import { changedEvent, withKeys } from "./shortcuts.js";
 import "./titlebar.js";
 import { attempt, h, head, icon, tip } from "./ui.js";
 
@@ -24,7 +25,7 @@ const titleOf = ({ id, title, caution }: Row) =>
 function rowCard(row: Row, options: Options) {
   const control = row.control?.(options);
   const { end, panel } = control instanceof HTMLElement ? { end: [control], panel: null } : (control ?? { end: [], panel: null });
-  return h("div", { class: "card", id: `row-${row.id}` }, head(row.icon, titleOf(row), row.description, ...end), panel);
+  return h("div", { class: "card", id: `row-${row.id}` }, head(row.icon, titleOf(row), withKeys(row.description, options), ...end), panel);
 }
 
 const sections = (page: Page, options: Options) =>
@@ -36,6 +37,13 @@ async function draw(page: Page) {
   if (page.id === "about") return aboutPage(content);
   const options = await api.options();
   content.replaceChildren(h("section", {}, h("h1", {}, page.title), ...sections(page, options)));
+  // 說明裡提到的快捷鍵改了，就跟著換。
+  content.firstElementChild!.addEventListener(changedEvent, () => {
+    for (const row of page.sections.flatMap((s) => s.rows)) {
+      const text = document.querySelector(`#row-${row.id} .t2`);
+      if (text) text.textContent = withKeys(row.description, options);
+    }
+  });
 }
 
 const current = () => pages.find((p) => `#${p.id}` === location.hash) ?? pages[0]!;

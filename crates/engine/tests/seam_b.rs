@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use ime_core::{DictBuilder, Syllable, Variant};
 use ime_protocol::client::Client;
 use ime_protocol::{
-    CandidateLayout, CandidateList, CannotReconvert, Effect, Key, KeyEvent, Lookup, Notice,
-    Reading, Request, Response, VERSION,
+    CandidateLayout, CandidateList, CannotReconvert, Chord, Effect, Key, KeyEvent, Lookup,
+    Modifiers, Notice, Reading, Request, Response, Shortcuts, VERSION,
 };
 use support::{
     CONTEXT, Engine, char_key, command, key, key_event, percentile, spawn, type_sentence, unique,
@@ -103,6 +103,44 @@ fn a_rejected_choice_is_remembered_by_other_sessions() {
 
     let mut other = engine.session();
     assert_eq!(type_sentence(&mut other, "su3cl3g4"), "你好市");
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+}
+
+#[test]
+fn chosen_shortcuts_travel_with_the_key() {
+    let dict = test_dict();
+    let engine = Engine::start(&dict);
+    let mut c = engine.session();
+    let press = |c: &mut Client, key, modifiers: Modifiers| {
+        key_event(
+            c,
+            KeyEvent {
+                shift: modifiers.shift,
+                ctrl: modifiers.ctrl,
+                alt: modifiers.alt,
+                shortcuts: Shortcuts {
+                    reject: Chord {
+                        key: Key::F(9),
+                        modifiers: Modifiers::CTRL,
+                    },
+                    ..Shortcuts::DEFAULT
+                },
+                ..KeyEvent::plain(key)
+            },
+        )
+    };
+    for ch in "g4".chars() {
+        press(&mut c, Key::Char(ch), Modifiers::NONE);
+    }
+    press(&mut c, Key::Down, Modifiers::NONE);
+    let rejected = |effects: &[Effect]| {
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Notice(Notice::RejectedHere(w)) if w == "是"))
+    };
+    let effects = press(&mut c, Key::F(9), Modifiers::CTRL);
+    assert!(rejected(&effects), "{effects:?}");
     drop(engine);
     let _ = std::fs::remove_file(dict);
 }

@@ -8,9 +8,9 @@ use std::sync::{Arc, OnceLock};
 use ime_core::composer::MAX_SYLLABLES;
 use ime_core::decoder::Hypothesis;
 use ime_core::{
-    BaseDict, CandidateList, Composer, DictBuilder, Effect, EmojiTable, FuzzySounds, Key, KeyEvent,
-    MemoryUserDict, Notice, Preedit, QuickPhrases, Reranker, Syllable, SymbolTable, UserDictData,
-    Variant,
+    BaseDict, CandidateList, Chord, Composer, DictBuilder, Effect, EmojiTable, FuzzySounds, Key,
+    KeyEvent, MemoryUserDict, Modifiers, Notice, Preedit, QuickPhrases, Reranker, Shortcuts,
+    Syllable, SymbolTable, UserDictData, Variant,
 };
 
 pub fn composer(data: &[u8]) {
@@ -150,6 +150,7 @@ struct Settings {
     pack: bool,
     mixed_english: bool,
     special_input: bool,
+    shortcuts: Shortcuts,
     fuzzy: FuzzySounds,
 }
 
@@ -164,6 +165,11 @@ impl Settings {
             pack: bits & 16 != 0,
             mixed_english: bits & 32 != 0,
             special_input: bits & 64 != 0,
+            shortcuts: if bits & 128 != 0 {
+                OTHER_SHORTCUTS
+            } else {
+                Shortcuts::DEFAULT
+            },
             fuzzy: FuzzySounds(input.byte().unwrap_or(0)),
         }
     }
@@ -183,9 +189,35 @@ impl Settings {
             strict_keys: self.strict_keys,
             fuzzy: self.fuzzy,
             mixed_english: self.mixed_english,
+            shortcuts: self.shortcuts,
         }
     }
 }
+
+/// 使用者改過的快捷鍵：Ctrl+Shift+D、Alt+2–9 與 F8。
+const OTHER_SHORTCUTS: Shortcuts = Shortcuts {
+    reject: Chord {
+        key: Key::Char('d'),
+        modifiers: Modifiers {
+            shift: true,
+            ctrl: true,
+            alt: false,
+        },
+    },
+    add_phrase: Modifiers {
+        shift: false,
+        ctrl: false,
+        alt: true,
+    },
+    symbols: Chord {
+        key: Key::F(8),
+        modifiers: Modifiers {
+            shift: false,
+            ctrl: false,
+            alt: false,
+        },
+    },
+};
 
 enum Step {
     Key(KeyEvent),
@@ -207,7 +239,7 @@ const SYLLABLES: [&str; 4] = ["wu0 ", "rup ", "g4", "t;3"];
 const WRITTEN: &str = "今天天氣你好，西安的市場有一𠀀魚ＯＫ啦！適場事實他得龘abc郝橋";
 const WRITTEN_CHARS: usize = 32;
 
-const NAMED_KEYS: [Key; 14] = [
+const NAMED_KEYS: [Key; 16] = [
     Key::Space,
     Key::Enter,
     Key::Backspace,
@@ -222,6 +254,8 @@ const NAMED_KEYS: [Key; 14] = [
     Key::End,
     Key::PageUp,
     Key::PageDown,
+    Key::F(5),
+    Key::F(8),
 ];
 
 struct Input<'a> {
@@ -237,7 +271,7 @@ impl Input<'_> {
         Some(first)
     }
 
-    /// 一個位元組對應的鍵：`0x00`–`0x0D` 是 [`NAMED_KEYS`]，空白與可見字元是它自己。
+    /// 一個位元組對應的鍵：`0x00`–`0x0F` 是 [`NAMED_KEYS`]，空白與可見字元是它自己。
     fn plain_key(byte: u8) -> Option<Key> {
         match byte {
             b' ' => Some(Key::Space),

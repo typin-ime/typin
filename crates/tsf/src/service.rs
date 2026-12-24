@@ -9,7 +9,8 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
-use ime_options::{Options, ReconvertKey};
+use ime_options::Options;
+use ime_options::shortcuts::{ReconvertKey, UserShortcuts};
 use ime_protocol::{CandidateList, CannotReconvert, Effect, Notice, Preedit};
 use windows::Win32::Foundation::{
     E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, FALSE, LPARAM, POINT, RECT, TRUE, WPARAM,
@@ -45,9 +46,7 @@ use windows_core::{
 use crate::attributes::{ATTRIBUTES, AttributeInfo, EnumAttributes};
 use crate::candidate::CandidateWindow;
 use crate::indicator::{Indicator, Look};
-use crate::keys::{
-    Mode, Modifiers, ShiftTap, is_ctrl_shift_backspace, is_fullwidth_toggle, key_event,
-};
+use crate::keys::{Mode, Modifiers, ShiftTap, is_chord, is_fullwidth_toggle, key_event};
 use crate::link::{Link, Target};
 use crate::mode;
 use crate::password;
@@ -112,8 +111,8 @@ struct State {
     fuzzy: u8,
     /// 打開了中英混打；和半形標點同時重讀。
     mixed_english: bool,
-    /// 重新轉換用哪個快捷鍵；和半形標點同時重讀。
-    reconvert_key: ReconvertKey,
+    /// 使用者選的快捷鍵；和半形標點同時重讀。
+    shortcuts: UserShortcuts,
     /// 重新轉換一個字時列出它的讀音；和半形標點同時重讀。
     reading_lookup: bool,
     /// 焦點是否在密碼欄位（強制半形英文，離開後還原原本模式）。
@@ -136,7 +135,7 @@ impl State {
         self.strict_keys = !options.neighbouring_keys();
         self.fuzzy = options.active_fuzzy_pairs();
         self.mixed_english = options.mixed_english();
-        self.reconvert_key = options.reconvert_key();
+        self.shortcuts = options.shortcuts();
         self.reading_lookup = options.reading_lookup();
     }
 
@@ -195,7 +194,7 @@ impl TextService {
                 strict_keys: false,
                 fuzzy: 0,
                 mixed_english: false,
-                reconvert_key: ReconvertKey::default(),
+                shortcuts: UserShortcuts::default(),
                 reading_lookup: false,
                 password: false,
                 compartment: None,
@@ -515,7 +514,13 @@ impl ITfFnReconversion_Impl for TextService_Impl {
         Err(E_NOTIMPL.into())
     }
 
+    /// Win+/，或宿主自己的「重新轉換」選單。使用者換了別的快捷鍵時不理 Win+/；TSF 不說是誰
+    /// 要的，只能看 Windows 鍵是不是按著。
     fn Reconvert(&self, range: Ref<ITfRange>) -> Result<()> {
+        let chosen = with(&self.state, |s| s.shortcuts.reconvert)?;
+        if chosen != ReconvertKey::WinSlash && win_held() {
+            return Ok(());
+        }
         self.reconvert(None, range.cloned());
         Ok(())
     }
@@ -592,7 +597,11 @@ fn modifiers() -> Modifiers {
 
 /// 按住了 Ctrl、Alt 或 Windows 鍵：這時的 Shift 是組合鍵的一部分，不算單按。
 fn chorded(m: Modifiers) -> bool {
-    m.ctrl || m.alt || key_down(VK_LWIN.0) || key_down(VK_RWIN.0)
+    m.ctrl || m.alt || win_held()
+}
+
+fn win_held() -> bool {
+    key_down(VK_LWIN.0) || key_down(VK_RWIN.0)
 }
 
 impl ITfKeyEventSink_Impl for TextService_Impl {
@@ -742,7 +751,9 @@ impl TextService_Impl {
             if is_fullwidth_toggle(vk, m) {
                 return KeyAction::ToggleFullwidth;
             }
-            if s.reconvert_key == ReconvertKey::CtrlShiftBackspace && is_ctrl_shift_backspace(vk, m)
+            if let ReconvertKey::Chord(chord) = s.shortcuts.reconvert
+                && is_chord(vk, m, chord)
+                && !win_held()
             {
                 return KeyAction::Reconvert;
             }
@@ -755,6 +766,7 @@ impl TextService_Impl {
                 strict_keys: s.strict_keys,
                 fuzzy: s.fuzzy,
                 mixed_english: s.mixed_english,
+                shortcuts: s.shortcuts.typing,
             };
             match key_event(vk, m, mode) {
                 Some(event) => KeyAction::Forward(event),

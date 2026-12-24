@@ -33,6 +33,8 @@ mod surrounding;
 #[cfg(windows)]
 pub mod theme;
 #[cfg(windows)]
+mod theme_watch;
+#[cfg(windows)]
 pub mod ui_element;
 
 #[cfg(windows)]

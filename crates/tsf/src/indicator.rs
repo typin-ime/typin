@@ -308,6 +308,8 @@ pub fn hicon(canvas: &Canvas) -> Result<HICON> {
 
 struct State {
     look: Look,
+    /// 上次交出去的圖示是不是畫給深色工作列的；還沒畫過是 `None`。
+    drawn_dark: Option<bool>,
     sinks: Vec<(u32, ITfLangBarItemSink)>,
     next_cookie: u32,
     on_click: Option<Box<dyn Fn()>>,
@@ -326,6 +328,7 @@ impl Indicator {
             clsid,
             state: Sta(RefCell::new(State {
                 look,
+                drawn_dark: None,
                 sinks: Vec::new(),
                 next_cookie: 1,
                 on_click: None,
@@ -339,6 +342,25 @@ impl Indicator {
         if let Ok(mut s) = self.state.try_borrow_mut() {
             s.on_click = f;
         }
+    }
+
+    /// 工作列換成深色（或淺色）；上次的圖示不是這個顏色才通知工作列重畫。
+    pub fn taskbar_changed(&self, dark: bool) {
+        let sinks: Vec<ITfLangBarItemSink> = match self.state.try_borrow() {
+            Ok(s) if s.drawn_dark.is_some_and(|drawn| drawn != dark) => {
+                s.sinks.iter().map(|(_, sink)| sink.clone()).collect()
+            }
+            _ => return,
+        };
+        for sink in sinks {
+            // SAFETY: 介面指標有效。
+            let _ = unsafe { sink.OnUpdate(TF_LBI_ICON) };
+        }
+    }
+
+    #[cfg(test)]
+    pub fn pretend_drawn_for(&self, dark: bool) {
+        self.state.borrow_mut().drawn_dark = Some(dark);
     }
 
     /// 換成新的狀態；有變才通知工作列重畫。
@@ -434,8 +456,11 @@ impl ITfLangBarItemButton_Impl for Indicator_Impl {
         if s.factories.is_none() {
             s.factories = Some(Factories::new()?);
         }
+        let dark = taskbar_dark();
         let factories = s.factories.as_ref().expect("just created");
-        hicon(&render(factories, look, icon_size(), taskbar_dark())?)
+        let icon = hicon(&render(factories, look, icon_size(), dark)?)?;
+        s.drawn_dark = Some(dark);
+        Ok(icon)
     }
 
     fn GetText(&self) -> Result<BSTR> {

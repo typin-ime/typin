@@ -46,6 +46,7 @@ use crate::password;
 use crate::pill::Pill;
 use crate::present::{self, Bounds, Marks};
 use crate::surrounding;
+use crate::theme_watch::ThemeWatch;
 use crate::ui_element::UiElementController;
 
 /// TSF 只在建立文字服務的那條 STA 執行緒上呼叫它，但 `windows` 要求 COM 物件是
@@ -149,6 +150,8 @@ pub struct TextService {
     ui_element: Sta<RefCell<UiElementController>>,
     /// 模式切換小膠囊；第一次切換時才建立。
     pill: Sta<RefCell<Option<Pill>>>,
+    /// 深淺色改變時重畫指示器；啟用期間存在。
+    theme_watch: Sta<RefCell<Option<ThemeWatch>>>,
 }
 
 impl TextService {
@@ -177,6 +180,7 @@ impl TextService {
             window: Sta(RefCell::new(None)),
             ui_element: Sta(RefCell::new(UiElementController::default())),
             pill: Sta(RefCell::new(None)),
+            theme_watch: Sta(RefCell::new(None)),
         }
     }
 
@@ -265,6 +269,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         }
         let _ = with(&self.window, |w| *w = None);
         let _ = with(&self.pill, |p| *p = None);
+        let _ = with(&self.theme_watch, |w| *w = None);
         let (thread_mgr, client_id, cookies, compartment, fullwidth_compartment, indicator) =
             with(&self.state, |s| {
                 s.link = Link::off();
@@ -395,6 +400,8 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             // SAFETY: 介面指標有效。
             let _ = unsafe { items.AddItem(&item) };
         }
+        let watch = ThemeWatch::new(indicator).ok();
+        let _ = with(&self.theme_watch, |w| *w = watch);
         if !hwnd_password {
             self.check_password(self.focused_context(), false);
         }

@@ -1,0 +1,15 @@
+[package]
+name = "ime-fuzz"
+description = "Fuzz target 的本體（ADR 0013）：組字狀態機與 IPC 協定。不依賴 fuzzer，回歸輸入在一般測試裡重播。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ime-core.workspace = true
+ime-protocol.workspace = true
+
+[lints]
+workspace = true

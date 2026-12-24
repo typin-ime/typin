@@ -44,3 +44,75 @@ jobs:
           npm run build --prefix settings
           cargo fmt --manifest-path settings/Cargo.toml --check
           cargo clippy --manifest-path settings/Cargo.toml --all-targets
+
+  fuzz:
+    # ADR 0013：每次固定跑一段時間，任何 panic 都擋合併。說明見 docs/fuzzing.md。
+    # libFuzzer 在 Linux 最省事；兩個 target 都是純邏輯，不需要 Windows。
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 組字的成本隨長度快速增加，輸入短一點才跑得到夠多次。
+          - target: composer
+            max_len: 128
+          - target: protocol
+            max_len: 256
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          key: ${{ matrix.target }}
+      - name: 安裝 cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: 格式與 clippy
+        run: |
+          cargo fmt --manifest-path fuzz/Cargo.toml --check
+          cargo clippy --manifest-path fuzz/Cargo.toml --all-targets
+      - name: Fuzzing 90 秒
+        # --jobs 預設會忽略卡住與記憶體用盡，這裡要它們也算失敗。
+        # 都是安全的 Rust，不開 ASAN 比較快，也不需要 nightly。
+        run: |
+          mkdir -p fuzz/corpus/${{ matrix.target }}
+          cargo fuzz run --sanitizer none --jobs 4 ${{ matrix.target }} \
+            fuzz/corpus/${{ matrix.target }} \
+            fuzz/seeds/${{ matrix.target }} \
+            fuzz/regressions/${{ matrix.target }} \
+            -- -max_total_time=90 -timeout=20 -ignore_timeouts=0 -ignore_ooms=0 -max_len=${{ matrix.max_len }}
+      - name: 保留讓程式 panic 的輸入
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
+
+  resources:
+    # ADR 0013：記憶體、冷啟動、每鍵延遲超過上限就失敗；數字寫在這個 job 的摘要。
+    # 說明見 docs/resource-gates.md。獨立一個 job，量的時候才不會和其他測試搶 CPU。
+    runs-on: windows-latest
+    env:
+      LEXICON_REV: 6edeee888a5f555e5f3a8dd68ecfbd299d6b8591
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 快取基礎詞庫
+        id: dict
+        uses: actions/cache@v4
+        with:
+          path: data/base.dict
+          key: base-dict-${{ env.LEXICON_REV }}-${{ hashFiles('crates/tools/src/**', 'crates/core/src/dict.rs', 'crates/core/src/syllable.rs') }}
+      - name: 建立基礎詞庫
+        if: steps.dict.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          ./scripts/fetch-libchewing-data.ps1 -Commit $env:LEXICON_REV
+          cargo run --release -p ime-tools -- build-dict --rev $env:LEXICON_REV
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 資源閘門
+        run: cargo test --release -p ime-engine --test resources -- --ignored --nocapture

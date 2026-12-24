@@ -1,25 +1,18 @@
 //! Seam B 整合測試：啟動真的引擎程序，假客戶端經 named pipe 握手、送按鍵、檢查效果。
 #![cfg(windows)]
 
+mod support;
+
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use ime_core::{DictBuilder, Syllable, Variant};
-use ime_protocol::client::{Client, Handshake};
+use ime_protocol::client::Client;
 use ime_protocol::{Effect, Key, KeyEvent, Notice, Request, Response, VERSION};
-
-const CONTEXT: u32 = 1;
-
-fn unique(kind: &str) -> String {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    format!(
-        "typin-test-{kind}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
-}
+use support::{
+    CONTEXT, Engine, char_key, command, key, key_event, percentile, spawn, type_sentence, unique,
+};
 
 fn test_dict() -> PathBuf {
     let syl =
@@ -35,96 +28,6 @@ fn test_dict() -> PathBuf {
     let path = std::env::temp_dir().join(format!("{}.dict", unique("dict")));
     std::fs::write(&path, b.build()).unwrap();
     path
-}
-
-/// 測試結束時一定收掉的引擎程序。
-struct Engine {
-    child: Child,
-    pipe: String,
-}
-
-impl Engine {
-    fn start(dict: &Path) -> Self {
-        let user_dict = std::env::temp_dir().join(format!("{}.txt", unique("user-dict")));
-        Self::start_with_user_dict(dict, &user_dict)
-    }
-
-    fn start_with_user_dict(dict: &Path, user_dict: &Path) -> Self {
-        let pipe = format!(r"\\.\pipe\{}", unique("engine"));
-        let child = spawn(dict, user_dict, &pipe);
-        Self { child, pipe }
-    }
-
-    fn connect(&self) -> Client {
-        Client::connect(&self.pipe, Duration::from_secs(10)).expect("engine did not come up")
-    }
-
-    /// 連上、握手、建立一個輸入情境。
-    fn session(&self) -> Client {
-        let mut c = self.connect();
-        assert!(matches!(c.handshake().unwrap(), Handshake::Ready { .. }));
-        assert_eq!(
-            c.call(&Request::CreateContext { context: CONTEXT })
-                .unwrap(),
-            Response::Ok
-        );
-        c
-    }
-}
-
-impl Drop for Engine {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn spawn(dict: &Path, user_dict: &Path, pipe: &str) -> Child {
-    command(dict, user_dict, pipe).spawn().unwrap()
-}
-
-fn command(dict: &Path, user_dict: &Path, pipe: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ime-engine"));
-    command
-        .arg("--dict")
-        .arg(dict)
-        .arg("--user-dict")
-        .arg(user_dict)
-        .arg("--pipe")
-        .arg(pipe);
-    command
-}
-
-fn key(c: &mut Client, key: Key) -> Vec<Effect> {
-    key_event(c, KeyEvent::plain(key))
-}
-
-fn key_event(c: &mut Client, event: KeyEvent) -> Vec<Effect> {
-    match c
-        .call(&Request::Key {
-            context: CONTEXT,
-            event,
-        })
-        .unwrap()
-    {
-        Response::Effects(e) => e,
-        other => panic!("unexpected response {other:?}"),
-    }
-}
-
-/// 打一串大千按鍵再按 Enter，回傳送出的文字。
-fn type_sentence(c: &mut Client, keys: &str) -> String {
-    for ch in keys.chars() {
-        let k = if ch == ' ' { Key::Space } else { Key::Char(ch) };
-        key(c, k);
-    }
-    key(c, Key::Enter)
-        .into_iter()
-        .filter_map(|e| match e {
-            Effect::Commit(t) => Some(t),
-            _ => None,
-        })
-        .collect()
 }
 
 #[test]
@@ -357,8 +260,63 @@ fn surrounding_text_is_accepted_per_context_and_never_written_down() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-fn percentile(sorted: &[Duration], p: f64) -> Duration {
-    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
+/// 協定 fuzzing 在 `crates/fuzz`；這裡確認真的引擎收到亂位元組時只關掉那條連線。
+#[test]
+fn malformed_bytes_only_end_their_own_connection() {
+    use std::io::{Read, Write};
+
+    let dict = test_dict();
+    let user_dict = std::env::temp_dir().join(format!("{}.txt", unique("user-dict")));
+    let pipe = format!(r"\\.\pipe\{}", unique("engine"));
+    let child = command(&dict, &user_dict, &pipe)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut engine = Engine { child, pipe };
+    let mut typing = engine.session();
+    key(&mut typing, Key::Char('s'));
+
+    let frame = |payload: &[u8]| [&(payload.len() as u32).to_le_bytes(), payload].concat();
+    let hello = frame(&ime_protocol::encode_request(&Request::Hello {
+        version: VERSION,
+    }));
+    for bytes in [
+        frame(&[]),
+        frame(&[0xFF; 64]),
+        u32::MAX.to_le_bytes().to_vec(),
+        // 握手之後才送壞的內容：未知的請求、被截斷的按鍵、不是字元的碼點。
+        [hello.clone(), frame(&[200])].concat(),
+        [hello.clone(), frame(&[6, 1, 0, 0, 0, 0])].concat(),
+        [hello, frame(&[6, 1, 0, 0, 0, 0, 0, 0xD8, 0, 0, 0, 0, 0])].concat(),
+    ] {
+        // 正在等下一個客戶端的實例可能還沒換上，借 Client 等到 pipe 就緒。
+        drop(engine.connect());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut raw = loop {
+            match std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open(&engine.pipe)
+            {
+                Ok(file) => break file,
+                Err(e) => assert!(Instant::now() < deadline, "{e}"),
+            }
+        };
+        raw.write_all(&bytes).unwrap();
+        // 引擎回報錯誤後關閉連線，所以一定讀得到結尾。
+        let mut reply = Vec::new();
+        let _ = raw.read_to_end(&mut reply);
+        assert!(!reply.is_empty(), "引擎要先回報錯誤：{bytes:?}");
+    }
+
+    // 組到一半的另一條連線不受影響。
+    assert_eq!(type_sentence(&mut typing, "u3cl3"), "你好");
+    let mut stderr = engine.child.stderr.take().unwrap();
+    drop(engine);
+    let mut log = String::new();
+    stderr.read_to_string(&mut log).unwrap();
+    assert!(!log.contains("panicked"), "{log}");
+    let _ = std::fs::remove_file(dict);
 }
 
 /// 量一個按鍵的來回延遲（客戶端送出到收到效果），印出 p50 / p99。
@@ -367,11 +325,7 @@ fn measure(c: &mut Client, sentences: &[&str], rounds: usize) -> (Duration, Dura
     for _ in 0..rounds {
         for s in sentences {
             for ch in s.chars().chain(Some('\n')) {
-                let k = match ch {
-                    ' ' => Key::Space,
-                    '\n' => Key::Enter,
-                    c => Key::Char(c),
-                };
+                let k = char_key(ch);
                 let start = Instant::now();
                 key(c, k);
                 samples.push(start.elapsed());
@@ -472,62 +426,6 @@ fn a_broken_model_never_interrupts_typing() {
     }
     let _ = std::fs::remove_file(broken);
     let _ = std::fs::remove_file(dict);
-}
-
-/// 用真實詞庫量延遲；沒有 data/base.dict 時略過。有 data/reranker.bin 時含重排。
-#[test]
-fn key_round_trip_latency_with_real_dict() {
-    let dict = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/base.dict");
-    if !dict.exists() {
-        eprintln!("略過：沒有 {}", dict.display());
-        return;
-    }
-    let engine = Engine::start(&dict);
-    let mut c = engine.session();
-    // 長句才會讓解碼成本顯現出來。
-    let keys = |zhuyin: &str| -> String {
-        zhuyin
-            .split_whitespace()
-            .map(|s| ime_core::daqian_keys(&s.parse().unwrap()))
-            .collect()
-    };
-    let owned = [
-        keys("ㄐㄧㄣ ㄊㄧㄢ ㄊㄧㄢ ㄑㄧˋ ㄏㄣˇ ㄏㄠˇ ㄨㄛˇ ㄇㄣ˙ ㄧˋ ㄑㄧˇ ㄑㄩˋ ㄔ ㄈㄢˋ"),
-        keys("ㄊㄞˊ ㄅㄟˇ ㄕˋ ㄉㄜ˙ ㄐㄧㄠ ㄊㄨㄥ ㄧˊ ㄓˊ ㄏㄣˇ ㄩㄥˇ ㄐㄧˇ"),
-    ];
-    let sentences: Vec<&str> = owned.iter().map(String::as_str).collect();
-    measure(&mut c, &sentences, 20);
-    let (p50, p99) = measure(&mut c, &sentences, 200);
-    let reranked = dict.with_file_name("reranker.bin").exists();
-    println!("Seam B 按鍵來回（真實詞庫，重排 {reranked}）：p50 {p50:?}，p99 {p99:?}");
-
-    // 常駐記憶體上限 150 MB，含神經模型（ADR 0013）。詞庫是映射進來的檔案，算在工作集裡。
-    let (peak, private) = memory(&engine.child);
-    println!(
-        "引擎記憶體（真實詞庫，重排 {reranked}）：工作集最高 {:.1} MB，私有 {:.1} MB",
-        peak as f64 / 1e6,
-        private as f64 / 1e6
-    );
-    assert!(peak <= 150_000_000, "工作集最高 {peak} bytes");
-}
-
-/// 程序的工作集最高值與私有記憶體（bytes）。
-fn memory(child: &Child) -> (usize, usize) {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::ProcessStatus::{
-        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
-    };
-    // SAFETY: 全零是合法的計數結構；控制代碼在 `child` 存活期間有效，大小與結構一致。
-    unsafe {
-        let mut counters: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
-        let ok = GetProcessMemoryInfo(
-            child.as_raw_handle(),
-            (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
-            size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-        );
-        assert_ne!(ok, 0, "GetProcessMemoryInfo 失敗");
-        (counters.PeakWorkingSetSize, counters.PrivateUsage)
-    }
 }
 
 #[test]

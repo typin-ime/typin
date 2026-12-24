@@ -1,0 +1,359 @@
+//! 組字狀態機（Seam A）：任意按鍵序列，穿插切換模式、重置與周邊文字。
+//!
+//! 輸入的格式：前兩個位元組是設定（[`Settings`]），之後每個位元組是一個動作。可見的 ASCII 字元
+//! 就是那個鍵，所以種子與找到的輸入大致看得懂；其他見 [`Input::step`]。
+
+use std::sync::{Arc, OnceLock};
+
+use ime_core::composer::MAX_SYLLABLES;
+use ime_core::decoder::Hypothesis;
+use ime_core::{
+    BaseDict, CandidateList, Composer, DictBuilder, Effect, FuzzySounds, Key, KeyEvent,
+    MemoryUserDict, Notice, Preedit, Reranker, Syllable, SymbolTable, UserDictData, Variant,
+};
+
+pub fn composer(data: &[u8]) {
+    let mut input = Input {
+        bytes: data,
+        syllables_left: MAX_SYLLABLES + 4,
+    };
+    let settings = Settings::read(&mut input);
+    let user_dict = Arc::new(MemoryUserDict::new());
+    let mut composer = Composer::with_resources(dict(), symbols(), user_dict.clone());
+    if settings.rerank {
+        composer = composer.with_reranker(Arc::new(AnyChoice));
+    }
+    if settings.pack {
+        composer = composer.with_phrase_pack(pack());
+    }
+    while let Some(step) = input.step(&settings) {
+        match step {
+            Step::Key(event) => press(&mut composer, event),
+            Step::Syllables(count) => {
+                for c in SYLLABLES.iter().cycle().take(count).flat_map(|s| s.chars()) {
+                    let key = if c == ' ' { Key::Space } else { Key::Char(c) };
+                    press(&mut composer, settings.event(key, 0));
+                }
+            }
+            Step::ModeChanged => {
+                let effects = composer.mode_changed();
+                check(&composer, &effects);
+            }
+            Step::Reset => {
+                composer.reset();
+                assert!(composer.is_empty());
+            }
+            Step::Surrounding(text) => composer.set_surrounding_text(&text),
+            Step::PassDays(days) => user_dict.pass_days(days),
+        }
+    }
+}
+
+/// 送一個按鍵。薄殼先問 `accepts` 再送；兩邊不一致，宿主就會掉字或重複打字。
+fn press(composer: &mut Composer<BaseDict<'_>>, event: KeyEvent) {
+    let accepted = composer.accepts(event);
+    let effects = composer.key(event);
+    assert_eq!(
+        accepted,
+        !effects.contains(&Effect::PassThrough),
+        "{event:?} -> {effects:?}"
+    );
+    check(composer, &effects);
+}
+
+/// 每次回傳的效果都要是薄殼畫得出來的狀態。
+fn check(composer: &Composer<BaseDict<'_>>, effects: &[Effect]) {
+    let mut last = None;
+    for effect in effects {
+        match effect {
+            Effect::Preedit(p) => {
+                check_preedit(p);
+                last = Some(p);
+            }
+            Effect::Candidates(list) => {
+                let shown = last.expect("候選窗一定跟在組字區之後");
+                check_candidates(list, shown);
+            }
+            Effect::Commit(text) => assert!(!text.is_empty(), "送出空字串"),
+            Effect::Notice(
+                Notice::Rejected(word)
+                | Notice::RejectedHere(word)
+                | Notice::Restored(word)
+                | Notice::Removed(word),
+            ) => assert!(!word.is_empty(), "通知要說是哪個詞"),
+            Effect::HideCandidates | Effect::PassThrough => {}
+        }
+    }
+    if let Some(p) = last {
+        assert_eq!(p.is_empty(), composer.is_empty(), "{effects:?}");
+    }
+}
+
+fn syllables(p: &Preedit) -> usize {
+    p.segments.iter().map(|s| s.syllables).sum()
+}
+
+fn check_preedit(p: &Preedit) {
+    let total = syllables(p);
+    assert!(total <= MAX_SYLLABLES, "組字區有 {total} 個音節");
+    assert!(p.cursor <= total, "游標 {} 超出 {total}", p.cursor);
+    for s in &p.segments {
+        assert!(s.syllables > 0 && !s.text.is_empty(), "空的段落 {s:?}");
+    }
+}
+
+fn check_candidates(list: &CandidateList, shown: &Preedit) {
+    assert!(list.selected < list.items.len(), "{list:?}");
+    assert!(!list.page_items().is_empty());
+    for c in &list.items {
+        assert!(!c.text.is_empty(), "{c:?}");
+        assert!(c.start + c.syllables <= syllables(shown), "{c:?}");
+    }
+}
+
+/// 一次執行裡不變的設定。
+struct Settings {
+    strict_tones: bool,
+    strict_keys: bool,
+    halfwidth_punctuation: bool,
+    rerank: bool,
+    pack: bool,
+    fuzzy: FuzzySounds,
+}
+
+impl Settings {
+    fn read(input: &mut Input<'_>) -> Self {
+        let bits = input.byte().unwrap_or(0);
+        Self {
+            strict_tones: bits & 1 != 0,
+            strict_keys: bits & 2 != 0,
+            halfwidth_punctuation: bits & 4 != 0,
+            rerank: bits & 8 != 0,
+            pack: bits & 16 != 0,
+            fuzzy: FuzzySounds(input.byte().unwrap_or(0)),
+        }
+    }
+
+    /// `bits` 由低到高是 Shift、Ctrl、Alt、Caps Lock、英文模式、全形。
+    fn event(&self, key: Key, bits: u8) -> KeyEvent {
+        KeyEvent {
+            key,
+            shift: bits & 1 != 0,
+            ctrl: bits & 2 != 0,
+            alt: bits & 4 != 0,
+            caps_lock: bits & 8 != 0,
+            english: bits & 16 != 0,
+            fullwidth: bits & 32 != 0,
+            halfwidth_punctuation: self.halfwidth_punctuation,
+            strict_tones: self.strict_tones,
+            strict_keys: self.strict_keys,
+            fuzzy: self.fuzzy,
+        }
+    }
+}
+
+enum Step {
+    Key(KeyEvent),
+    /// 連續打這麼多個 [`SYLLABLES`]。
+    Syllables(usize),
+    ModeChanged,
+    Reset,
+    Surrounding(String),
+    PassDays(u32),
+}
+
+/// 一次打很多音節時輪流打的：天、今、市、場。組字區的上限要四十幾個音節才碰得到。
+const SYLLABLES: [&str; 4] = ["wu0 ", "rup ", "g4", "t;3"];
+
+const NAMED_KEYS: [Key; 14] = [
+    Key::Space,
+    Key::Enter,
+    Key::Backspace,
+    Key::Delete,
+    Key::Esc,
+    Key::Tab,
+    Key::Left,
+    Key::Right,
+    Key::Up,
+    Key::Down,
+    Key::Home,
+    Key::End,
+    Key::PageUp,
+    Key::PageDown,
+];
+
+struct Input<'a> {
+    bytes: &'a [u8],
+    /// `0xC5` 還能打幾個音節；長句很慢，不設上限的話 fuzzer 會把它當成卡住。
+    syllables_left: usize,
+}
+
+impl Input<'_> {
+    fn byte(&mut self) -> Option<u8> {
+        let (&first, rest) = self.bytes.split_first()?;
+        self.bytes = rest;
+        Some(first)
+    }
+
+    /// 一個位元組對應的鍵：`0x00`–`0x0D` 是 [`NAMED_KEYS`]，空白與可見字元是它自己。
+    fn plain_key(byte: u8) -> Option<Key> {
+        match byte {
+            b' ' => Some(Key::Space),
+            0x21..=0x7E => Some(Key::Char(byte.into())),
+            _ => NAMED_KEYS.get(usize::from(byte)).copied(),
+        }
+    }
+
+    /// 下一個動作；輸入用完或動作不完整時是 `None`。
+    ///
+    /// - `0x80`–`0xBF`：低 6 位元是修飾鍵與模式，下一個位元組是鍵。
+    /// - `0xC0`：切換中英模式。`0xC1`：重置。`0xC2 n`：過 n 天。
+    /// - `0xC3 n …`：接下來 n 個位元組是周邊文字。
+    /// - `0xC4 a b c`：碼點是 `abc`（大端序）的字元鍵，薄殼不會送、但協定允許。
+    /// - `0xC5 n`：連續打 n 個音節（一次執行合計最多比 [`MAX_SYLLABLES`] 多一點）。
+    /// - 其他：略過。
+    fn step(&mut self, settings: &Settings) -> Option<Step> {
+        loop {
+            let byte = self.byte()?;
+            let (key, bits) = match byte {
+                0x80..=0xBF => (Self::plain_key(self.byte()?), byte & 0x3F),
+                0xC0 => return Some(Step::ModeChanged),
+                0xC1 => return Some(Step::Reset),
+                0xC2 => return Some(Step::PassDays(self.byte()?.into())),
+                0xC3 => {
+                    let len = usize::from(self.byte()?).min(self.bytes.len());
+                    let (text, rest) = self.bytes.split_at(len);
+                    self.bytes = rest;
+                    return Some(Step::Surrounding(String::from_utf8_lossy(text).into()));
+                }
+                0xC4 => {
+                    let code = u32::from_be_bytes([0, self.byte()?, self.byte()?, self.byte()?]);
+                    (char::from_u32(code).map(Key::Char), 0)
+                }
+                0xC5 => {
+                    let count = usize::from(self.byte()?).min(self.syllables_left);
+                    self.syllables_left -= count;
+                    return Some(Step::Syllables(count));
+                }
+                _ => (Self::plain_key(byte), 0),
+            };
+            let Some(key) = key else { continue };
+            return Some(Step::Key(settings.event(key, bits)));
+        }
+    }
+}
+
+/// 什麼都可能挑的重排器，包括超出範圍的索引；同樣的輸入一定挑同一個，找到的問題才能重現。
+#[derive(Debug)]
+struct AnyChoice;
+
+impl Reranker for AnyChoice {
+    fn n_best(&self) -> usize {
+        10
+    }
+
+    fn rerank(&self, surrounding: &str, candidates: &[Hypothesis]) -> Option<usize> {
+        assert!(candidates.len() >= 2, "只有一句就不必重排");
+        let sum = candidates
+            .iter()
+            .flat_map(|h| h.text().into_bytes())
+            .chain(surrounding.bytes())
+            .fold(0usize, |sum, b| sum.wrapping_mul(31) + usize::from(b) % 31);
+        (sum % 13 != 12).then_some(sum % 13)
+    }
+}
+
+fn reading(zhuyin: &str) -> Vec<Syllable> {
+    zhuyin
+        .split_whitespace()
+        .map(|s| s.parse().expect("固定的音節"))
+        .collect()
+}
+
+/// 小詞庫：同音字、長短詞重疊、字數與音節數不同的詞、擴充區漢字，以及連接它們的 bigram。
+fn dict() -> BaseDict<'static> {
+    const WORDS: &[(&str, &str, f32)] = &[
+        ("你", "ㄋㄧˇ", -2.5),
+        ("擬", "ㄋㄧˇ", -4.5),
+        ("好", "ㄏㄠˇ", -2.4),
+        ("郝", "ㄏㄠˇ", -5.0),
+        ("你好", "ㄋㄧˇ ㄏㄠˇ", -4.0),
+        ("是", "ㄕˋ", -1.5),
+        ("市", "ㄕˋ", -3.5),
+        ("事", "ㄕˋ", -3.0),
+        ("試", "ㄕˋ", -3.6),
+        ("室", "ㄕˋ", -3.7),
+        ("式", "ㄕˋ", -3.8),
+        ("世", "ㄕˋ", -3.9),
+        ("士", "ㄕˋ", -4.0),
+        ("視", "ㄕˋ", -4.1),
+        ("示", "ㄕˋ", -4.2),
+        ("勢", "ㄕˋ", -4.3),
+        ("適", "ㄕˋ", -4.4),
+        ("四", "ㄙˋ", -3.0),
+        ("詩", "ㄕ", -4.0),
+        ("時", "ㄕˊ", -3.0),
+        ("場", "ㄔㄤˇ", -3.0),
+        ("市場", "ㄕˋ ㄔㄤˇ", -3.8),
+        ("事實", "ㄕˋ ㄕˊ", -4.1),
+        ("今", "ㄐㄧㄣ", -3.5),
+        ("天", "ㄊㄧㄢ", -3.0),
+        ("今天", "ㄐㄧㄣ ㄊㄧㄢ", -3.2),
+        ("天氣", "ㄊㄧㄢ ㄑㄧˋ", -3.9),
+        ("氣", "ㄑㄧˋ", -3.6),
+        ("今天天氣", "ㄐㄧㄣ ㄊㄧㄢ ㄊㄧㄢ ㄑㄧˋ", -6.0),
+        ("一", "ㄧ", -2.0),
+        ("一", "ㄧˋ", -2.6),
+        ("以", "ㄧˇ", -2.7),
+        ("衣", "ㄧ", -4.0),
+        ("他", "ㄊㄚ", -2.2),
+        ("她", "ㄊㄚ", -2.6),
+        ("的", "ㄉㄜ˙", -1.2),
+        ("得", "ㄉㄜˊ", -2.6),
+        ("安", "ㄢ", -3.6),
+        ("西安", "ㄒㄧ ㄢ", -4.6),
+        ("先", "ㄒㄧㄢ", -3.1),
+        ("西", "ㄒㄧ", -3.4),
+        ("魚", "ㄩˊ", -3.6),
+        ("𠀀", "ㄩˊ", -7.0),
+        ("ＯＫ啦", "ㄡ ㄎㄟ", -5.0),
+        ("歐", "ㄡ", -4.6),
+    ];
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    let bytes = BYTES.get_or_init(|| {
+        let mut b = DictBuilder::new();
+        for &(text, zhuyin, score) in WORDS {
+            b.add_phrase(text, &reading(zhuyin), score, Variant::Primary);
+        }
+        b.add_phrase("的", &reading("ㄉㄧˋ"), -4.0, Variant::Uncommon);
+        b.add_bigram("市", "場", -0.3);
+        b.add_bigram("今天", "天氣", -0.5);
+        b.add_bigram("他", "的", -0.4);
+        b.build()
+    });
+    BaseDict::from_bytes(bytes).expect("剛建好的詞庫")
+}
+
+fn symbols() -> Arc<SymbolTable> {
+    static TABLE: OnceLock<Arc<SymbolTable>> = OnceLock::new();
+    Arc::clone(TABLE.get_or_init(|| {
+        let text = include_str!("../../../data/symbols.txt");
+        Arc::new(SymbolTable::parse(text).expect("隨附的符號表"))
+    }))
+}
+
+fn pack() -> Arc<UserDictData> {
+    static PACK: OnceLock<Arc<UserDictData>> = OnceLock::new();
+    Arc::clone(PACK.get_or_init(|| {
+        let mut data = UserDictData::new();
+        for (text, zhuyin) in [
+            ("郝橋", "ㄏㄠˇ ㄑㄧㄠˊ"),
+            ("適場", "ㄕˋ ㄔㄤˇ"),
+            ("泥好", "ㄋㄧˇ ㄏㄠˇ"),
+        ] {
+            data.insert_added(reading(zhuyin), text.to_owned());
+        }
+        data.insert_hidden(reading("ㄕˋ ㄕˊ"), "事實".to_owned());
+        Arc::new(data)
+    }))
+}

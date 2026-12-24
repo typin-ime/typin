@@ -1,0 +1,3 @@
+# fuzzer 的輸入是二進位，換行也不能動。
+/fuzz/seeds/** -text
+/fuzz/regressions/** -text

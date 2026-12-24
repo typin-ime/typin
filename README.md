@@ -18,8 +18,10 @@ crates/
   options/  使用者選項（登錄檔），薄殼與設定介面共用
   tsf/      Windows TSF 薄殼 DLL 與候選窗
   bench/    評測基準 CLI
+  fuzz/     fuzz target 的本體
   smoke/    宿主冒煙測試（Seam C）
   tools/    資料管線：語料清洗、G2P、詞頻、模型匯出
+fuzz/       cargo-fuzz 薄殼、種子與回歸輸入（獨立的 cargo workspace）
 settings/   設定介面（Tauri；獨立的 cargo workspace）
 ```
 
@@ -90,6 +92,10 @@ cargo run --manifest-path settings/Cargo.toml -- --dict data/base.dict
 ### 宿主冒煙測試
 
 `pwsh scripts/smoke.ps1` 安裝開發版、在記事本裡自動打字比對、再移除。參數、失敗時看什麼、怎麼新增宿主，見 [docs/smoke-tests.md](docs/smoke-tests.md)。
+
+### Fuzzing 與資源閘門
+
+CI 每次都對組字狀態機與 IPC 協定做 fuzzing，並檢查引擎的記憶體、冷啟動與每鍵延遲（ADR 0013）。在本機執行的方法見 [docs/fuzzing.md](docs/fuzzing.md) 與 [docs/resource-gates.md](docs/resource-gates.md)。
 
 ### 評測
 

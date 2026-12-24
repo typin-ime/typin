@@ -80,6 +80,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ime-fuzz"
+version = "0.0.1"
+dependencies = [
+ "ime-core",
+ "ime-protocol",
+]
+
+[[package]]
 name = "ime-learn"
 version = "0.0.1"
 dependencies = [

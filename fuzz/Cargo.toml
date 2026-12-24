@@ -1,0 +1,30 @@
+# cargo-fuzz 的薄殼，本體在 crates/fuzz。獨立 workspace：libFuzzer 只有 fuzzing 時才要編。
+[package]
+name = "ime-fuzz-targets"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+ime-fuzz = { path = "../crates/fuzz" }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "composer"
+path = "fuzz_targets/composer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol"
+path = "fuzz_targets/protocol.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

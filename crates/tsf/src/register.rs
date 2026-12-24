@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use ime_options::taskbar_icon::REGISTERED_PATH;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize,
@@ -26,6 +27,13 @@ const CATEGORIES: [GUID; 4] = [
 
 fn clsid_key() -> String {
     format!(r"SOFTWARE\Classes\CLSID\{{{CLSID:?}}}")
+}
+
+/// TSF 存放這個輸入法設定檔的機碼。
+fn profile_key() -> String {
+    format!(
+        r"SOFTWARE\Microsoft\CTF\TIP\{{{CLSID:?}}}\LanguageProfile\0x{LANGID_ZH_TW:08x}\{{{PROFILE:?}}}"
+    )
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -69,13 +77,17 @@ pub fn register(dll: &Path) -> Result<()> {
             LANGID_ZH_TW,
             &PROFILE,
             &wide(DISPLAY_NAME),
-            &wide(&dll),
-            0, // DLL 的第一組圖示是輸入法識別用的「ㄅ」。
+            &wide(REGISTERED_PATH),
+            0,
             HKL::default(),
             0,
             true,
             0,
         )?;
+        // TSF 存成一般字串；要展開 `%APPDATA%`，值的型別得是 REG_EXPAND_SZ。
+        windows_registry::LOCAL_MACHINE
+            .create(profile_key())?
+            .set_expand_string("IconFile", REGISTERED_PATH)?;
         let categories: ITfCategoryMgr =
             CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
         for category in &CATEGORIES {
@@ -124,6 +136,14 @@ pub fn unregister() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_key_matches_where_tsf_stores_it() {
+        assert_eq!(
+            profile_key().to_uppercase(),
+            r"SOFTWARE\MICROSOFT\CTF\TIP\{ACA3C062-7FD5-4018-9366-9AD488F2158E}\LANGUAGEPROFILE\0X00000404\{CBA806E1-1C14-48AB-B35D-5D1584AD0598}"
+        );
+    }
 
     #[test]
     fn clsid_key_uses_registry_guid_format() {

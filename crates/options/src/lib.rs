@@ -4,9 +4,13 @@
 //! 薄殼在宿主回到前景時重讀，所以改了之後切回正在打字的程式就生效。
 #![cfg(windows)]
 
+pub mod taskbar_icon;
+
 use std::path::{Path, PathBuf};
 
 use windows_registry::CURRENT_USER;
+
+use taskbar_icon::TaskbarIcon;
 
 /// 選項所在的登錄機碼（在 `HKEY_CURRENT_USER` 底下）。
 pub const KEY: &str = r"Software\Typin";
@@ -18,6 +22,7 @@ const USER_FOLDER: &str = "UserFolder";
 const NEIGHBOURING_KEYS: &str = "NeighbouringKeys";
 const FUZZY_SOUNDS: &str = "FuzzySounds";
 const FUZZY_PAIRS: &str = "FuzzyPairs";
+const TASKBAR_ICON: &str = "TaskbarIcon";
 
 /// 候選窗的排列方向。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -149,6 +154,21 @@ impl Options {
         Ok(key.set_u32(FUZZY_PAIRS, pairs.into())?)
     }
 
+    /// 字串值 `TaskbarIcon`：工作列圖示的款式，見 [`TaskbarIcon::id`]。圖示檔另外寫。
+    pub fn taskbar_icon(&self) -> TaskbarIcon {
+        CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_string(TASKBAR_ICON))
+            .ok()
+            .and_then(|id| TaskbarIcon::from_id(&id))
+            .unwrap_or_default()
+    }
+
+    pub fn set_taskbar_icon(&self, icon: TaskbarIcon) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_string(TASKBAR_ICON, icon.id())?)
+    }
+
     /// 現在作用中的模糊音：關閉時是 0。
     pub fn active_fuzzy_pairs(&self) -> u8 {
         if self.fuzzy_sounds() {
@@ -216,6 +236,12 @@ mod tests {
         assert_eq!(shell.candidate_layout(), CandidateOrientation::Horizontal);
         assert!(!shell.halfwidth_punctuation());
         assert!(shell.tone_guessing());
+
+        assert_eq!(shell.taskbar_icon(), TaskbarIcon::Zhuyin);
+        options.set_taskbar_icon(TaskbarIcon::ToneFace).unwrap();
+        assert_eq!(shell.taskbar_icon(), TaskbarIcon::ToneFace);
+        raw.set_string("TaskbarIcon", "unknown").unwrap();
+        assert_eq!(shell.taskbar_icon(), TaskbarIcon::Zhuyin);
 
         // 存放位置：只接受完整路徑，清掉就回到預設。
         assert_eq!(options.user_folder(), None);

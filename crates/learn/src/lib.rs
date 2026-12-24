@@ -167,6 +167,8 @@ pub struct UserFiles {
     pub user_dict: PathBuf,
     /// 主題詞庫的資料夾。
     pub packs_dir: PathBuf,
+    /// 工作列圖示。註冊時登記的是預設位置，所以和主題詞庫一樣不跟著 `folder` 搬。
+    pub taskbar_icon: PathBuf,
 }
 
 impl UserFiles {
@@ -178,12 +180,14 @@ impl UserFiles {
         if let Some(user_dict) = explicit {
             return Some(Self {
                 packs_dir: packs_dir_beside(&user_dict),
+                taskbar_icon: user_dict.with_file_name("taskbar.ico"),
                 user_dict,
             });
         }
         let default = default_user_dict_path()?;
         Some(Self {
             packs_dir: packs_dir_beside(&default),
+            taskbar_icon: default.with_file_name("taskbar.ico"),
             user_dict: folder.map_or(default, |f| f.join("user_dict.txt")),
         })
     }

@@ -43,6 +43,8 @@ struct Args {
     symbols: PathBuf,
     user_dict: PathBuf,
     packs_dir: PathBuf,
+    taskbar_icon: PathBuf,
+    options: ime_options::Options,
     /// 沒有模型檔時是 `None`。
     reranker: Option<PathBuf>,
     pipe: String,
@@ -95,6 +97,8 @@ fn parse_args() -> Result<Args, String> {
         symbols,
         user_dict: files.user_dict,
         packs_dir,
+        taskbar_icon: files.taskbar_icon,
+        options,
         reranker,
         pipe,
         trace,
@@ -112,6 +116,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // 另一個引擎已經在服務這個工作階段。
         return Ok(());
     };
+    // 剛裝好或檔案被刪掉時，工作列才有圖示可用。
+    let icon = args.options.taskbar_icon();
+    if let Err(e) = icon.restore_missing(&args.taskbar_icon) {
+        eprintln!("ime-engine: {}: {e}", args.taskbar_icon.display());
+    }
     let file =
         std::fs::File::open(&args.dict).map_err(|e| format!("{}: {e}", args.dict.display()))?;
     // SAFETY: 詞庫檔在執行期間不會被修改；若被外部改寫，最壞情況是查詢結果錯誤或 panic。

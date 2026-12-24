@@ -4,6 +4,7 @@ export type Layout = "horizontal" | "vertical";
 
 export interface Options {
   candidateLayout: Layout;
+  taskbarIcon: string;
   halfwidthPunctuation: boolean;
   toneGuessing: boolean;
   neighbouringKeys: boolean;
@@ -84,6 +85,7 @@ const invoke = <T>(command: string, args?: Record<string, unknown>) =>
 export const api = {
   options: () => invoke<Options>("options"),
   setCandidateLayout: (layout: Layout) => invoke<void>("set_candidate_layout", { layout }),
+  setTaskbarIcon: (id: string) => invoke<void>("set_taskbar_icon", { id }),
   setHalfwidthPunctuation: (on: boolean) => invoke<void>("set_halfwidth_punctuation", { on }),
   setToneGuessing: (on: boolean) => invoke<void>("set_tone_guessing", { on }),
   setNeighbouringKeys: (on: boolean) => invoke<void>("set_neighbouring_keys", { on }),

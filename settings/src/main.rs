@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use ime_core::{BaseDict, FuzzySounds};
 use ime_learn::{PackStore, UserFiles};
+use ime_options::taskbar_icon::TaskbarIcon;
 use ime_options::{CandidateOrientation, Options};
 use ime_protocol::client::{Client, Handshake};
 use ime_protocol::{Request, Response};
@@ -28,6 +29,7 @@ struct App {
     dict: PathBuf,
     user_dict: PathBuf,
     packs_dir: PathBuf,
+    taskbar_icon: PathBuf,
     pipe: String,
     options: Options,
     store: PackStore,
@@ -63,6 +65,7 @@ impl App {
             dict,
             user_dict: files.user_dict,
             packs_dir: files.packs_dir,
+            taskbar_icon: files.taskbar_icon,
             pipe,
             options,
             store,
@@ -121,6 +124,7 @@ enum Layout {
 #[serde(rename_all = "camelCase")]
 struct OptionValues {
     candidate_layout: Layout,
+    taskbar_icon: &'static str,
     halfwidth_punctuation: bool,
     tone_guessing: bool,
     neighbouring_keys: bool,
@@ -142,6 +146,7 @@ fn options(app: State<App>) -> OptionValues {
             CandidateOrientation::Horizontal => Layout::Horizontal,
             CandidateOrientation::Vertical => Layout::Vertical,
         },
+        taskbar_icon: app.options.taskbar_icon().id(),
         halfwidth_punctuation: app.options.halfwidth_punctuation(),
         tone_guessing: app.options.tone_guessing(),
         neighbouring_keys: app.options.neighbouring_keys(),
@@ -166,6 +171,15 @@ fn set_candidate_layout(app: State<App>, layout: Layout) -> Result<(), String> {
         Layout::Vertical => CandidateOrientation::Vertical,
     };
     let saved = app.options.set_candidate_layout(layout);
+    saved.map_err(|e| not_saved(&e))
+}
+
+/// 圖示檔換成功才記下選擇，畫面和工作列才不會各說各話。
+#[tauri::command(async)]
+fn set_taskbar_icon(app: State<App>, id: &str) -> Result<(), String> {
+    let icon = TaskbarIcon::from_id(id).ok_or_else(|| not_saved(&id))?;
+    icon.write(&app.taskbar_icon).map_err(|e| not_saved(&e))?;
+    let saved = app.options.set_taskbar_icon(icon);
     saved.map_err(|e| not_saved(&e))
 }
 
@@ -276,6 +290,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             options,
             set_candidate_layout,
+            set_taskbar_icon,
             set_halfwidth_punctuation,
             set_tone_guessing,
             set_neighbouring_keys,

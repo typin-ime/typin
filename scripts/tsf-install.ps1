@@ -60,6 +60,13 @@ foreach ($f in $Artifacts) {
     if (-not (Test-Path $f)) { throw "找不到 $f" }
 }
 
+# 註冊的圖示是使用者資料夾裡的檔案（crates/options/src/taskbar_icon.rs），註冊前就要有；之後由引擎補。
+$icon = Join-Path $env:APPDATA 'Typin\taskbar.ico'
+if (-not (Test-Path $icon)) {
+    New-Item -ItemType Directory -Force (Split-Path $icon) | Out-Null
+    Copy-Item (Join-Path $Root 'crates\options\icons\zhuyin.ico') $icon
+}
+
 Start-ElevatedSelf -Script $PSCommandPath -Arguments @('-Elevated')
 # 加進目前使用者的輸入法清單；必須以使用者本人（非系統管理員視窗）執行才會加到對的帳號。
 if (-not (Set-InputMethod -Install)) { throw 'InstallLayoutOrTip 失敗' }

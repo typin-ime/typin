@@ -62,6 +62,36 @@ function layoutSelect(options: Options): HTMLElement {
   return select;
 }
 
+/** 工作列圖示的款式；`id` 和 Rust 端的 `TaskbarIcon::id` 相同。 */
+const taskbarIcons: { id: string; name: string; picture: () => HTMLElement }[] = [
+  { id: "zhuyin", name: "注音", picture: () => h("span", { class: "pic", "aria-hidden": "true" }, "ㄅ") },
+  { id: "tone-face", name: "聲調臉", picture: () => h("img", { class: "pic", src: "icon-tone-face.svg", alt: "" }) },
+];
+
+function taskbarIconSelect(options: Options): HTMLElement {
+  const select = h(
+    "select",
+    { "aria-label": "工作列圖示" },
+    // 收起時顯示選中的那一項，連同圖示。
+    h("button", {}, document.createElement("selectedcontent")),
+    ...taskbarIcons.map(({ id, name, picture }) => h("option", { value: id }, picture(), name)),
+  );
+  select.value = options.taskbarIcon;
+  select.addEventListener("change", () =>
+    attempt(async () => {
+      const id = select.value;
+      try {
+        await api.setTaskbarIcon(id);
+        options.taskbarIcon = id;
+        toast("已變更。切換到別的輸入法再切回來，就會看到新圖示");
+      } finally {
+        select.value = options.taskbarIcon;
+      }
+    }),
+  );
+  return select;
+}
+
 /** 每一組模糊音的例字，看到就知道自己會不會混。 */
 const examples: Record<string, string> = {
   ㄣㄥ: "陳、程",
@@ -131,6 +161,13 @@ export const pages: Page[] = [
             title: "候選窗方向",
             description: "橫式放不下時，自動改用直式",
             control: layoutSelect,
+          },
+          {
+            id: "taskbar-icon",
+            icon: 0xe7f4,
+            title: "工作列圖示",
+            description: "顯示在工作列右側，用來辨識輸入法",
+            control: taskbarIconSelect,
           },
           {
             id: "punctuation",

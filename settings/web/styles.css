@@ -154,6 +154,7 @@ main h3 { font-size: 0.8125rem; font-weight: 400; color: var(--text-2); margin: 
 .input::placeholder { color: var(--text-2); opacity: 1; }
 .input::-webkit-search-cancel-button { display: none; }
 select { min-width: 8.75rem; max-width: 100%; }
+.pic { width: 1.25rem; height: 1.25rem; flex: none; text-align: center; font: 500 1.125rem/1.25rem var(--font-zhuyin); }
 /* 舊的 WebView2 沒有 base-select，退回系統的下拉選單。 */
 @supports (appearance: base-select) {
   select, ::picker(select) { appearance: base-select; }
@@ -165,6 +166,8 @@ select { min-width: 8.75rem; max-width: 100%; }
     background: var(--card); color: var(--text); box-shadow: 0 8px 16px light-dark(rgb(0 0 0 / .14), rgb(0 0 0 / .4));
   }
   option { min-height: 2rem; padding: 0.25rem 0.625rem; border-radius: 4px; }
+  select button { display: contents; }
+  option, selectedcontent { display: flex; align-items: center; gap: 0.5rem; }
   option:hover, option:focus-visible { background: var(--hover); }
   option:checked { background: var(--nav-sel); }
   option::checkmark { content: "\E73E"; font-family: var(--font-icon); font-size: 0.75rem; }

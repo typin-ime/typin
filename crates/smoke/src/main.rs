@@ -26,6 +26,9 @@ mod notepad;
 mod scenarios;
 #[cfg(windows)]
 mod screenshot;
+#[cfg(windows)]
+#[path = "../../tsf/examples/support/engine.rs"]
+mod stop_engine;
 
 #[cfg(not(windows))]
 fn main() {

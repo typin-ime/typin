@@ -135,7 +135,11 @@ impl Screen {
                 Effect::Commit(text) => self.committed.push_str(&text),
                 Effect::Preedit(p) => self.preedit = p,
                 Effect::Candidates(list) => self.candidates = Some(list),
-                Effect::HideCandidates | Effect::Notice(_) | Effect::PassThrough => {}
+                // 評測只按鍵，不會重新轉換。
+                Effect::HideCandidates
+                | Effect::Notice(_)
+                | Effect::PassThrough
+                | Effect::Reclaim(_) => {}
             }
         }
     }

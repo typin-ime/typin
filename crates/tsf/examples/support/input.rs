@@ -9,8 +9,9 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CAPITAL, VK_CONTROL,
-    VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_COMMA,
-    VK_OEM_MINUS, VK_OEM_PERIOD, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_NEXT, VK_OEM_1, VK_OEM_2,
+    VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
+    VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DispatchMessageW, GetForegroundWindow, GetWindowThreadProcessId, MSG,
@@ -96,7 +97,23 @@ pub fn press_ctrl(vk: VIRTUAL_KEY) {
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
 }
 
-/// 依序按下腳本裡的鍵：一般字元照大千鍵位，`{down}` 這類是功能鍵。
+/// 按 Win+/（重新轉換）。四個事件一次送出，Win 一定會放開。
+pub fn press_win_slash() {
+    let mut inputs = [
+        key(VK_LWIN, false),
+        key(VK_OEM_2, false),
+        key(VK_OEM_2, true),
+        key(VK_LWIN, true),
+    ];
+    for i in [0, 3] {
+        // SAFETY: 都是鍵盤事件。
+        unsafe { inputs[i].Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY };
+    }
+    // SAFETY: 陣列有效。
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
+/// 依序按下腳本裡的鍵：一般字元照大千鍵位，`{down}` 這類是功能鍵，`{reconvert}` 是 Win+/。
 /// 每個鍵之前都確認目標視窗還在前景；被別的視窗搶走就停並回傳 `false`，免得按鍵打進使用者的程式。
 pub fn type_keys(script: &str, is_foreground: impl Fn() -> bool) -> bool {
     let mut chars = script.chars();
@@ -106,6 +123,11 @@ pub fn type_keys(script: &str, is_foreground: impl Fn() -> bool) -> bool {
         }
         let vk = if ch == '{' {
             let name: String = chars.by_ref().take_while(|&c| c != '}').collect();
+            if name == "reconvert" {
+                press_win_slash();
+                settle(Duration::from_millis(300));
+                continue;
+            }
             named(&name).unwrap_or_else(|| panic!("不認得的鍵 {{{name}}}"))
         } else {
             vk_of(ch)

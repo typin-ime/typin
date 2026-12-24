@@ -27,11 +27,14 @@
 //!
 //! 整句首選先由 n-gram 決定，再交給 [`Reranker`] 對照周邊文字重排。周邊文字由平台殼在開始
 //! 組字之前設定，只活到這次組字結束（送出、清空、刪空或重置）。
+//!
+//! 最近一次送出的那一段連同當時打的音節留在記憶體，供重新轉換（[`Composer::reconvert`]）放回
+//! 組字區；它不寫入任何檔案，跟著這個輸入情境一起消失。
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Segment, Word, phrase_score};
+use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Pin, Segment, Word, phrase_score};
 use crate::dict::Dictionary;
 use crate::keyboard::{KeyResult, Splits, SyllableEditor};
 use crate::learned::{Context, Learned, Observation};
@@ -263,6 +266,8 @@ impl Preedit {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
+    /// 重新轉換：把游標前的這段文字收回組字區。緊接著的 [`Effect::Preedit`] 取代它。
+    Reclaim(String),
     /// 組字區內容。
     Preedit(Preedit),
     /// 候選窗開著：每個被處理的按鍵都附上完整狀態。
@@ -365,6 +370,22 @@ fn keeps(segments: &[Segment], taught: &[(usize, usize, String)]) -> bool {
     })
 }
 
+/// 最近一次送出的那一段：打的音節（網格）與當時的選字。
+#[derive(Debug, Clone)]
+struct Sent {
+    lattice: Lattice,
+    segments: Vec<Segment>,
+    text: String,
+}
+
+/// 組字區裡是重新轉換放回來的字。
+#[derive(Debug)]
+struct Restored {
+    sent: Sent,
+    /// Esc 能不能放回原文；組字區溢出、送出了前面一段之後就不能。
+    undoable: bool,
+}
+
 /// 整句裡使用者說過別再這樣選、卻又出現的一段文字；可能是一個詞，也可能由較短的詞拼成。
 struct RejectedRun {
     start: usize,
@@ -441,6 +462,10 @@ pub struct Composer<D> {
     alternative: usize,
     /// 這次組字按過退格或 Delete：沒選過的字不算「未退格即送出」，不從它們學習。
     erased: bool,
+    /// 最近一次送出的那一段；只在記憶體，清空組字區時保留。
+    sent: Option<Sent>,
+    /// 這次組字是重新轉換來的。
+    restored: Option<Restored>,
     /// 這次組字裡按的「別再這樣選」；見 [`DictLayers::rejected`]。
     rejected: Arc<Learned>,
 }
@@ -474,6 +499,8 @@ impl<D: Dictionary> Composer<D> {
             picker: None,
             alternative: 0,
             erased: false,
+            sent: None,
+            restored: None,
             rejected: Arc::default(),
         }
     }
@@ -528,6 +555,102 @@ impl<D: Dictionary> Composer<D> {
     /// 丟掉組字區，不送出任何文字（例如焦點離開、宿主結束組字）。
     pub fn reset(&mut self) {
         self.clear();
+    }
+
+    /// 重新轉換：把最近一次送出的那一段放回組字區。`before` 是游標前的文字，結尾必須就是那一段；
+    /// 游標移走了、文字改過了、沒有送出過，或正在組字時回傳空的，什麼都不變。
+    ///
+    /// 文字原封不動，每個詞都固定住；只有一個詞時直接打開候選窗，原本的字排第一個。
+    /// Enter 送出改好的字，Esc 放回原文。
+    pub fn reconvert(&mut self, before: &str) -> Vec<Effect> {
+        if !self.is_empty() || self.picker.is_some() {
+            return Vec::new();
+        }
+        let Some(sent) = self.sent.clone() else {
+            return Vec::new();
+        };
+        let Some(earlier) = before.strip_suffix(sent.text.as_str()) else {
+            return Vec::new();
+        };
+        let mut start = 0;
+        let mut words = Vec::new();
+        for s in &sent.segments {
+            if sent.lattice.literal(start).is_none() {
+                words.push(Pin {
+                    start,
+                    syllables: s.syllables,
+                    text: s.text.clone(),
+                });
+            }
+            start += s.syllables;
+        }
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let only = (words.len() == 1).then(|| words[0].clone());
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
+        self.lattice = sent.lattice.clone();
+        self.lattice.repin(&dict, words);
+        self.set_surrounding_text(earlier);
+        self.refresh();
+        if segments_text(&self.segments) != sent.text {
+            // 詞庫在送出之後改過，拼不回原來的字：不動使用者的文字。
+            self.clear();
+            return Vec::new();
+        }
+        self.editor = SyllableEditor::new().with_omitted_tones(self.lattice.tolerance().tones);
+        self.cursor = self.lattice.len();
+        self.reranker.prepare(&self.surrounding);
+        if let Some(word) = only {
+            if word.start + word.syllables < self.cursor {
+                // 後面還有標點：游標放在詞的前面，候選才是這個詞。
+                self.cursor = word.start;
+            }
+            self.open_candidates();
+            if let Some(Picker::Words { list, .. }) = &mut self.picker {
+                let original = list.items.iter().position(|c| {
+                    (c.start, c.syllables) == (word.start, word.syllables) && c.text == word.text
+                });
+                if let Some(at) = original {
+                    list.items[..=at].rotate_right(1);
+                }
+            }
+        }
+        let mut effects = vec![Effect::Reclaim(sent.text.clone())];
+        self.restored = Some(Restored {
+            sent,
+            undoable: true,
+        });
+        effects.extend(self.snapshot());
+        effects
+    }
+
+    /// 記住剛要送出的這一段，`tail` 是跟著送出的標點。組字區空著時單獨打的標點接在上一段後面。
+    fn remember(&mut self, tail: Option<char>) {
+        let mut sent = if self.segments.is_empty() {
+            let Some(sent) = self.sent.take() else { return };
+            sent
+        } else {
+            Sent {
+                lattice: self.lattice.clone(),
+                segments: self.segments.clone(),
+                text: segments_text(&self.segments),
+            }
+        };
+        if let Some(c) = tail {
+            let dict = LayeredDict::stacked(&self.dict, self.layers());
+            let end = sent.lattice.len();
+            sent.lattice.insert_literal(&dict, end, c);
+            sent.segments.push(Segment {
+                text: c.to_string(),
+                word: None,
+                syllables: 1,
+                reading: vec![Syllable::default()],
+            });
+            sent.text.push(c);
+        }
+        // 整整一個組字區再加一個標點仍然放得回來。
+        self.sent = (sent.lattice.len() <= MAX_SYLLABLES + 1).then_some(sent);
     }
 
     /// 這個按鍵會不會被輸入法處理（不會交還宿主）。不改變任何狀態。
@@ -713,8 +836,15 @@ impl<D: Dictionary> Composer<D> {
                 self.snapshot()
             }
             Key::Esc => {
+                // 重新轉換到一半不改了：放回原文，之後還可以再轉一次。
+                let original = self.restored.take().filter(|r| r.undoable);
                 self.clear();
-                self.snapshot()
+                let mut effects = Vec::new();
+                if let Some(Restored { sent, .. }) = original {
+                    effects.push(Effect::Commit(sent.text));
+                }
+                effects.extend(self.snapshot());
+                effects
             }
             _ => self.snapshot(),
         }
@@ -1187,6 +1317,7 @@ impl<D: Dictionary> Composer<D> {
     ///
     /// 固定的段落與按 Tab 換出來的段落是手動選字；其他段落只有整次組字都沒按過退格才算數。
     /// 沒送出就清掉、或被退格刪掉的選字走不到這裡，所以不會被學習。
+    /// 重新轉換時沒有改的詞，上次送出就學過了，不再算一次。
     fn learn(&self, count: usize) {
         let spans = |segments: &[Segment]| -> Vec<(usize, String)> {
             let mut start = 0;
@@ -1215,7 +1346,11 @@ impl<D: Dictionary> Composer<D> {
                 before = None;
                 continue;
             };
-            if picked || !self.erased {
+            let unchanged = self.restored.as_ref().is_some_and(|r| {
+                let mut sent = r.sent.segments.iter();
+                sent.any(|o| o.text == s.text && o.reading == s.reading)
+            });
+            if !unchanged && (picked || !self.erased) {
                 observations.push(Observation {
                     reading: s.reading.clone(),
                     word: s.text.clone(),
@@ -1232,6 +1367,7 @@ impl<D: Dictionary> Composer<D> {
 
     fn commit_all(&mut self) -> Vec<Effect> {
         self.learn(self.segments.len());
+        self.remember(None);
         let text = segments_text(&self.segments);
         self.clear();
         let mut effects = Vec::new();
@@ -1244,6 +1380,7 @@ impl<D: Dictionary> Composer<D> {
 
     fn commit_with(&mut self, tail: char) -> Vec<Effect> {
         self.learn(self.segments.len());
+        self.remember(Some(tail));
         let mut text = segments_text(&self.segments);
         text.push(tail);
         self.clear();
@@ -1254,6 +1391,10 @@ impl<D: Dictionary> Composer<D> {
 
     fn commit_first_segment(&mut self) -> Effect {
         self.learn(1);
+        self.sent = None;
+        if let Some(restored) = &mut self.restored {
+            restored.undoable = false;
+        }
         let first = self.segments.remove(0);
         // 送出的這段現在就在組字區前面，接著的重排要看得到它。
         let before = std::mem::take(&mut self.surrounding) + &first.text;
@@ -1272,6 +1413,7 @@ impl<D: Dictionary> Composer<D> {
         if self.is_empty() {
             self.surrounding.clear();
             self.erased = false;
+            self.restored = None;
             self.rejected = Arc::default();
         }
     }
@@ -1283,6 +1425,7 @@ impl<D: Dictionary> Composer<D> {
         self.first_choice.clear();
         self.surrounding.clear();
         self.erased = false;
+        self.restored = None;
         self.rejected = Arc::default();
         self.cursor = 0;
         self.picker = None;
@@ -1807,6 +1950,122 @@ mod tests {
         {
             assert_eq!(plain.key(k), with_text.key(k));
         }
+    }
+
+    fn commits(effects: &[Effect]) -> Vec<&str> {
+        let texts = effects.iter().filter_map(|e| match e {
+            Effect::Commit(t) => Some(t.as_str()),
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    #[test]
+    fn reconversion_brings_back_the_text_and_the_typed_syllables() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3cl3g4");
+        assert_eq!(commits(&c.key(Key::Enter)), ["你好是"]);
+
+        let effects = c.reconvert("前文你好是");
+        assert_eq!(effects[0], Effect::Reclaim("你好是".into()));
+        let p = preedit(&effects);
+        assert_eq!((p.text().as_str(), p.cursor), ("你好是", 3));
+        assert!(p.segments.iter().all(|s| s.pinned), "{p:?}");
+        assert!(candidates(&effects).is_none(), "more than one word");
+
+        // 改最後一個字再送出；候選來自當時打的ㄕˋ。
+        c.key(Key::Down);
+        press(&mut c, "2");
+        assert_eq!(commits(&c.key(Key::Enter)), ["你好市"]);
+        // 改過的那一段可以再轉一次。
+        let again = c.reconvert("前文你好市");
+        assert_eq!(again[0], Effect::Reclaim("你好市".into()));
+    }
+
+    #[test]
+    fn a_single_word_opens_its_candidates_with_the_original_first() {
+        let bytes = dict_bytes();
+        let comma = KeyEvent {
+            shift: true,
+            ..KeyEvent::plain(Key::Char(','))
+        };
+        for (send, tail) in [(KeyEvent::plain(Key::Enter), ""), (comma, "，")] {
+            let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+            press(&mut c, "g4");
+            c.key(Key::Down);
+            press(&mut c, "4"); // 是、市、事、世
+            let text = format!("世{tail}");
+            assert_eq!(commits(&c.key(send)), [text.as_str()]);
+
+            let effects = c.reconvert(&text);
+            let list = candidates(&effects).expect("candidates open right away");
+            assert_eq!(texts(list)[..2], ["世", "是"]);
+            assert_eq!(list.selected, 0);
+            press(&mut c, "2");
+            let changed = format!("是{tail}");
+            assert_eq!(commits(&c.key(Key::Enter)), [changed.as_str()]);
+        }
+    }
+
+    #[test]
+    fn punctuation_typed_after_sending_belongs_to_the_same_piece() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3cl3");
+        c.key(Key::Enter);
+        let comma = KeyEvent {
+            shift: true,
+            ..KeyEvent::plain(Key::Char(','))
+        };
+        assert_eq!(commits(&c.key(comma)), ["，"]);
+        assert_eq!(preedit(&c.reconvert("你好，")).text(), "你好，");
+    }
+
+    #[test]
+    fn escape_puts_the_original_text_back() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "g4g4");
+        c.key(Key::Enter);
+        c.reconvert("是是");
+        c.key(Key::Down);
+        press(&mut c, "3");
+        c.key(Key::Backspace);
+        assert_eq!(commits(&c.key(Key::Esc)), ["是是"]);
+        assert!(c.is_empty());
+        assert!(!c.reconvert("是是").is_empty(), "can be done again");
+    }
+
+    #[test]
+    fn nothing_is_reconverted_unless_the_text_is_right_before_the_caret() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        assert!(c.reconvert("你好").is_empty(), "nothing was sent");
+        press(&mut c, "su3cl3");
+        c.key(Key::Enter);
+        for before in ["", "你", "你好\n", "你好嗎"] {
+            assert!(c.reconvert(before).is_empty(), "{before:?}");
+            assert!(c.is_empty());
+        }
+        // 切換視窗會清空組字區，但剛送出的字還在，回來仍然可以轉。
+        press(&mut c, "su3");
+        assert!(c.reconvert("你好").is_empty(), "already composing");
+        c.reset();
+        assert!(!c.reconvert("你好").is_empty());
+    }
+
+    #[test]
+    fn a_piece_longer_than_the_composition_limit_can_still_be_edited() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, &"g4".repeat(MAX_SYLLABLES));
+        let text = commits(&c.key(Key::Enter))[0].to_owned();
+        assert!(!c.reconvert(&text).is_empty());
+        // 再打一個字就溢出：前面一段送出了，Esc 不能再放回整段原文。
+        let sent = commits(&press(&mut c, "g4")).concat();
+        assert!(!sent.is_empty());
+        assert_eq!(commits(&c.key(Key::Esc)), [""; 0]);
     }
 
     #[test]
@@ -3011,6 +3270,23 @@ mod tests {
         assert_eq!(type_text(&mut c, "g4"), "是");
     }
 
+    #[test]
+    fn a_reconverted_word_can_be_rejected() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, _) = learning_composer(&bytes);
+        let keys = "rup wu0 1031p3";
+        press(&mut c, keys);
+        c.key(Key::Enter);
+        // 放回來的詞是固定住的，仍然可以說「別再這樣選」。
+        assert!(!c.reconvert("今天版本").is_empty());
+        c.key(Key::Down);
+        let eff = c.key(shift_delete());
+        assert_eq!(notice(&eff), Some(&Notice::Rejected("版本".into())));
+        assert_eq!(preedit(&eff).text(), "今天坂本");
+        c.reset();
+        assert_eq!(type_text(&mut c, keys), "今天坂本");
+    }
+
     /// 測試用主題詞庫：格式沿用使用者詞庫（ADR 0012），唯讀。
     fn test_pack(words: &[(&str, &str)]) -> Arc<crate::user_dict::UserDictData> {
         let mut data = crate::user_dict::UserDictData::new();
@@ -3668,6 +3944,23 @@ mod tests {
         let eff = c.key(Key::Down);
         assert_eq!(preedit(&eff).text(), "坂本");
         assert_eq!(texts(candidates(&eff).unwrap())[0], "坂本");
+    }
+
+    #[test]
+    fn reconversion_learns_only_the_words_that_were_changed() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, user) = learning_composer(&bytes);
+        press(&mut c, "1031p3");
+        c.key(Key::Enter);
+        c.reconvert("版本");
+        c.key(Key::Esc); // 關候選窗
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("版本".into()));
+        assert!(user.learned().is_empty(), "sent back unchanged");
+
+        c.reconvert("版本");
+        press(&mut c, "2");
+        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("坂本".into()));
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本", "a clear signal");
     }
 
     #[test]

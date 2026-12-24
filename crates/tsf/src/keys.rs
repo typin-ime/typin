@@ -80,6 +80,11 @@ pub fn is_fullwidth_toggle(vk: u16, m: Modifiers) -> bool {
     vk == 0x20 && m.shift && !m.ctrl && !m.alt
 }
 
+/// Ctrl+Shift+Backspace：重新轉換的另一個快捷鍵（D9），使用者選了它才有作用。
+pub fn is_ctrl_shift_backspace(vk: u16, m: Modifiers) -> bool {
+    vk == 0x08 && m.ctrl && m.shift && !m.alt
+}
+
 fn is_shift(vk: u16) -> bool {
     matches!(vk, 0x10 | 0xA0 | 0xA1)
 }
@@ -184,6 +189,30 @@ mod tests {
             }
         ));
         assert!(!is_fullwidth_toggle(0x41, shift));
+    }
+
+    #[test]
+    fn the_other_reconversion_key_needs_exactly_ctrl_and_shift() {
+        let both = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert!(is_ctrl_shift_backspace(0x08, both));
+        assert!(!is_ctrl_shift_backspace(0x2E, both));
+        for m in [
+            Modifiers {
+                ctrl: false,
+                ..both
+            },
+            Modifiers {
+                shift: false,
+                ..both
+            },
+            Modifiers { alt: true, ..both },
+        ] {
+            assert!(!is_ctrl_shift_backspace(0x08, m), "{m:?}");
+        }
     }
 
     const SHIFT: u16 = 0x10;

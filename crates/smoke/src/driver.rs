@@ -6,7 +6,7 @@ use ime_tsf::candidate::CLASS;
 use windows::Win32::Foundation::HWND;
 
 use crate::host::{Host, Uia, class, find_window, is_foreground, process_of};
-use crate::input::{has_chinese, settle, steal_foreground, type_keys};
+use crate::input::{has_chinese, press_win_slash, settle, steal_foreground, type_keys};
 
 /// 等宿主反應的上限。
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -76,15 +76,32 @@ impl<'a> Driver<'a> {
         }
     }
 
+    /// 按重新轉換的快捷鍵。
+    pub fn reconvert(&self) -> Result<(), String> {
+        if !self.host.is_ready() {
+            return Err("按 Win+/ 前測試視窗失去前景".into());
+        }
+        press_win_slash();
+        settle(QUIET);
+        Ok(())
+    }
+
     pub fn text(&self) -> Result<String, String> {
         self.host.text()
     }
 
     /// 等宿主裡出現中文，回傳全文。按鍵沒被輸入法接手時會是英數，等不到。
     pub fn composing(&self) -> Result<String, String> {
+        self.composing_after("")
+    }
+
+    /// 同 [`Self::composing`]，但宿主裡已經有 `before` 了：只看、也只回傳它後面的文字。
+    pub fn composing_after(&self, before: &str) -> Result<String, String> {
         let mut last = Ok(String::new());
         let ok = wait_until(TIMEOUT, || {
-            last = self.text();
+            last = self
+                .text()
+                .map(|t| t.strip_prefix(before).unwrap_or_default().to_owned());
             last.as_ref().is_ok_and(|t| has_chinese(t))
         });
         let text = last?;

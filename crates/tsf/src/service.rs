@@ -9,9 +9,11 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
-use ime_options::Options;
+use ime_options::{Options, ReconvertKey};
 use ime_protocol::{CandidateList, Effect, Notice, Preedit};
-use windows::Win32::Foundation::{E_INVALIDARG, FALSE, LPARAM, POINT, RECT, TRUE, WPARAM};
+use windows::Win32::Foundation::{
+    E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, FALSE, LPARAM, POINT, RECT, TRUE, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -21,25 +23,31 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_PROP_ATTRIBUTE, IEnumTfDisplayAttributeInfo,
-    INSERT_TEXT_AT_SELECTION_FLAGS, ITfCategoryMgr, ITfCompartment, ITfCompartmentEventSink,
-    ITfCompartmentEventSink_Impl, ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl,
-    ITfContext, ITfContextComposition, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider,
-    ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl,
-    ITfInsertAtSelection, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr,
-    ITfLangBarItemButton, ITfLangBarItemMgr, ITfRange, ITfSource, ITfTextInputProcessor_Impl,
-    ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadFocusSink,
-    ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
-    TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
-    TF_DEFAULT_SELECTION, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION,
-    TF_SELECTIONSTYLE,
+    INSERT_TEXT_AT_SELECTION_FLAGS, ITfCandidateList, ITfCategoryMgr, ITfCompartment,
+    ITfCompartmentEventSink, ITfCompartmentEventSink_Impl, ITfComposition, ITfCompositionSink,
+    ITfCompositionSink_Impl, ITfContext, ITfContextComposition, ITfDisplayAttributeInfo,
+    ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditSession,
+    ITfEditSession_Impl, ITfFnReconversion, ITfFnReconversion_Impl, ITfFunction_Impl,
+    ITfFunctionProvider, ITfFunctionProvider_Impl, ITfInsertAtSelection, ITfKeyEventSink,
+    ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItemButton, ITfLangBarItemMgr, ITfRange,
+    ITfSource, ITfSourceSingle, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx,
+    ITfTextInputProcessorEx_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr,
+    ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START,
+    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
+    TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
-use windows_core::{BOOL, ComObject, Error, GUID, IUnknownImpl, Interface, Ref, Result, implement};
+use windows_core::{
+    BOOL, BSTR, ComObject, Error, GUID, IUnknown, IUnknownImpl, Interface, OutRef, Ref, Result,
+    implement,
+};
 
 use crate::attributes::{ATTRIBUTES, AttributeInfo, EnumAttributes};
 use crate::candidate::CandidateWindow;
 use crate::indicator::{Indicator, Look};
-use crate::keys::{Mode, Modifiers, ShiftTap, is_fullwidth_toggle, key_event};
+use crate::keys::{
+    Mode, Modifiers, ShiftTap, is_ctrl_shift_backspace, is_fullwidth_toggle, key_event,
+};
 use crate::link::Link;
 use crate::mode;
 use crate::password;
@@ -100,6 +108,8 @@ struct State {
     strict_keys: bool,
     /// 開著的模糊音，一組一個位元；和半形標點同時重讀。
     fuzzy: u8,
+    /// 重新轉換用哪個快捷鍵；和半形標點同時重讀。
+    reconvert_key: ReconvertKey,
     /// 焦點是否在密碼欄位（強制半形英文，離開後還原原本模式）。
     password: bool,
     /// 所有程式共用的模式 compartment 與它的變動通知訂閱。
@@ -118,6 +128,7 @@ impl State {
         self.strict_tones = !options.tone_guessing();
         self.strict_keys = !options.neighbouring_keys();
         self.fuzzy = options.active_fuzzy_pairs();
+        self.reconvert_key = options.reconvert_key();
     }
 
     fn look(&self) -> Look {
@@ -138,7 +149,9 @@ impl State {
     ITfDisplayAttributeProvider,
     ITfThreadFocusSink,
     ITfThreadMgrEventSink,
-    ITfCompartmentEventSink
+    ITfCompartmentEventSink,
+    ITfFunctionProvider,
+    ITfFnReconversion
 )]
 pub struct TextService {
     state: Sta<RefCell<State>>,
@@ -171,6 +184,7 @@ impl TextService {
                 strict_tones: false,
                 strict_keys: false,
                 fuzzy: 0,
+                reconvert_key: ReconvertKey::default(),
                 password: false,
                 compartment: None,
                 fullwidth_compartment: None,
@@ -303,6 +317,10 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             }
         }
         if let Some(tm) = thread_mgr {
+            if let Ok(single) = tm.cast::<ITfSourceSingle>() {
+                // SAFETY: `client_id` 是 Activate 時拿到的那個；沒登記過時只會回傳錯誤。
+                let _ = unsafe { single.UnadviseSingleSink(client_id, &ITfFunctionProvider::IID) };
+            }
             if let Ok(source) = tm.cast::<ITfSource>() {
                 for cookie in cookies {
                     // SAFETY: cookie 是 ActivateEx 時 AdviseSink 給的。
@@ -349,6 +367,12 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                 cookies.extend(source.AdviseSink(&ITfThreadFocusSink::IID, &focus).ok());
                 cookies.extend(source.AdviseSink(&ITfThreadMgrEventSink::IID, &events).ok());
             }
+        }
+        // Win+/ 由 TSF 攔下，再向這裡要 ITfFnReconversion；登記不了只是不能重新轉換。
+        if let Ok(single) = tm.cast::<ITfSourceSingle>() {
+            let provider = as_unknown(self.to_interface::<ITfFunctionProvider>());
+            // SAFETY: 介面指標都是有效的 COM 物件。
+            let _ = unsafe { single.AdviseSingleSink(tid, &ITfFunctionProvider::IID, &provider) };
         }
         let link = Link::connect(crate::module_dir(), Instant::now());
         let atoms = register_atoms();
@@ -421,6 +445,69 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
         found
             .map(|i| AttributeInfo(i).into())
             .ok_or_else(|| Error::from(E_INVALIDARG))
+    }
+}
+
+/// 把介面指標原封不動當成 `IUnknown` 交出去。`cast` 會換成物件自己的 IUnknown，而 TSF 直接把
+/// `GetFunction` 的結果當成它要的介面使用。
+fn as_unknown<T: Interface>(interface: T) -> IUnknown {
+    // SAFETY: 每個 COM 介面的 vtable 開頭都是 IUnknown；參考計數跟著移交。
+    unsafe { IUnknown::from_raw(interface.into_raw()) }
+}
+
+impl ITfFunctionProvider_Impl for TextService_Impl {
+    fn GetType(&self) -> Result<GUID> {
+        Ok(crate::CLSID)
+    }
+
+    fn GetDescription(&self) -> Result<BSTR> {
+        Ok(crate::DISPLAY_NAME.into())
+    }
+
+    fn GetFunction(&self, _rguid: *const GUID, riid: *const GUID) -> Result<IUnknown> {
+        // SAFETY: TSF 給的指標；空指標當成不支援的功能。
+        match unsafe { riid.as_ref() } {
+            Some(&ITfFnReconversion::IID) => {
+                Ok(as_unknown(self.to_interface::<ITfFnReconversion>()))
+            }
+            _ => Err(E_NOINTERFACE.into()),
+        }
+    }
+}
+
+impl ITfFunction_Impl for TextService_Impl {
+    fn GetDisplayName(&self) -> Result<BSTR> {
+        Ok("重新轉換".into())
+    }
+}
+
+impl ITfFnReconversion_Impl for TextService_Impl {
+    /// 密碼欄位以外都答應；有沒有字可以轉由 `Reconvert` 判斷，沒有時會告訴使用者。
+    fn QueryRange(
+        &self,
+        range: Ref<ITfRange>,
+        new_range: OutRef<ITfRange>,
+        convertable: *mut BOOL,
+    ) -> Result<()> {
+        let password = with(&self.state, |s| s.password)?;
+        // SAFETY: TSF 給的指標；`convertable` 可以是空的。
+        unsafe {
+            if let Some(convertable) = convertable.as_mut() {
+                *convertable = (!password).into();
+            }
+            new_range.write(range.as_ref().map(|r| r.Clone()).transpose()?)
+        }
+    }
+
+    fn GetReconversion(&self, _range: Ref<ITfRange>) -> Result<ITfCandidateList> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn Reconvert(&self, range: Ref<ITfRange>) -> Result<()> {
+        // SAFETY: TSF 傳入的範圍有效。
+        let context = range.as_ref().and_then(|r| unsafe { r.GetContext() }.ok());
+        self.reconvert(context.or_else(|| self.focused_context()));
+        Ok(())
     }
 }
 
@@ -513,7 +600,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         self.check_password(pic.cloned(), true);
         let event = match self.prepare_key_down(wparam)? {
             KeyAction::PassThrough => return Ok(FALSE),
-            KeyAction::ToggleFullwidth => return Ok(TRUE),
+            KeyAction::ToggleFullwidth | KeyAction::Reconvert => return Ok(TRUE),
             KeyAction::Forward(event) => event,
         };
         let accepted = with(&self.state, |s| s.link.test_key(event, Instant::now()))?;
@@ -527,6 +614,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             KeyAction::PassThrough => return Ok(FALSE),
             KeyAction::ToggleFullwidth => {
                 self.toggle_fullwidth();
+                return Ok(TRUE);
+            }
+            KeyAction::Reconvert => {
+                self.reconvert(pic.cloned());
                 return Ok(TRUE);
             }
             KeyAction::Forward(event) => event,
@@ -622,6 +713,7 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
 enum KeyAction {
     PassThrough,
     ToggleFullwidth,
+    Reconvert,
     Forward(ime_protocol::KeyEvent),
 }
 
@@ -638,6 +730,10 @@ impl TextService_Impl {
             s.tap.key_down(vk, chorded(m));
             if is_fullwidth_toggle(vk, m) {
                 return KeyAction::ToggleFullwidth;
+            }
+            if s.reconvert_key == ReconvertKey::CtrlShiftBackspace && is_ctrl_shift_backspace(vk, m)
+            {
+                return KeyAction::Reconvert;
             }
             let mode = Mode {
                 english: s.english,
@@ -677,6 +773,66 @@ impl TextService_Impl {
         let _ = with(&self.state, |s| {
             s.link.surrounding_text(text, Instant::now())
         });
+    }
+
+    /// 重新轉換：把游標前剛送出的那一段放回組字區；沒有就浮出小膠囊說明。
+    /// 正在組字或在密碼欄位時不做事。選取的文字還不能轉。
+    fn reconvert(&self, context: Option<ITfContext>) {
+        let Ok((client_id, false)) = with(&self.state, |s| (s.client_id, s.password)) else {
+            return;
+        };
+        if !with(&self.composition, |c| c.is_none()).unwrap_or(false) {
+            return;
+        }
+        let restored = context
+            .as_ref()
+            .is_some_and(|c| self.restore_last_sent(c, client_id));
+        settle_dropped_link(self);
+        self.refresh_indicator();
+        if !restored {
+            self.announce(context, "沒有可以重新轉換的字", Vec::new());
+        }
+    }
+
+    /// 讀游標前的文字、問引擎、把那一段寫回組字區。回傳有沒有放回來。
+    fn restore_last_sent(&self, context: &ITfContext, client_id: u32) -> bool {
+        let before = Rc::new(RefCell::new(None));
+        let read: ITfEditSession = BeforeCaretSession {
+            context: Sta(context.clone()),
+            before: Sta(Rc::clone(&before)),
+        }
+        .into();
+        let run = |session: &ITfEditSession, access| {
+            let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | access);
+            // SAFETY: 在按鍵或重新轉換的回呼裡可以要求同步的編輯工作階段。
+            unsafe { context.RequestEditSession(client_id, session, flags) }
+                .is_ok_and(|hr| hr.is_ok())
+        };
+        if !run(&read, TF_ES_READ.0) {
+            return false;
+        }
+        let Some(before) = before.take().filter(|b: &String| !b.is_empty()) else {
+            return false;
+        };
+        let effects =
+            with(&self.state, |s| s.link.reconvert(before, Instant::now())).unwrap_or_default();
+        if effects.is_empty() {
+            return false;
+        }
+        let write: ITfEditSession = EditSession {
+            inner: Sta(Inner {
+                service: self.to_object(),
+                context: context.clone(),
+                effects,
+            }),
+        }
+        .into();
+        let restored = run(&write, TF_ES_READWRITE.0);
+        if !restored {
+            // 宿主不讓寫：文件沒變，引擎端也要清空才對得上。
+            let _ = with(&self.state, |s| s.link.reset(Instant::now()));
+        }
+        restored
     }
 
     /// 焦點離開（切換視窗、分頁、欄位或輸入法）：把未送出的組字保留在原文件並結束組字、
@@ -910,6 +1066,20 @@ impl ITfEditSession_Impl for SurroundingSession_Impl {
     }
 }
 
+/// 唯讀編輯工作階段：沒有選取文字時，讀取游標前的文字放進 `before`。
+#[implement(ITfEditSession)]
+struct BeforeCaretSession {
+    context: Sta<ITfContext>,
+    before: Sta<Rc<RefCell<Option<String>>>>,
+}
+
+impl ITfEditSession_Impl for BeforeCaretSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let before = surrounding::before_caret(ec, &self.context);
+        with(&self.before, |b| *b = before)
+    }
+}
+
 /// 模式切換後：套用引擎的效果（關候選窗），再浮出小膠囊。
 #[implement(ITfEditSession)]
 struct ModeSession {
@@ -1095,9 +1265,11 @@ impl Inner {
             _ => None,
         });
         let mut marks = None;
+        let mut reclaimed = None;
         for effect in &self.effects {
             match effect {
                 Effect::Commit(text) => self.commit(ec, text)?,
+                Effect::Reclaim(text) => reclaimed = self.reclaim(ec, text)?,
                 Effect::Preedit(p) => marks = self.show(ec, p, candidates)?,
                 Effect::PassThrough
                 | Effect::Candidates(_)
@@ -1113,7 +1285,7 @@ impl Inner {
             self.service.with_window(|w| w.announce_notice(notice));
         }
         match candidates {
-            Some(list) => self.show_candidates(ec, list, marks.as_ref())?,
+            Some(list) => self.show_candidates(ec, list, marks.as_ref(), reclaimed)?,
             // 候選窗關閉、送出、組字區清空：一定關掉。
             None => self.service.hide_candidates(),
         }
@@ -1216,7 +1388,13 @@ impl Inner {
 
     /// 把候選窗或符號表放在組字區下方，第一個候選的字對齊游標所在段（D6）；
     /// 空組字區打開符號表時對齊游標插入點。
-    fn show_candidates(&self, ec: u32, list: &CandidateList, marks: Option<&Marks>) -> Result<()> {
+    fn show_candidates(
+        &self,
+        ec: u32,
+        list: &CandidateList,
+        marks: Option<&Marks>,
+        fallback: Option<Bounds>,
+    ) -> Result<()> {
         let composition = with(&self.service.composition, |c| c.clone())?;
         // SAFETY: 在編輯工作階段 `ec` 之內。
         let place = unsafe {
@@ -1256,10 +1434,13 @@ impl Inner {
                     }
                     Some((anchor.left, bounds(whole)))
                 } else {
-                    caret_bounds().map(|b| (b.left, b))
+                    fallback.or_else(caret_bounds).map(|b| (b.left, b))
                 }
             } else {
-                self.anchor(ec).or_else(caret_bounds).map(|b| (b.left, b))
+                self.anchor(ec)
+                    .or(fallback)
+                    .or_else(caret_bounds)
+                    .map(|b| (b.left, b))
             }
         };
         // 先透過 TSF ITfUIElementMgr 回報候選清單；若宿主選擇自繪候選（bShow = FALSE），
@@ -1302,6 +1483,39 @@ impl Inner {
             }
         });
         Ok(())
+    }
+
+    /// 把游標前的 `text` 收進組字區。宿主不讓既有的文字變成組字區時，刪掉它，接著的
+    /// `show` 會在原處開始新的組字區。回傳改寫前這段文字的螢幕位置，讓非同步排版的宿主
+    /// 在同一個編輯工作階段裡仍能定位候選窗。
+    fn reclaim(&self, ec: u32, text: &str) -> Result<Option<Bounds>> {
+        let range = surrounding::range_before_caret(ec, &self.context, text)
+            .ok_or_else(|| Error::from(E_FAIL))?;
+        // SAFETY: 在 TSF 給的編輯工作階段 `ec` 之內。
+        let before = unsafe {
+            let mut rect = RECT::default();
+            let mut clipped = BOOL(0);
+            self.context
+                .GetActiveView()
+                .ok()
+                .and_then(|v| v.GetTextExt(ec, &range, &mut rect, &mut clipped).ok())
+                .filter(|_| rect.bottom > rect.top)
+                .map(|_| bounds(rect))
+        }
+        .or_else(|| self.anchor(ec));
+        // SAFETY: 在 TSF 給的編輯工作階段 `ec` 之內。
+        unsafe {
+            let sink: ITfCompositionSink = self.service.to_interface();
+            let started = self
+                .context
+                .cast::<ITfContextComposition>()
+                .and_then(|c| c.StartComposition(ec, &range, &sink));
+            match started {
+                Ok(composition) => with(&self.service.composition, |c| *c = Some(composition))?,
+                Err(_) => range.SetText(ec, 0, &[])?,
+            }
+        }
+        Ok(before)
     }
 
     /// 送出文字：有組字區就把它換成這段文字並結束組字，否則直接插入游標處。

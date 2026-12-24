@@ -1,6 +1,7 @@
 // Rust 端指令的型別（settings/src/*.rs）。畫面只透過這裡和系統打交道。
 
 export type Layout = "horizontal" | "vertical";
+export type Shortcut = "winSlash" | "ctrlShiftBackspace";
 
 export interface Options {
   candidateLayout: Layout;
@@ -10,6 +11,7 @@ export interface Options {
   neighbouringKeys: boolean;
   fuzzySounds: boolean;
   fuzzyPairs: { sounds: [string, string]; on: boolean }[];
+  reconvertKey: Shortcut;
 }
 
 export interface Pack {
@@ -92,6 +94,7 @@ export const api = {
   setNeighbouringKeys: (on: boolean) => invoke<void>("set_neighbouring_keys", { on }),
   setFuzzySounds: (on: boolean) => invoke<void>("set_fuzzy_sounds", { on }),
   setFuzzyPairs: (on: boolean[]) => invoke<void>("set_fuzzy_pairs", { on }),
+  setReconvertKey: (key: Shortcut) => invoke<void>("set_reconvert_key", { key }),
   open: (target: Target) => invoke<void>("open", { target }),
   /** 位置是實體像素；回傳視窗是否已放到最大。 */
   placeCaptionButtons: (area: { x: number; y: number; width: number; height: number }) =>

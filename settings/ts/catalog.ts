@@ -3,7 +3,7 @@
 // 只列現在能用的選項；還沒做好的功能不出現在畫面上（D17）。名稱用功能名詞，
 // 白話的解釋寫在說明（D16）；之後要加的功能，名稱已經在 D16 定好。
 
-import { api, type Layout, type Options } from "./api.js";
+import { api, type Layout, type Options, type Shortcut } from "./api.js";
 import { attempt, expander, h, message, toast, toggle } from "./ui.js";
 
 export interface Row {
@@ -56,6 +56,28 @@ function layoutSelect(options: Options): HTMLElement {
         options.candidateLayout = layout;
       } finally {
         select.value = options.candidateLayout;
+      }
+    }),
+  );
+  return select;
+}
+
+function reconvertSelect(options: Options): HTMLElement {
+  const select = h(
+    "select",
+    { "aria-label": "重新轉換的快捷鍵" },
+    h("option", { value: "winSlash" }, "Win＋/"),
+    h("option", { value: "ctrlShiftBackspace" }, "Ctrl＋Shift＋Backspace"),
+  );
+  select.value = options.reconvertKey;
+  select.addEventListener("change", () =>
+    attempt(async () => {
+      const key = select.value as Shortcut;
+      try {
+        await api.setReconvertKey(key);
+        options.reconvertKey = key;
+      } finally {
+        select.value = options.reconvertKey;
       }
     }),
   );
@@ -220,6 +242,13 @@ export const pages: Page[] = [
       {
         title: "快捷鍵",
         rows: [
+          {
+            id: "reconvert",
+            icon: 0xe72c,
+            title: "重新轉換",
+            description: "把剛送出的字放回組字區重新選字",
+            control: reconvertSelect,
+          },
           {
             id: "demote",
             icon: 0xe74d,

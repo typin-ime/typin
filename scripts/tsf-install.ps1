@@ -21,7 +21,7 @@ $ErrorActionPreference = 'Stop'
 if ($Elevated) {
     Invoke-Elevated {
         # 舊的引擎與設定介面還在跑的話先停掉，否則換不掉執行檔，新的 DLL 也會連到舊引擎。
-        Get-Process -Name ime-engine, ime-settings -ErrorAction SilentlyContinue | Stop-Process -Force
+        Stop-Installed
         New-Item -ItemType Directory -Force $InstallDir | Out-Null
         # 已載入的 DLL 不能覆蓋但可以改名：把舊的移開，下次安裝時再刪。
         Get-ChildItem $InstallDir -Filter 'ime_tsf.dll.old-*' | Remove-Item -ErrorAction SilentlyContinue

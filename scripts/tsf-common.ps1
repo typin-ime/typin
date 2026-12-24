@@ -59,6 +59,14 @@ function Invoke-Elevated([scriptblock]$Body) {
     }
 }
 
+# 停掉從安裝目錄啟動的引擎與設定介面。只比對路徑：其他 worktree 的測試程式同名，不能一起關掉。
+function Stop-Installed {
+    $paths = 'ime-engine.exe', 'ime-settings.exe' | ForEach-Object { Join-Path $InstallDir $_ }
+    Get-Process -Name ime-engine, ime-settings -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -in $paths } |
+        Stop-Process -Force
+}
+
 # 還載著安裝目錄裡 ime_tsf.dll 的程式。DLL 被載入後無法在執行中替換，這些程式要重開才會用到
 # 剛裝好的版本；在那之前它們用的是舊 DLL，和新引擎的協定版本不符時只能打英文。
 # 讀不到模組清單的程式（例如以系統管理員身分執行的）會略過。

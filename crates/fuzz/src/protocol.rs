@@ -35,6 +35,7 @@ fn show(resp: &Response) {
             Effect::HideCandidates
             | Effect::Notice(_)
             | Effect::Commit(_)
+            | Effect::Reclaim(_)
             | Effect::PassThrough => {}
         }
     }

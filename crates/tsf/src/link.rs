@@ -135,6 +135,18 @@ impl<E: Engine> Link<E> {
         }
     }
 
+    /// 請引擎把游標前剛送出的那一段放回組字區；空的表示沒有可以重新轉換的字。
+    pub fn reconvert(&mut self, before: String, now: Instant) -> Vec<Effect> {
+        let req = Request::Reconvert {
+            context: CONTEXT,
+            before,
+        };
+        match self.call(&req, now) {
+            Some(Response::Effects(effects)) => effects,
+            _ => Vec::new(),
+        }
+    }
+
     /// 告訴引擎模式切換了，回傳要套用到宿主的效果（候選窗開著時會關掉）。
     /// 沒連上時沒有組字區要處理，也不為此重連。
     pub fn mode_changed(&mut self, now: Instant) -> Vec<Effect> {

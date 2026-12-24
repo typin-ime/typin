@@ -18,7 +18,7 @@ use std::time::Duration;
 use ime_core::{BaseDict, FuzzySounds};
 use ime_learn::{PackStore, UserFiles};
 use ime_options::taskbar_icon::TaskbarIcon;
-use ime_options::{CandidateOrientation, Options};
+use ime_options::{CandidateOrientation, Options, ReconvertKey};
 use ime_protocol::client::{Client, Handshake};
 use ime_protocol::{Request, Response};
 use ime_tools::g2p::G2p;
@@ -124,6 +124,14 @@ enum Layout {
     Vertical,
 }
 
+/// 重新轉換的快捷鍵。
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+enum Shortcut {
+    WinSlash,
+    CtrlShiftBackspace,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OptionValues {
@@ -134,6 +142,7 @@ struct OptionValues {
     neighbouring_keys: bool,
     fuzzy_sounds: bool,
     fuzzy_pairs: Vec<FuzzyPair>,
+    reconvert_key: Shortcut,
 }
 
 /// 一組模糊音，以及打開模糊音時用不用它。
@@ -149,6 +158,10 @@ fn options(app: State<App>) -> OptionValues {
         candidate_layout: match app.options.candidate_layout() {
             CandidateOrientation::Horizontal => Layout::Horizontal,
             CandidateOrientation::Vertical => Layout::Vertical,
+        },
+        reconvert_key: match app.options.reconvert_key() {
+            ReconvertKey::WinSlash => Shortcut::WinSlash,
+            ReconvertKey::CtrlShiftBackspace => Shortcut::CtrlShiftBackspace,
         },
         taskbar_icon: app.options.taskbar_icon().id(),
         halfwidth_punctuation: app.options.halfwidth_punctuation(),
@@ -219,6 +232,16 @@ fn set_fuzzy_pairs(app: State<App>, on: Vec<bool>) -> Result<(), String> {
     let chosen = on.iter().take(FuzzySounds::PAIRS.len()).enumerate();
     let pairs = chosen.fold(0, |bits, (i, &on)| bits | u8::from(on) << i);
     let saved = app.options.set_fuzzy_pairs(pairs);
+    saved.map_err(|e| not_saved(&e))
+}
+
+#[tauri::command(async)]
+fn set_reconvert_key(app: State<App>, key: Shortcut) -> Result<(), String> {
+    let key = match key {
+        Shortcut::WinSlash => ReconvertKey::WinSlash,
+        Shortcut::CtrlShiftBackspace => ReconvertKey::CtrlShiftBackspace,
+    };
+    let saved = app.options.set_reconvert_key(key);
     saved.map_err(|e| not_saved(&e))
 }
 
@@ -302,6 +325,7 @@ fn main() {
             set_neighbouring_keys,
             set_fuzzy_sounds,
             set_fuzzy_pairs,
+            set_reconvert_key,
             open,
             caption::place_caption_buttons,
             caption::press_caption_button,

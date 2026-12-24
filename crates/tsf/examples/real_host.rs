@@ -1,7 +1,8 @@
 //! 在真的 TSF 宿主（RichEdit，記事本用的同一個元件）裡按一串鍵，停在那個畫面，給 PR 截圖用。
 //! 需要已安裝的輸入法。
 //!
-//! 腳本：一般字元照大千鍵位，功能鍵寫成 `{down}`、`{left}`、`{home}`、`{pgdn}`、`{enter}`…
+//! 腳本：一般字元照大千鍵位，功能鍵寫成 `{down}`、`{left}`、`{home}`、`{pgdn}`、`{enter}`…，
+//! `{reconvert}` 是重新轉換（Win+/）。
 //!
 //! - `real_host dry "<腳本>"`：不開視窗，直接送給引擎，印出每個鍵之後的組字區與候選，
 //!   用來先確認腳本會停在想要的狀態。
@@ -14,6 +15,9 @@
 //! 會開測試視窗並模擬按鍵，執行期間別操作電腦；測試視窗一失去前景就停止按鍵。
 //! Caps Lock 開著時會暫時關掉，結束時恢復。
 
+#[cfg(windows)]
+#[path = "support/engine.rs"]
+mod engine;
 #[cfg(windows)]
 #[path = "support/host.rs"]
 mod host;
@@ -268,10 +272,11 @@ fn revive() {
     // 這裡測的是「用一陣子後斷線」，所以先等連線夠久。
     host::settle(Duration::from_millis(5500));
 
-    let killed = std::process::Command::new("taskkill")
-        .args(["/IM", "ime-engine.exe", "/F"])
-        .output()
-        .is_ok_and(|o| o.status.success());
+    // 只結束已安裝的那個引擎。
+    let installed = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default())
+        .join("Typin")
+        .join("ime-engine.exe");
+    let killed = engine::stop_running(&installed);
     println!("結束引擎：{}", if killed { "成功" } else { "失敗" });
     host::settle(Duration::from_millis(300));
 

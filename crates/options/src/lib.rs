@@ -22,7 +22,18 @@ const USER_FOLDER: &str = "UserFolder";
 const NEIGHBOURING_KEYS: &str = "NeighbouringKeys";
 const FUZZY_SOUNDS: &str = "FuzzySounds";
 const FUZZY_PAIRS: &str = "FuzzyPairs";
+const RECONVERT_KEY: &str = "ReconvertKey";
 const TASKBAR_ICON: &str = "TaskbarIcon";
+
+/// 叫出重新轉換的快捷鍵（D9）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReconvertKey {
+    /// Win+/：Windows 自己的「輸入法重新轉換」鍵。
+    #[default]
+    WinSlash,
+    /// Ctrl+Shift+Backspace：別的工具佔用了 Win+/ 時用。
+    CtrlShiftBackspace,
+}
 
 /// 候選窗的排列方向。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -154,6 +165,28 @@ impl Options {
         Ok(key.set_u32(FUZZY_PAIRS, pairs.into())?)
     }
 
+    /// 字串值 `ReconvertKey`：`ctrl+shift+backspace`，其他都是 Win+/。
+    pub fn reconvert_key(&self) -> ReconvertKey {
+        let other = CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_string(RECONVERT_KEY))
+            .is_ok_and(|v| v.eq_ignore_ascii_case("ctrl+shift+backspace"));
+        if other {
+            ReconvertKey::CtrlShiftBackspace
+        } else {
+            ReconvertKey::WinSlash
+        }
+    }
+
+    pub fn set_reconvert_key(&self, key: ReconvertKey) -> std::io::Result<()> {
+        let value = match key {
+            ReconvertKey::WinSlash => "win+/",
+            ReconvertKey::CtrlShiftBackspace => "ctrl+shift+backspace",
+        };
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_string(RECONVERT_KEY, value)?)
+    }
+
     /// 字串值 `TaskbarIcon`：工作列圖示的款式，見 [`TaskbarIcon::id`]。圖示檔另外寫。
     pub fn taskbar_icon(&self) -> TaskbarIcon {
         CURRENT_USER
@@ -236,6 +269,12 @@ mod tests {
         assert_eq!(shell.candidate_layout(), CandidateOrientation::Horizontal);
         assert!(!shell.halfwidth_punctuation());
         assert!(shell.tone_guessing());
+
+        assert_eq!(shell.reconvert_key(), ReconvertKey::WinSlash);
+        for key in [ReconvertKey::CtrlShiftBackspace, ReconvertKey::WinSlash] {
+            options.set_reconvert_key(key).unwrap();
+            assert_eq!(shell.reconvert_key(), key);
+        }
 
         assert_eq!(shell.taskbar_icon(), TaskbarIcon::Zhuyin);
         options.set_taskbar_icon(TaskbarIcon::ToneFace).unwrap();

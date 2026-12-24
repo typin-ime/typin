@@ -8,7 +8,8 @@ use ime_tsf::{CLSID, DllCanUnloadNow, DllGetClassObject};
 use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, LPARAM, S_FALSE, S_OK, WPARAM};
 use windows::Win32::System::Com::IClassFactory;
 use windows::Win32::UI::TextServices::{
-    ITfCompositionSink, ITfKeyEventSink, ITfTextInputProcessor, ITfTextInputProcessorEx,
+    ITfCompositionSink, ITfFnReconversion, ITfFunctionProvider, ITfKeyEventSink,
+    ITfTextInputProcessor, ITfTextInputProcessorEx,
 };
 use windows_core::{GUID, IUnknown, Interface};
 
@@ -44,6 +45,21 @@ fn text_service_exposes_tsf_interfaces_and_unloads_when_released() {
     service.cast::<ITfTextInputProcessor>().unwrap();
     service.cast::<ITfTextInputProcessorEx>().unwrap();
     service.cast::<ITfCompositionSink>().unwrap();
+    // TSF 收到 Win+/ 時要這個功能，而且直接把拿到的指標當成 ITfFnReconversion 用。
+    // SAFETY: 指標都來自這個物件，離開區塊時全部釋放。
+    unsafe {
+        let provider: ITfFunctionProvider = service.cast().unwrap();
+        let function = provider
+            .GetFunction(&GUID::zeroed(), &ITfFnReconversion::IID)
+            .unwrap();
+        let reconversion = ITfFnReconversion::from_raw(function.into_raw());
+        assert_eq!(reconversion.GetDisplayName().unwrap(), "重新轉換");
+        assert!(
+            provider
+                .GetFunction(&GUID::zeroed(), &GUID::zeroed())
+                .is_err()
+        );
+    }
     let keys: ITfKeyEventSink = service.cast().unwrap();
 
     // 還沒啟用（沒有連上引擎）：所有按鍵都交還宿主。

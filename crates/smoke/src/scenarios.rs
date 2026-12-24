@@ -21,6 +21,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "Esc 不送出",
         run: esc_discards,
     },
+    Scenario {
+        name: "重新轉換",
+        run: reconverts_the_last_sent_text,
+    },
 ];
 
 fn commits_a_sentence(d: &Driver) -> Result<(), String> {
@@ -42,6 +46,36 @@ fn picks_a_candidate(d: &Driver) -> Result<(), String> {
     d.keys("2")?;
     d.expect_no_candidates()?;
     d.commit(&second)
+}
+
+/// 送出後按 Win+/：一個詞直接打開候選窗，改選後送出；一整句放回來、按 Esc 則原封不動。
+fn reconverts_the_last_sent_text(d: &Driver) -> Result<(), String> {
+    d.keys("rup wu0 wu0 fu4cp3cl3")?;
+    let sentence = "今天天氣很好";
+    d.commit(sentence)?;
+    d.reconvert()?;
+    d.expect_text(sentence)?;
+    // 真的在組字才打得開候選窗。
+    d.keys("{down}")?;
+    d.selected(1)?;
+    d.keys("{esc}{esc}")?;
+    d.expect_no_candidates()?;
+    d.expect_text(sentence)?;
+
+    d.keys("cl3")?;
+    let first = d.composing_after(sentence)?;
+    d.commit(&format!("{sentence}{first}"))?;
+    d.reconvert()?;
+    let original = d.selected(1)?.text;
+    if original != first {
+        return Err(format!(
+            "第一個候選應該是原本的 {first:?}，實際是 {original:?}"
+        ));
+    }
+    d.keys("{right}")?;
+    let second = d.selected(2)?.text;
+    d.keys("2")?;
+    d.commit(&format!("{sentence}{second}"))
 }
 
 fn esc_discards(d: &Driver) -> Result<(), String> {

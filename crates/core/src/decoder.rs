@@ -500,6 +500,17 @@ impl Lattice {
         true
     }
 
+    /// 換掉所有固定，並依最新詞庫重算一次；詞庫裡已經沒有的詞不會固定。
+    pub fn repin(&mut self, dict: &impl Dictionary, pins: Vec<Pin>) {
+        self.pins = pins;
+        self.rebuild(dict);
+    }
+
+    /// 這個網格開著哪些容錯。
+    pub fn tolerance(&self) -> Tolerance {
+        self.tolerance
+    }
+
     /// 解除從 `start` 開始、固定成 `text` 的段落。回傳是否原本固定著。
     pub fn unpin(&mut self, dict: &impl Dictionary, start: usize, text: &str) -> bool {
         let before = self.pins.len();

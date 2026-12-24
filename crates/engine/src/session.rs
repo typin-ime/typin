@@ -179,6 +179,13 @@ impl<D: Dictionary + Copy> Session<D> {
                 }
                 None => unknown(context),
             },
+            Request::Reconvert { context, before } => match self.contexts.get_mut(&context) {
+                Some(c) => {
+                    let effects = c.composer.reconvert(&before);
+                    Response::Effects(effects.into_iter().map(wire_effect).collect())
+                }
+                None => unknown(context),
+            },
             Request::Reload => {
                 self.packs.reload();
                 Response::Ok
@@ -274,6 +281,7 @@ fn wire_effect(e: ime_core::Effect) -> proto::Effect {
             ime_core::Notice::Removed(word) => proto::Notice::Removed(word),
         }),
         ime_core::Effect::Commit(text) => proto::Effect::Commit(text),
+        ime_core::Effect::Reclaim(text) => proto::Effect::Reclaim(text),
         ime_core::Effect::PassThrough => proto::Effect::PassThrough,
     }
 }

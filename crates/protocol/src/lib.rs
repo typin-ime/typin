@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -279,6 +279,8 @@ pub enum Notice {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
+    /// 重新轉換：把游標前的這段文字收進組字區，緊接著的 [`Effect::Preedit`] 取代它。
+    Reclaim(String),
     Preedit(Preedit),
     /// 候選窗開著時，每個被處理的按鍵都附上完整狀態。
     Candidates(CandidateList),
@@ -325,6 +327,13 @@ pub enum Request {
     SurroundingText {
         context: ContextId,
         text: String,
+    },
+    /// 重新轉換：把最近一次送出的那一段放回組字區。`before` 是游標前的文字，引擎用它確認那一段
+    /// 還在原處，不寫入任何檔案或紀錄。回應 [`Response::Effects`]：第一個是 [`Effect::Reclaim`]；
+    /// 沒有可以重新轉換的字時是空的。
+    Reconvert {
+        context: ContextId,
+        before: String,
     },
     /// 設定介面改了主題詞庫：請引擎重新讀取。所有連線的輸入情境都會在下一次開始組字時換上，
     /// 正在組的字不受影響。不需要輸入情境，回應 [`Response::Ok`]。
@@ -401,6 +410,7 @@ mod tag {
     pub const MODE_CHANGED: u8 = 7;
     pub const SURROUNDING_TEXT: u8 = 8;
     pub const RELOAD: u8 = 9;
+    pub const RECONVERT: u8 = 10;
 
     pub const R_HELLO: u8 = 101;
     pub const R_OK: u8 = 102;
@@ -414,6 +424,7 @@ mod tag {
     pub const E_CANDIDATES: u8 = 4;
     pub const E_HIDE_CANDIDATES: u8 = 5;
     pub const E_NOTICE: u8 = 6;
+    pub const E_RECLAIM: u8 = 7;
 }
 
 pub fn encode_request(req: &Request) -> Vec<u8> {
@@ -454,6 +465,11 @@ pub fn encode_request(req: &Request) -> Vec<u8> {
             put_u32(&mut w, *context);
             put_str(&mut w, text);
         }
+        Request::Reconvert { context, before } => {
+            w.push(tag::RECONVERT);
+            put_u32(&mut w, *context);
+            put_str(&mut w, before);
+        }
         Request::Reload => w.push(tag::RELOAD),
     }
     w
@@ -478,6 +494,10 @@ pub fn decode_request(buf: &[u8]) -> io::Result<Request> {
         tag::SURROUNDING_TEXT => Request::SurroundingText {
             context: r.u32()?,
             text: r.string()?,
+        },
+        tag::RECONVERT => Request::Reconvert {
+            context: r.u32()?,
+            before: r.string()?,
         },
         tag::RELOAD => Request::Reload,
         t => return Err(invalid_owned(format!("unknown request tag {t}"))),
@@ -597,6 +617,10 @@ fn put_effect(w: &mut Vec<u8>, e: &Effect) {
         }
         Effect::Commit(text) => {
             w.push(tag::E_COMMIT);
+            put_str(w, text);
+        }
+        Effect::Reclaim(text) => {
+            w.push(tag::E_RECLAIM);
             put_str(w, text);
         }
         Effect::PassThrough => w.push(tag::E_PASS_THROUGH),
@@ -726,6 +750,7 @@ impl Reader<'_> {
                 })
             }
             tag::E_COMMIT => Effect::Commit(self.string()?),
+            tag::E_RECLAIM => Effect::Reclaim(self.string()?),
             tag::E_PASS_THROUGH => Effect::PassThrough,
             tag::E_CANDIDATES => {
                 let n = self.u32()? as usize;
@@ -840,6 +865,10 @@ mod tests {
                 context: 3,
                 text: String::new(),
             },
+            Request::Reconvert {
+                context: 3,
+                before: "剛送出的𠀀".into(),
+            },
             Request::Reload,
             Request::TestKey { context: 1, event },
             Request::Key {
@@ -863,6 +892,7 @@ mod tests {
             Response::TestKey { accepted: true },
             Response::Effects(vec![
                 Effect::Commit("市場".into()),
+                Effect::Reclaim("市場".into()),
                 Effect::Preedit(sample_preedit()),
                 Effect::PassThrough,
                 Effect::Candidates(sample_candidates()),

@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use ime_protocol::client::{Client, Handshake, pipe_name};
 
+use crate::stop_engine;
+
 pub struct Engine {
     child: Child,
     log: PathBuf,
@@ -21,10 +23,8 @@ impl Engine {
         let log_path = out.join(format!("{host}-engine.log"));
         // 別的程式可能搶先把正常的引擎叫回來，這時我們的會立刻正常結束，再試一次。
         for _ in 0..10 {
-            // 沒有引擎在跑時 taskkill 會失敗，不要緊。
-            let _ = Command::new("taskkill")
-                .args(["/IM", "ime-engine.exe", "/F"])
-                .output();
+            // 沒有引擎在跑也不要緊。
+            stop_engine::stop_running(exe);
             let log =
                 File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
             let mut engine = Command::new(exe)

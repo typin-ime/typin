@@ -75,6 +75,7 @@ fn check(composer: &Composer<BaseDict<'_>>, effects: &[Effect]) {
                 check_candidates(list, shown);
             }
             Effect::Commit(text) => assert!(!text.is_empty(), "送出空字串"),
+            Effect::Reclaim(text) => assert!(!text.is_empty(), "收回空字串"),
             Effect::Notice(
                 Notice::Rejected(word)
                 | Notice::RejectedHere(word)

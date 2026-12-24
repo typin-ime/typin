@@ -260,6 +260,67 @@ fn surrounding_text_is_accepted_per_context_and_never_written_down() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 請引擎重新轉換游標前的 `before`。
+fn reconvert(c: &mut Client, before: &str) -> Vec<Effect> {
+    let request = Request::Reconvert {
+        context: CONTEXT,
+        before: before.into(),
+    };
+    match c.call(&request).unwrap() {
+        Response::Effects(e) => e,
+        other => panic!("unexpected response {other:?}"),
+    }
+}
+
+#[test]
+fn the_last_sent_text_is_kept_in_memory_only() {
+    let dict = test_dict();
+    let dir = std::env::temp_dir().join(unique("reconvert"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let user_dict = dir.join("user_dict.txt");
+    let start = |log: &str| {
+        let pipe = format!(r"\\.\pipe\{}", unique("engine"));
+        let output = std::fs::File::create(dir.join(log)).unwrap();
+        let child = command(&dict, &user_dict, &pipe)
+            .stdout(output.try_clone().unwrap())
+            .stderr(output)
+            .spawn()
+            .unwrap();
+        Engine { child, pipe }
+    };
+    let engine = start("first.log");
+    let mut c = engine.session();
+    assert_eq!(type_sentence(&mut c, "su3cl3g4t;3"), "你好市場");
+    // 別的連線（別的程式）拿不到。
+    assert_eq!(reconvert(&mut engine.session(), "你好市場"), []);
+
+    let effects = reconvert(&mut c, "你好市場");
+    assert_eq!(effects[0], Effect::Reclaim("你好市場".into()));
+    let Effect::Preedit(p) = &effects[1] else {
+        panic!("{effects:?}")
+    };
+    assert_eq!((p.display().as_str(), p.cursor), ("你好市場", 4));
+    assert_eq!(key(&mut c, Key::Esc)[0], Effect::Commit("你好市場".into()));
+
+    // 資料夾裡（使用者詞庫、學習紀錄、引擎輸出）沒有任何檔案提到它。
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("你好"), "{} : {text}", path.display());
+            assert!(!text.contains("市場"), "{} : {text}", path.display());
+        }
+    }
+    // 引擎重開就沒有了。
+    drop(engine);
+    let engine = start("second.log");
+    assert_eq!(reconvert(&mut engine.session(), "你好市場"), []);
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// 協定 fuzzing 在 `crates/fuzz`；這裡確認真的引擎收到亂位元組時只關掉那條連線。
 #[test]
 fn malformed_bytes_only_end_their_own_connection() {

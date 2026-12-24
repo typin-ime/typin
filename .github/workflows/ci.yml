@@ -92,13 +92,17 @@ jobs:
           if-no-files-found: ignore
 
   resources:
-    # ADR 0013：記憶體、冷啟動、每鍵延遲超過上限就失敗；數字寫在這個 job 的摘要。
+    # ADR 0013：記憶體、冷啟動超過上限，或每鍵延遲比前一個版本慢太多就失敗；數字寫在這個 job 的摘要。
+    # 每鍵延遲和同一台機器上的前一個版本比，因為 GitHub 每次分到的機器快慢差到兩倍。
     # 說明見 docs/resource-gates.md。獨立一個 job，量的時候才不會和其他測試搶 CPU。
     runs-on: windows-latest
     env:
       LEXICON_REV: 6edeee888a5f555e5f3a8dd68ecfbd299d6b8591
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 要有 HEAD^1：PR 是目標分支，push 是上一個 commit。
+          fetch-depth: 2
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: 快取基礎詞庫
@@ -115,4 +119,5 @@ jobs:
           cargo run --release -p ime-tools -- build-dict --rev $env:LEXICON_REV
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 資源閘門
-        run: cargo test --release -p ime-engine --test resources -- --ignored --nocapture
+        shell: pwsh
+        run: ./scripts/compare-latency.ps1

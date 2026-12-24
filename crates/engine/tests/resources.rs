@@ -20,6 +20,9 @@ use support::{CONTEXT, Engine, char_key, command, key, memory, percentile, type_
 const MAX_MEMORY: usize = 150_000_000;
 const MAX_KEY_P99: Duration = Duration::from_millis(3);
 const MAX_COLD_START: Duration = Duration::from_millis(500);
+/// 有設這個環境變數時每鍵 p99 只報告：CI 的機器快慢差到兩倍，改由 `scripts/compare-latency.ps1`
+/// 和同一台機器上的基準版本比。
+const P99_REPORT_ONLY: &str = "IME_P99_REPORT_ONLY";
 
 /// 引擎最多等重排 16 ms（`rerank.rs` 的 `BUDGET`），等到這麼久就是放棄了。
 const STALL: Duration = Duration::from_millis(15);
@@ -72,6 +75,7 @@ fn resources_stay_within_the_limits() {
     let stalls = rounds.iter().map(|r| r.stalls).min().unwrap();
     let (peak, private) = memory(&engine.child);
 
+    let gate_p99 = std::env::var_os(P99_REPORT_ONLY).is_none();
     let every = |show: &dyn Fn(&Latency) -> String| {
         let all: Vec<String> = rounds.iter().map(show).collect();
         format!("連續打 {ROUNDS} 輪：{}", all.join("、"))
@@ -105,8 +109,12 @@ fn resources_stay_within_the_limits() {
         Row {
             name: "每鍵 p99",
             value: ms(best.p99),
-            limit: format!("< {}", ms(MAX_KEY_P99)),
-            ok: Some(best.p99 < MAX_KEY_P99),
+            limit: if gate_p99 {
+                format!("< {}", ms(MAX_KEY_P99))
+            } else {
+                "和基準版本比".to_owned()
+            },
+            ok: gate_p99.then_some(best.p99 < MAX_KEY_P99),
             note: every(&|r| ms(r.p99)),
         },
         Row {
@@ -151,7 +159,8 @@ struct Row {
 /// 印出表格；在 GitHub Actions 上也寫進 job 的摘要。
 fn report(model_kind: &str, rows: &[Row]) {
     let mut report = format!(
-        "### 資源閘門（ADR 0013）\n\n重排模型：{model_kind}\n\n| 項目 | 量到 | 上限 | 結果 | 備註 |\n|---|---|---|---|---|\n"
+        "### 資源閘門（ADR 0013）\n\n重排模型：{model_kind}\n\nCPU：{}\n\n| 項目 | 量到 | 上限 | 結果 | 備註 |\n|---|---|---|---|---|\n",
+        cpu_name()
     );
     for Row {
         name,
@@ -178,6 +187,14 @@ fn report(model_kind: &str, rows: &[Row]) {
             .unwrap();
         writeln!(file, "{report}").unwrap();
     }
+}
+
+/// CPU 的型號；延遲要知道是哪種機器量的才看得懂。
+fn cpu_name() -> String {
+    windows_registry::LOCAL_MACHINE
+        .open(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
+        .and_then(|key| key.get_string("ProcessorNameString"))
+        .map_or_else(|_| "不明".to_owned(), |name| name.trim().to_owned())
 }
 
 /// 引擎要讀的檔案；結束時刪掉暫存的部分。

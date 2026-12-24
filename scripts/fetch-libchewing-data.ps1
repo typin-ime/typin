@@ -11,9 +11,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = 'https://codeberg.org/chewing/libchewing-data.git'
 
+# codeberg.org 偶爾回 504 或中途斷線，所以失敗時等一下再試，最多四次。
 function Invoke-Git {
-    git @args
-    if ($LASTEXITCODE -ne 0) { throw "git $args failed ($LASTEXITCODE)" }
+    foreach ($wait in 10, 30, 60, 0) {
+        git @args
+        if ($LASTEXITCODE -eq 0) { return }
+        $code = $LASTEXITCODE
+        if ($wait) {
+            Write-Warning "git $args failed ($code); retrying in $wait s"
+            Start-Sleep -Seconds $wait
+        }
+    }
+    throw "git $args failed ($code)"
 }
 
 $env:GIT_LFS_SKIP_SMUDGE = '1'

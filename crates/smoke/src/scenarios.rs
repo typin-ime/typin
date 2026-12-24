@@ -25,6 +25,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "重新轉換",
         run: reconverts_the_last_sent_text,
     },
+    Scenario {
+        name: "重新轉換選取的文字",
+        run: reconverts_text_from_elsewhere,
+    },
 ];
 
 fn commits_a_sentence(d: &Driver) -> Result<(), String> {
@@ -76,6 +80,33 @@ fn reconverts_the_last_sent_text(d: &Driver) -> Result<(), String> {
     let second = d.selected(2)?.text;
     d.keys("2")?;
     d.commit(&format!("{sentence}{second}"))
+}
+
+/// 不是自己打的文字：選一個字按 Win+/，改選後只有那個字變；按 Esc 原封不動。
+fn reconverts_text_from_elsewhere(d: &Driver) -> Result<(), String> {
+    d.paste("我去銀行開戶")?;
+    d.select(3)?;
+    d.reconvert()?;
+    let original = d.selected(1)?.text;
+    if original != "行" {
+        return Err(format!("第一個候選應該是選取的「行」，實際是 {original:?}"));
+    }
+    d.keys("{right}")?;
+    let second = d.selected(2)?.text;
+    // 讀音要照上下文是ㄏㄤˊ，不是單獨一個字時最常見的ㄒㄧㄥˊ。
+    if ["形", "型", "刑"].contains(&second.as_str()) {
+        return Err(format!("把「行」讀成ㄒㄧㄥˊ了：{second:?}"));
+    }
+    d.keys("2")?;
+    let changed = format!("我去銀{second}開戶");
+    d.commit(&changed)?;
+
+    d.select(4)?;
+    d.reconvert()?;
+    d.selected(1)?;
+    d.keys("{esc}{esc}")?;
+    d.expect_no_candidates()?;
+    d.expect_text(&changed)
 }
 
 fn esc_discards(d: &Driver) -> Result<(), String> {

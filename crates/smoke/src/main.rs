@@ -12,6 +12,8 @@
 #[cfg(windows)]
 mod driver;
 #[cfg(windows)]
+mod edit;
+#[cfg(windows)]
 mod engine;
 #[cfg(windows)]
 mod host;
@@ -40,6 +42,16 @@ fn main() {
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
 
+    // `edit` 宿主的視窗程序，由我們自己啟動。
+    if std::env::args().nth(1).as_deref() == Some(edit::COMMAND) {
+        return match edit::serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("ime-smoke: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match cli::parse(std::env::args().skip(1)).and_then(cli::execute) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

@@ -74,7 +74,10 @@ dependencies = [
  "ime-neural",
  "ime-options",
  "ime-protocol",
+ "ime-tsf",
  "memmap2",
+ "windows",
+ "windows-core",
  "windows-registry",
  "windows-sys",
 ]

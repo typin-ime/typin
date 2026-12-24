@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ime_protocol::client::{Client, Handshake, pipe_name};
-use ime_protocol::{Effect, KeyEvent, Request, Response};
+use ime_protocol::{CannotReconvert, Effect, KeyEvent, Request, Response};
 
 /// 每個文字服務實例只用一個輸入情境。
 const CONTEXT: u32 = 1;
@@ -23,6 +23,10 @@ const SPAWN_WAIT: Duration = Duration::from_secs(3);
 /// 等待引擎回應的上限；超過就把按鍵交還宿主，不讓宿主卡住。
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(50);
 
+/// 重新轉換要掃過整個詞庫替選取的文字標音，40 個字在 P 核上約 13 ms、E 核上慢兩倍以上。
+/// 它是偶爾才按一次的指令，不是打字，多等一點也不會覺得卡。
+const RECONVERT_TIMEOUT: Duration = Duration::from_millis(250);
+
 /// 連線失敗後，至少隔這麼久才再試一次。
 pub const RETRY_COOLDOWN: Duration = Duration::from_secs(5);
 
@@ -33,8 +37,20 @@ pub trait Engine {
 
 impl Engine for Client {
     fn call(&mut self, req: &Request) -> io::Result<Response> {
+        self.set_timeout(Some(match req {
+            Request::Reconvert { .. } => RECONVERT_TIMEOUT,
+            _ => CALL_TIMEOUT,
+        }));
         Client::call(self, req)
     }
+}
+
+/// 要重新轉換的文字；`selected` 是空的表示沒有選取。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Target {
+    pub before: String,
+    pub selected: String,
+    pub after: String,
 }
 
 /// 連上引擎並建立輸入情境；連不上或版本不符時回傳 `None`。
@@ -135,15 +151,27 @@ impl<E: Engine> Link<E> {
         }
     }
 
-    /// 請引擎把游標前剛送出的那一段放回組字區；空的表示沒有可以重新轉換的字。
-    pub fn reconvert(&mut self, before: String, now: Instant) -> Vec<Effect> {
+    /// 請引擎把選取的文字放回組字區，沒有選取時是游標前剛送出的那一段；不能轉時回傳原因。
+    pub fn reconvert(
+        &mut self,
+        target: Target,
+        now: Instant,
+    ) -> Result<Vec<Effect>, CannotReconvert> {
+        let Target {
+            before,
+            selected,
+            after,
+        } = target;
         let req = Request::Reconvert {
             context: CONTEXT,
             before,
+            selected,
+            after,
         };
         match self.call(&req, now) {
-            Some(Response::Effects(effects)) => effects,
-            _ => Vec::new(),
+            Some(Response::Effects(effects)) => Ok(effects),
+            Some(Response::CannotReconvert(reason)) => Err(reason),
+            _ => Err(CannotReconvert::Nothing),
         }
     }
 

@@ -8,8 +8,8 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CAPITAL, VK_CONTROL,
-    VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_NEXT, VK_OEM_1, VK_OEM_2,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY, VK_CAPITAL,
+    VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_NEXT, VK_OEM_1, VK_OEM_2,
     VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
     VK_TAB, VK_UP,
 };
@@ -93,6 +93,39 @@ pub fn press_ctrl(vk: VIRTUAL_KEY) {
         key(vk, true),
         key(VK_CONTROL, true),
     ];
+    // SAFETY: 陣列有效。
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
+/// 按住 Shift 再按一個方向鍵（選取文字）。四個事件一次送出。
+pub fn press_shift(vk: VIRTUAL_KEY) {
+    let inputs = [
+        key(VK_SHIFT, false),
+        key(vk, false),
+        key(vk, true),
+        key(VK_SHIFT, true),
+    ];
+    // SAFETY: 陣列有效。
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
+/// 直接打進 `text`，不經輸入法：等同貼上別人寫的文字，但不動使用者的剪貼簿。
+pub fn insert_text(text: &str) {
+    let inputs: Vec<INPUT> = text
+        .encode_utf16()
+        .flat_map(|unit| {
+            [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP].map(|up| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wScan: unit,
+                        dwFlags: KEYEVENTF_UNICODE | up,
+                        ..Default::default()
+                    },
+                },
+            })
+        })
+        .collect();
     // SAFETY: 陣列有效。
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
 }

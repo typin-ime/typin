@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core::BOOL;
 
-use crate::notepad;
+use crate::{edit, notepad};
 
 /// 一個開著、游標停在空白文字欄位的宿主程式。
 pub trait Host {
@@ -38,11 +38,20 @@ pub struct HostKind {
     pub open: fn() -> Result<Box<dyn Host>, String>,
 }
 
-pub const HOSTS: &[HostKind] = &[HostKind {
-    name: "notepad",
-    check: notepad::check,
-    open: notepad::open,
-}];
+pub const HOSTS: &[HostKind] = &[
+    // 支援 TSF：重新轉換走宿主的介面。
+    HostKind {
+        name: "notepad",
+        check: notepad::check,
+        open: notepad::open,
+    },
+    // 不支援 TSF：重新轉換走退路。
+    HostKind {
+        name: "edit",
+        check: edit::check,
+        open: edit::open,
+    },
+];
 
 /// 可見的最上層視窗裡第一個符合 `accept` 的。
 pub fn find_window(mut accept: impl FnMut(HWND) -> bool) -> Option<HWND> {

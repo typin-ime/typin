@@ -2,6 +2,7 @@
 //!
 //! 這個 crate 不碰任何平台 API 或 I/O，讓所有平台殼與評測基準共用同一份邏輯。
 
+mod annotate;
 pub mod composer;
 pub mod decoder;
 pub mod dict;
@@ -15,9 +16,10 @@ pub mod symbols;
 pub mod tolerance;
 pub mod user_dict;
 
+pub use annotate::{Piece, annotate, is_han};
 pub use composer::{
-    Candidate, CandidateLayout, CandidateList, Composer, Effect, Key, KeyEvent, Notice, Preedit,
-    PreeditSegment,
+    Candidate, CandidateLayout, CandidateList, CannotReconvert, Composer, Effect, Key, KeyEvent,
+    Notice, Preedit, PreeditSegment,
 };
 pub use dict::{BaseDict, Choice, DictBuilder, DictError, Dictionary, Phrase, Variant, WordId};
 pub use keyboard::{KeyResult, Splits, SyllableEditor, daqian_keys, neighbouring_keys};

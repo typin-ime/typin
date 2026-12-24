@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -282,7 +282,8 @@ pub enum Notice {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// 重新轉換：把游標前的這段文字收進組字區，緊接著的 [`Effect::Preedit`] 取代它。
+    /// 重新轉換：把選取的（沒有選取時是游標前的）這段文字收進組字區，緊接著的
+    /// [`Effect::Preedit`] 取代它。
     Reclaim(String),
     Preedit(Preedit),
     /// 候選窗開著時，每個被處理的按鍵都附上完整狀態。
@@ -331,12 +332,18 @@ pub enum Request {
         context: ContextId,
         text: String,
     },
-    /// 重新轉換：把最近一次送出的那一段放回組字區。`before` 是游標前的文字，引擎用它確認那一段
-    /// 還在原處，不寫入任何檔案或紀錄。回應 [`Response::Effects`]：第一個是 [`Effect::Reclaim`]；
-    /// 沒有可以重新轉換的字時是空的。
+    /// 重新轉換：把選取的文字 `selected` 放回組字區；空的表示沒有選取，改放回最近一次送出的
+    /// 那一段。`before` 與 `after` 是它前後（沒有選取時是游標前後）的文字，用來判斷讀音，以及
+    /// 最近送出的那一段還在不在原處。三段文字本身都不寫入任何檔案或紀錄（只有冒煙測試開的
+    /// `--trace` 會印出回應裡的組字區）；之後改選的詞和打字時一樣會學習。
+    ///
+    /// 回應 [`Response::Effects`]，第一個是 [`Effect::Reclaim`]；不能轉時是
+    /// [`Response::CannotReconvert`]。
     Reconvert {
         context: ContextId,
         before: String,
+        selected: String,
+        after: String,
     },
     /// 設定介面改了主題詞庫：請引擎重新讀取。所有連線的輸入情境都會在下一次開始組字時換上，
     /// 正在組的字不受影響。不需要輸入情境，回應 [`Response::Ok`]。
@@ -347,11 +354,31 @@ pub enum Request {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Response {
-    Hello { version: u32, engine: String },
+    Hello {
+        version: u32,
+        engine: String,
+    },
     Ok,
-    TestKey { accepted: bool },
+    TestKey {
+        accepted: bool,
+    },
     Effects(Vec<Effect>),
+    /// 不能重新轉換；組字區與宿主的文字都不變。
+    CannotReconvert(CannotReconvert),
     Error(String),
+}
+
+/// 為什麼不能重新轉換；薄殼用一句話告訴使用者。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CannotReconvert {
+    /// 沒有可以重新轉換的字。
+    Nothing,
+    /// 選取的字超過組字區的上限。
+    TooLong,
+    /// 選取的文字裡沒有中文。
+    NoChinese,
+    /// 選取範圍跨行。
+    MultipleLines,
 }
 
 // ---- 框 ----
@@ -420,6 +447,7 @@ mod tag {
     pub const R_TEST_KEY: u8 = 103;
     pub const R_EFFECTS: u8 = 104;
     pub const R_ERROR: u8 = 105;
+    pub const R_CANNOT_RECONVERT: u8 = 106;
 
     pub const E_PREEDIT: u8 = 1;
     pub const E_COMMIT: u8 = 2;
@@ -468,10 +496,17 @@ pub fn encode_request(req: &Request) -> Vec<u8> {
             put_u32(&mut w, *context);
             put_str(&mut w, text);
         }
-        Request::Reconvert { context, before } => {
+        Request::Reconvert {
+            context,
+            before,
+            selected,
+            after,
+        } => {
             w.push(tag::RECONVERT);
             put_u32(&mut w, *context);
             put_str(&mut w, before);
+            put_str(&mut w, selected);
+            put_str(&mut w, after);
         }
         Request::Reload => w.push(tag::RELOAD),
     }
@@ -501,6 +536,8 @@ pub fn decode_request(buf: &[u8]) -> io::Result<Request> {
         tag::RECONVERT => Request::Reconvert {
             context: r.u32()?,
             before: r.string()?,
+            selected: r.string()?,
+            after: r.string()?,
         },
         tag::RELOAD => Request::Reload,
         t => return Err(invalid_owned(format!("unknown request tag {t}"))),
@@ -529,6 +566,15 @@ pub fn encode_response(resp: &Response) -> Vec<u8> {
                 put_effect(&mut w, e);
             }
         }
+        Response::CannotReconvert(reason) => {
+            w.push(tag::R_CANNOT_RECONVERT);
+            w.push(match reason {
+                CannotReconvert::Nothing => 0,
+                CannotReconvert::TooLong => 1,
+                CannotReconvert::NoChinese => 2,
+                CannotReconvert::MultipleLines => 3,
+            });
+        }
         Response::Error(msg) => {
             w.push(tag::R_ERROR);
             put_str(&mut w, msg);
@@ -556,6 +602,17 @@ pub fn decode_response(buf: &[u8]) -> io::Result<Response> {
             }
             Response::Effects(effects)
         }
+        tag::R_CANNOT_RECONVERT => Response::CannotReconvert(match r.u8()? {
+            0 => CannotReconvert::Nothing,
+            1 => CannotReconvert::TooLong,
+            2 => CannotReconvert::NoChinese,
+            3 => CannotReconvert::MultipleLines,
+            v => {
+                return Err(invalid_owned(format!(
+                    "unknown reason not to reconvert {v}"
+                )));
+            }
+        }),
         tag::R_ERROR => Response::Error(r.string()?),
         t => return Err(invalid_owned(format!("unknown response tag {t}"))),
     };
@@ -874,6 +931,14 @@ mod tests {
             Request::Reconvert {
                 context: 3,
                 before: "剛送出的𠀀".into(),
+                selected: String::new(),
+                after: String::new(),
+            },
+            Request::Reconvert {
+                context: 3,
+                before: "前文".into(),
+                selected: "選取的𠀀".into(),
+                after: "\n後文".into(),
             },
             Request::Reload,
             Request::TestKey { context: 1, event },
@@ -909,6 +974,10 @@ mod tests {
                 Effect::Notice(Notice::Removed("信賞".into())),
             ]),
             Response::Effects(vec![]),
+            Response::CannotReconvert(CannotReconvert::Nothing),
+            Response::CannotReconvert(CannotReconvert::TooLong),
+            Response::CannotReconvert(CannotReconvert::NoChinese),
+            Response::CannotReconvert(CannotReconvert::MultipleLines),
             Response::Error("no such context".into()),
         ];
         for resp in resps {

@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
 use ime_options::{Options, ReconvertKey};
-use ime_protocol::{CandidateList, Effect, Notice, Preedit};
+use ime_protocol::{CandidateList, CannotReconvert, Effect, Notice, Preedit};
 use windows::Win32::Foundation::{
     E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, FALSE, LPARAM, POINT, RECT, TRUE, WPARAM,
 };
@@ -48,7 +48,7 @@ use crate::indicator::{Indicator, Look};
 use crate::keys::{
     Mode, Modifiers, ShiftTap, is_ctrl_shift_backspace, is_fullwidth_toggle, key_event,
 };
-use crate::link::Link;
+use crate::link::{Link, Target};
 use crate::mode;
 use crate::password;
 use crate::pill::Pill;
@@ -508,9 +508,7 @@ impl ITfFnReconversion_Impl for TextService_Impl {
     }
 
     fn Reconvert(&self, range: Ref<ITfRange>) -> Result<()> {
-        // SAFETY: TSF 傳入的範圍有效。
-        let context = range.as_ref().and_then(|r| unsafe { r.GetContext() }.ok());
-        self.reconvert(context.or_else(|| self.focused_context()));
+        self.reconvert(None, range.cloned());
         Ok(())
     }
 }
@@ -621,7 +619,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 return Ok(TRUE);
             }
             KeyAction::Reconvert => {
-                self.reconvert(pic.cloned());
+                self.reconvert(pic.cloned(), None);
                 return Ok(TRUE);
             }
             KeyAction::Forward(event) => event,
@@ -643,6 +641,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 service: self.to_object(),
                 context: context.clone(),
                 effects,
+                reclaim: None,
             }),
         }
         .into();
@@ -780,64 +779,146 @@ impl TextService_Impl {
         });
     }
 
-    /// 重新轉換：把游標前剛送出的那一段放回組字區；沒有就浮出小膠囊說明。
-    /// 正在組字或在密碼欄位時不做事。選取的文字還不能轉。
-    fn reconvert(&self, context: Option<ITfContext>) {
+    /// 重新轉換：把選取的文字放回組字區，沒有選取時是游標前剛送出的那一段；不能轉就浮出小膠囊
+    /// 說明原因。`given` 是宿主指定的範圍。正在組字或在密碼欄位時不做事。
+    fn reconvert(&self, context: Option<ITfContext>, given: Option<ITfRange>) {
         let Ok((client_id, false)) = with(&self.state, |s| (s.client_id, s.password)) else {
             return;
         };
         if !with(&self.composition, |c| c.is_none()).unwrap_or(false) {
             return;
         }
-        let restored = context
+        // SAFETY: TSF 傳入的範圍有效。
+        let of_range = given.as_ref().and_then(|r| unsafe { r.GetContext() }.ok());
+        let context = context.or(of_range).or_else(|| self.focused_context());
+        let place = context.map(|c| self.locate(c));
+        let result = place
             .as_ref()
-            .is_some_and(|c| self.restore_last_sent(c, client_id));
+            .ok_or(CannotReconvert::Nothing)
+            .and_then(|place| self.restore(place, given, client_id));
         settle_dropped_link(self);
         self.refresh_indicator();
-        if !restored {
-            self.announce(context, "沒有可以重新轉換的字", Vec::new());
+        if let Err(reason) = result {
+            self.announce(place.map(|p| p.typing), why_not(reason), Vec::new());
         }
     }
 
-    /// 讀游標前的文字、問引擎、把那一段寫回組字區。回傳有沒有放回來。
-    fn restore_last_sent(&self, context: &ITfContext, client_id: u32) -> bool {
-        let before = Rc::new(RefCell::new(None));
-        let read: ITfEditSession = BeforeCaretSession {
-            context: Sta(context.clone()),
-            before: Sta(Rc::clone(&before)),
+    /// `context` 的文字在哪裡、組字區要放在哪裡。
+    fn locate(&self, context: ITfContext) -> Place {
+        if let Some(parent) = surrounding::parent(&context) {
+            return Place {
+                typing: context,
+                parent: Some(parent),
+            };
         }
-        .into();
-        let run = |session: &ITfEditSession, access| {
-            let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | access);
-            // SAFETY: 在按鍵或重新轉換的回呼裡可以要求同步的編輯工作階段。
-            unsafe { context.RequestEditSession(client_id, session, flags) }
-                .is_ok_and(|hr| hr.is_ok())
+        // 宿主給的可能就是父文件；組字仍然要在按鍵用的那份暫時文件裡。
+        let typing = self.focused_context().filter(|focused| {
+            surrounding::parent(focused).is_some_and(|p| p.as_raw() == context.as_raw())
+        });
+        match typing {
+            Some(typing) => Place {
+                typing,
+                parent: Some(context),
+            },
+            None => Place {
+                typing: context,
+                parent: None,
+            },
+        }
+    }
+
+    /// 讀要轉換的文字、問引擎、放回組字區。宿主不讓寫時文件不變，當成沒有可以轉的字。
+    fn restore(
+        &self,
+        place: &Place,
+        given: Option<ITfRange>,
+        client_id: u32,
+    ) -> std::result::Result<(), CannotReconvert> {
+        let nothing = CannotReconvert::Nothing;
+        let document = place.parent.as_ref().unwrap_or(&place.typing);
+        // 範圍只能在它自己的文件裡用。SAFETY: 介面指標有效。
+        let given = given
+            .filter(|r| unsafe { r.GetContext() }.is_ok_and(|c| c.as_raw() == document.as_raw()));
+        let found = Rc::new(RefCell::new(None));
+        let read = TargetSession {
+            context: Sta(document.clone()),
+            given: Sta(given),
+            found: Sta(Rc::clone(&found)),
         };
-        if !run(&read, TF_ES_READ.0) {
-            return false;
+        if !run_now(document, client_id, read, TF_ES_READ) {
+            return Err(nothing);
         }
-        let Some(before) = before.take().filter(|b: &String| !b.is_empty()) else {
-            return false;
+        let (target, range) = found.take().ok_or(nothing)?;
+        let effects = with(&self.state, |s| s.link.reconvert(target, Instant::now()))
+            .unwrap_or(Err(nothing))?;
+        let written = match &place.parent {
+            Some(parent) => self.move_text(parent, &place.typing, effects, range, client_id),
+            None => self.write(&place.typing, effects, range, client_id),
         };
-        let effects =
-            with(&self.state, |s| s.link.reconvert(before, Instant::now())).unwrap_or_default();
-        if effects.is_empty() {
-            return false;
+        if !written {
+            // 文件沒變，引擎端也要清空才對得上。
+            let _ = with(&self.state, |s| s.link.reset(Instant::now()));
+            return Err(nothing);
         }
-        let write: ITfEditSession = EditSession {
+        Ok(())
+    }
+
+    /// 當場把 `effects` 寫進宿主；`reclaim` 是要收進組字區的範圍，見 [`Inner::reclaim`]。
+    fn write(
+        &self,
+        context: &ITfContext,
+        effects: Vec<Effect>,
+        reclaim: Option<ITfRange>,
+        client_id: u32,
+    ) -> bool {
+        let session = EditSession {
             inner: Sta(Inner {
                 service: self.to_object(),
                 context: context.clone(),
                 effects,
+                reclaim,
             }),
+        };
+        run_now(context, client_id, session, TF_ES_READWRITE)
+    }
+
+    /// 文字與組字區在不同文件的宿主（見 [`surrounding::parent`]）：在 `document` 刪掉原文，
+    /// 再到 `typing` 組字。組不了就把原文放回去。
+    fn move_text(
+        &self,
+        document: &ITfContext,
+        typing: &ITfContext,
+        mut effects: Vec<Effect>,
+        range: Option<ITfRange>,
+        client_id: u32,
+    ) -> bool {
+        let Some(at) = effects.iter().position(|e| matches!(e, Effect::Reclaim(_))) else {
+            return false;
+        };
+        let Effect::Reclaim(text) = effects.remove(at) else {
+            return false;
+        };
+        let taken = Rc::new(RefCell::new(None));
+        let take = TakeSession {
+            context: Sta(document.clone()),
+            range: Sta(range),
+            text: text.clone(),
+            taken: Sta(Rc::clone(&taken)),
+        };
+        if !run_now(document, client_id, take, TF_ES_READWRITE) {
+            return false;
         }
-        .into();
-        let restored = run(&write, TF_ES_READWRITE.0);
-        if !restored {
-            // 宿主不讓寫：文件沒變，引擎端也要清空才對得上。
-            let _ = with(&self.state, |s| s.link.reset(Instant::now()));
+        if self.write(typing, effects, None, client_id) {
+            return true;
         }
-        restored
+        if let Some(range) = taken.take() {
+            let session = PutBackSession {
+                range: Sta(range),
+                text,
+            };
+            run_now(document, client_id, session, TF_ES_READWRITE);
+        }
+        false
     }
 
     /// 焦點離開（切換視窗、分頁、欄位或輸入法）：把未送出的組字保留在原文件並結束組字、
@@ -1018,6 +1099,7 @@ impl TextService_Impl {
                     service: self.to_object(),
                     context: context.clone(),
                     effects,
+                    reclaim: None,
                 }),
                 text,
             }
@@ -1071,17 +1153,99 @@ impl ITfEditSession_Impl for SurroundingSession_Impl {
     }
 }
 
-/// 唯讀編輯工作階段：沒有選取文字時，讀取游標前的文字放進 `before`。
+/// 要重新轉換的文字與它的範圍，見 [`surrounding::target`]。
+type Found = Option<(Target, Option<ITfRange>)>;
+
+/// 唯讀編輯工作階段：讀取要重新轉換的文字，放進 `found`。
 #[implement(ITfEditSession)]
-struct BeforeCaretSession {
+struct TargetSession {
     context: Sta<ITfContext>,
-    before: Sta<Rc<RefCell<Option<String>>>>,
+    given: Sta<Option<ITfRange>>,
+    found: Sta<Rc<RefCell<Found>>>,
 }
 
-impl ITfEditSession_Impl for BeforeCaretSession_Impl {
+impl ITfEditSession_Impl for TargetSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
-        let before = surrounding::before_caret(ec, &self.context);
-        with(&self.before, |b| *b = before)
+        let found = surrounding::target(ec, &self.context, self.given.as_ref());
+        with(&self.found, |f| *f = found)
+    }
+}
+
+/// 刪掉 `text`（在 `range`，沒給就是插入點之前），把原處的空範圍放進 `taken`。
+/// 那裡已經不是這段文字時失敗，文件不變。
+#[implement(ITfEditSession)]
+struct TakeSession {
+    context: Sta<ITfContext>,
+    range: Sta<Option<ITfRange>>,
+    text: String,
+    taken: Sta<Rc<RefCell<Option<ITfRange>>>>,
+}
+
+impl ITfEditSession_Impl for TakeSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let range = text_range(ec, &self.context, self.range.as_ref(), &self.text)?;
+        // SAFETY: 在 TSF 給的編輯工作階段 `ec` 之內。
+        unsafe { range.SetText(ec, 0, &[])? };
+        with(&self.taken, |t| *t = Some(range))
+    }
+}
+
+/// 把 [`TakeSession`] 刪掉的文字放回原處。
+#[implement(ITfEditSession)]
+struct PutBackSession {
+    range: Sta<ITfRange>,
+    text: String,
+}
+
+impl ITfEditSession_Impl for PutBackSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        // SAFETY: 在 TSF 給的編輯工作階段 `ec` 之內。
+        unsafe { self.range.SetText(ec, 0, &wide(&self.text)) }
+    }
+}
+
+/// 涵蓋 `text` 的範圍：`range`，沒給就是插入點之前。那裡不是這段文字時失敗。
+fn text_range(
+    ec: u32,
+    context: &ITfContext,
+    range: Option<&ITfRange>,
+    text: &str,
+) -> Result<ITfRange> {
+    match range {
+        Some(range) => surrounding::contains_exactly(ec, range, text).then(|| range.clone()),
+        None => surrounding::range_before_caret(ec, context, text),
+    }
+    .ok_or_else(|| Error::from(E_FAIL))
+}
+
+/// 當場執行一個編輯工作階段；宿主不答應或工作階段失敗時回傳 `false`。
+fn run_now(
+    context: &ITfContext,
+    client_id: u32,
+    session: impl Into<ITfEditSession>,
+    access: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+) -> bool {
+    let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | access.0);
+    // SAFETY: 在按鍵或重新轉換的回呼裡可以要求同步的編輯工作階段。
+    unsafe { context.RequestEditSession(client_id, &session.into(), flags) }
+        .is_ok_and(|hr| hr.is_ok())
+}
+
+/// 重新轉換時，文字與組字區各在哪個情境。
+struct Place {
+    /// 組字區放這裡，之後的按鍵也是。
+    typing: ITfContext,
+    /// 文字不在 `typing` 時，它在這裡；見 [`surrounding::parent`]。
+    parent: Option<ITfContext>,
+}
+
+/// 不能重新轉換時，小膠囊上的一句話。
+fn why_not(reason: CannotReconvert) -> &'static str {
+    match reason {
+        CannotReconvert::Nothing => "沒有可以重新轉換的字",
+        CannotReconvert::TooLong => "一次最多 40 個字",
+        CannotReconvert::NoChinese => "選取的文字裡沒有中文",
+        CannotReconvert::MultipleLines => "一次只能選一行",
     }
 }
 
@@ -1115,6 +1279,7 @@ fn end_composition_async(service: &TextService_Impl, composition: ITfComposition
             service: service.to_object(),
             context: context.clone(),
             effects: vec![Effect::Preedit(Default::default())],
+            reclaim: None,
         }),
     }
     .into();
@@ -1150,6 +1315,7 @@ fn keep_composition_async(service: &TextService_Impl) -> Result<()> {
             service: service.to_object(),
             context: context.clone(),
             effects: Vec::new(),
+            reclaim: None,
         }),
         composition: Sta(composition),
     }
@@ -1179,6 +1345,8 @@ struct Inner {
     service: ComObject<TextService>,
     context: ITfContext,
     effects: Vec<Effect>,
+    /// [`Effect::Reclaim`] 要收進組字區的範圍；`None` 是插入點之前的文字。
+    reclaim: Option<ITfRange>,
 }
 
 /// 把引擎回傳的效果寫進宿主文件。
@@ -1490,12 +1658,12 @@ impl Inner {
         Ok(())
     }
 
-    /// 把游標前的 `text` 收進組字區。宿主不讓既有的文字變成組字區時，刪掉它，接著的
-    /// `show` 會在原處開始新的組字區。回傳改寫前這段文字的螢幕位置，讓非同步排版的宿主
+    /// 把 `text`（在 `self.reclaim`，沒給就是插入點之前）收進組字區。宿主不讓既有的文字變成
+    /// 組字區時，刪掉它、在原處開始新的組字區；還是不行就把
+    /// 原文放回去。回傳改寫前這段文字的螢幕位置，讓非同步排版的宿主
     /// 在同一個編輯工作階段裡仍能定位候選窗。
     fn reclaim(&self, ec: u32, text: &str) -> Result<Option<Bounds>> {
-        let range = surrounding::range_before_caret(ec, &self.context, text)
-            .ok_or_else(|| Error::from(E_FAIL))?;
+        let range = text_range(ec, &self.context, self.reclaim.as_ref(), text)?;
         // SAFETY: 在 TSF 給的編輯工作階段 `ec` 之內。
         let before = unsafe {
             let mut rect = RECT::default();
@@ -1511,14 +1679,25 @@ impl Inner {
         // SAFETY: 在 TSF 給的編輯工作階段 `ec` 之內。
         unsafe {
             let sink: ITfCompositionSink = self.service.to_interface();
-            let started = self
-                .context
-                .cast::<ITfContextComposition>()
-                .and_then(|c| c.StartComposition(ec, &range, &sink));
-            match started {
-                Ok(composition) => with(&self.service.composition, |c| *c = Some(composition))?,
-                Err(_) => range.SetText(ec, 0, &[])?,
-            }
+            let start = || {
+                self.context
+                    .cast::<ITfContextComposition>()
+                    .and_then(|c| c.StartComposition(ec, &range, &sink))
+            };
+            let composition = match start() {
+                Ok(composition) => composition,
+                Err(_) => {
+                    range.SetText(ec, 0, &[])?;
+                    match self.place_caret(ec, &range, None).and_then(|()| start()) {
+                        Ok(composition) => composition,
+                        Err(e) => {
+                            range.SetText(ec, 0, &wide(text))?;
+                            return Err(e);
+                        }
+                    }
+                }
+            };
+            with(&self.service.composition, |c| *c = Some(composition))?;
         }
         Ok(before)
     }

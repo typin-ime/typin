@@ -4,9 +4,12 @@ use std::time::{Duration, Instant};
 
 use ime_tsf::candidate::CLASS;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT;
 
 use crate::host::{Host, Uia, class, find_window, is_foreground, process_of};
-use crate::input::{has_chinese, press_win_slash, settle, steal_foreground, type_keys};
+use crate::input::{
+    has_chinese, insert_text, press_shift, press_win_slash, settle, steal_foreground, type_keys,
+};
 
 /// 等宿主反應的上限。
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -82,6 +85,23 @@ impl<'a> Driver<'a> {
             return Err("按 Win+/ 前測試視窗失去前景".into());
         }
         press_win_slash();
+        settle(QUIET);
+        Ok(())
+    }
+
+    /// 放進不是用我們的輸入法打的文字。
+    pub fn paste(&self, text: &str) -> Result<(), String> {
+        if !self.host.is_ready() {
+            return Err("放文字前測試視窗失去前景".into());
+        }
+        insert_text(text);
+        self.expect_text(text)
+    }
+
+    /// 選取這一行第 `at` 個字（從 0 開始）。
+    pub fn select(&self, at: usize) -> Result<(), String> {
+        self.keys(&format!("{{home}}{}", "{right}".repeat(at)))?;
+        press_shift(VK_RIGHT);
         settle(QUIET);
         Ok(())
     }

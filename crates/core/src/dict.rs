@@ -20,7 +20,7 @@
 
 use crate::syllable::Syllable;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// 詞庫中一個詞（文字形式）的編號。同一個詞的不同讀音共用同一個編號。
@@ -117,6 +117,12 @@ pub trait Dictionary {
 
     /// 詞的文字。
     fn word(&self, id: WordId) -> &str;
+
+    /// 含有 `chars` 任何一個字的所有詞條與讀音，順序不拘。分數是詞本身的，不含學到的偏好；
+    /// 隱藏的詞也在內，因為別人寫的文字裡一樣會有。
+    ///
+    /// 詞庫依讀音排序，由文字找讀音要掃過全部的詞；只給重新轉換這種偶爾才做一次的事用。
+    fn entries_with(&self, chars: &HashSet<char>) -> Vec<(Vec<Syllable>, Phrase<'_>)>;
 
     /// 讀成 `reading` 的 `word` 有沒有可能因為前文而加分；沒有時解碼器不必逐一問
     /// [`context_bonus`](Self::context_bonus)。
@@ -258,6 +264,10 @@ impl<'a> BaseDict<'a> {
         })
     }
 
+    fn entry_word(&self, i: usize) -> WordId {
+        WordId(u32_at(self.entries, i * ENTRY_LEN + 4))
+    }
+
     fn word_span(&self, i: usize) -> (usize, usize) {
         let base = i * WORD_LEN;
         (
@@ -330,7 +340,7 @@ impl<'a> BaseDict<'a> {
 
     fn entry(&self, i: usize) -> Phrase<'a> {
         let base = i * ENTRY_LEN;
-        let word = WordId(u32_at(self.entries, base + 4));
+        let word = self.entry_word(i);
         Phrase {
             word,
             text: self.text(word),
@@ -385,6 +395,33 @@ impl Dictionary for BaseDict<'_> {
 
     fn word(&self, id: WordId) -> &str {
         self.text(id)
+    }
+
+    fn entries_with(&self, chars: &HashSet<char>) -> Vec<(Vec<Syllable>, Phrase<'_>)> {
+        // 要掃過十幾萬個詞：常用平面的字查表，比逐字算雜湊快得多。
+        let mut common = vec![false; 0x1_0000];
+        for &c in chars {
+            if let Some(slot) = common.get_mut(c as usize) {
+                *slot = true;
+            }
+        }
+        let has = |c: char| match common.get(c as usize) {
+            Some(&found) => found,
+            None => chars.contains(&c),
+        };
+        let wanted: Vec<bool> = (0..self.word_count() as u32)
+            .map(|i| self.text(WordId(i)).chars().any(has))
+            .collect();
+        (0..self.entry_count())
+            .filter(|&i| wanted[self.entry_word(i).0 as usize])
+            .map(|i| {
+                let codes = self.entry_syllables(i);
+                (
+                    codes.filter_map(Syllable::from_code).collect(),
+                    self.entry(i),
+                )
+            })
+            .collect()
     }
 }
 

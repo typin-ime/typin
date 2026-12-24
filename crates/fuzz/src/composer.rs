@@ -44,6 +44,22 @@ pub fn composer(data: &[u8]) {
                 assert!(composer.is_empty());
             }
             Step::Surrounding(text) => composer.set_surrounding_text(&text),
+            Step::Reconvert([before, selected, after]) => {
+                let was_empty = composer.is_empty();
+                match composer.reconvert_selection(&before, &selected, &after) {
+                    Ok(effects) => {
+                        assert!(was_empty, "組字中不能重新轉換");
+                        // 使用者的文字一個字都不能變。
+                        assert_eq!(effects[0], Effect::Reclaim(selected.clone()));
+                        let Effect::Preedit(p) = &effects[1] else {
+                            panic!("收回之後要有組字區：{effects:?}");
+                        };
+                        assert_eq!(p.text(), selected);
+                        check(&composer, &effects);
+                    }
+                    Err(_) => assert_eq!(composer.is_empty(), was_empty),
+                }
+            }
             Step::PassDays(days) => user_dict.pass_days(days),
         }
     }
@@ -163,11 +179,18 @@ enum Step {
     ModeChanged,
     Reset,
     Surrounding(String),
+    /// 重新轉換選取的文字：前文、選取的文字、後文。
+    Reconvert([String; 3]),
     PassDays(u32),
 }
 
 /// 一次打很多音節時輪流打的：天、今、市、場。組字區的上限要四十幾個音節才碰得到。
 const SYLLABLES: [&str; 4] = ["wu0 ", "rup ", "g4", "t;3"];
+
+/// 別人寫好的文字，重新轉換從中取一段：有同音詞、破音字、擴充區漢字、字數與音節數不同的詞、
+/// 查不到的字與標點。
+const WRITTEN: &str = "今天天氣你好，西安的市場有一𠀀魚ＯＫ啦！適場事實他得龘abc郝橋";
+const WRITTEN_CHARS: usize = 32;
 
 const NAMED_KEYS: [Key; 14] = [
     Key::Space,
@@ -215,6 +238,7 @@ impl Input<'_> {
     /// - `0xC3 n …`：接下來 n 個位元組是周邊文字。
     /// - `0xC4 a b c`：碼點是 `abc`（大端序）的字元鍵，薄殼不會送、但協定允許。
     /// - `0xC5 n`：連續打 n 個音節（一次執行合計最多比 [`MAX_SYLLABLES`] 多一點）。
+    /// - `0xC6 b s a`：重新轉換 [`WRITTEN`] 中間的一段，前文、選取、後文各有 b、s、a 個字。
     /// - 其他：略過。
     fn step(&mut self, settings: &Settings) -> Option<Step> {
         loop {
@@ -238,6 +262,15 @@ impl Input<'_> {
                     let count = usize::from(self.byte()?).min(self.syllables_left);
                     self.syllables_left -= count;
                     return Some(Step::Syllables(count));
+                }
+                0xC6 => {
+                    let mut chars = WRITTEN.chars().cycle();
+                    let mut part = |max: usize| -> Option<String> {
+                        let count = usize::from(self.byte()?) % max;
+                        Some(chars.by_ref().take(count).collect())
+                    };
+                    let parts = [part(WRITTEN_CHARS)?, part(MAX_SYLLABLES + 2)?, part(8)?];
+                    return Some(Step::Reconvert(parts));
                 }
                 _ => (Self::plain_key(byte), 0),
             };

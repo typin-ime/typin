@@ -5,6 +5,7 @@
 
 use std::io::{self, Read, Write};
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,8 +23,19 @@ use windows_sys::Win32::System::Threading::{
 
 use crate::{Request, Response, VERSION, recv_response, send_request};
 
+static TEST_PIPE: OnceLock<String> = OnceLock::new();
+
+/// 測試用：這個程序的 [`pipe_name`] 從此改成 `name`，不會連上使用者正在用的引擎。
+#[doc(hidden)]
+pub fn use_pipe_for_tests(name: String) {
+    TEST_PIPE.set(name).expect("只能設一次");
+}
+
 /// 目前使用者工作階段的引擎 pipe 名稱。每個工作階段（同一台機器上的每次登入）一個引擎。
 pub fn pipe_name() -> String {
+    if let Some(name) = TEST_PIPE.get() {
+        return name.clone();
+    }
     format!(r"\\.\pipe\typin-engine-{}", session_id())
 }
 
@@ -118,8 +130,13 @@ impl Client {
 
     /// 設定每次請求（送出加等候回應）的時間上限；`None` 表示不限時間。
     pub fn with_timeout(mut self, timeout: Option<Duration>) -> Self {
-        self.timeout = timeout;
+        self.set_timeout(timeout);
         self
+    }
+
+    /// 同 [`with_timeout`](Self::with_timeout)，從下一個請求開始。
+    pub fn set_timeout(&mut self, timeout: Option<Duration>) {
+        self.timeout = timeout;
     }
 
     /// 送出一個請求並等回應；若設了時間上限且超時，取消未完成的 I/O 並回傳 `TimedOut`。

@@ -16,6 +16,8 @@ use crate::libchewing::RawEntry;
 use ime_core::{BaseDict, Syllable, Tone, Variant};
 use std::collections::HashMap;
 
+pub use ime_core::is_han;
+
 struct Word {
     reading: Vec<Syllable>,
     log_prob: f32,
@@ -340,16 +342,6 @@ impl G2p {
 fn same_but_neutral(a: Syllable, b: Syllable) -> bool {
     let toneless = |s: Syllable| Syllable { tone: None, ..s };
     a == b || (toneless(a) == toneless(b) && [a.tone, b.tone].contains(&Some(Tone::Neutral)))
-}
-
-/// 漢字（含擴充區與相容區）與「〇」。
-pub fn is_han(c: char) -> bool {
-    matches!(c,
-        '\u{3007}'
-        | '\u{3400}'..='\u{4DBF}'
-        | '\u{4E00}'..='\u{9FFF}'
-        | '\u{F900}'..='\u{FAFF}'
-        | '\u{20000}'..='\u{2FFFF}')
 }
 
 /// 把一行文字在非漢字處切開，回傳每段漢字。

@@ -31,7 +31,7 @@ use crate::tolerance::{self, Tolerance};
 /// bigram 的內插權重。
 const LAMBDA: f64 = 0.8;
 /// 每個詞的固定扣分（log10）：log10(0.5)。
-const WORD_PENALTY: f64 = -std::f64::consts::LOG10_2;
+pub(crate) const WORD_PENALTY: f64 = -std::f64::consts::LOG10_2;
 /// 次要讀音與罕用讀音的扣分（log10）。
 const SECONDARY_PENALTY: f64 = -0.05;
 const UNCOMMON_PENALTY: f64 = -4.95;
@@ -62,7 +62,7 @@ const MAX_TOLERATED_PER_SPAN: usize = 8;
 /// （docs/experiments/2026-12-24-omitted-tones.md）。
 const OUT_OF_ORDER_PENALTY: f64 = -1.5;
 
-fn variant_penalty(variant: Variant) -> f64 {
+pub(crate) fn variant_penalty(variant: Variant) -> f64 {
     match variant {
         Variant::Primary => 0.0,
         Variant::Secondary => SECONDARY_PENALTY,
@@ -344,6 +344,22 @@ impl Lattice {
         self
     }
 
+    /// 由已知的內容一次建好，`pins` 固定住（規則同 [`repin`](Self::repin)）。
+    pub(crate) fn from_units(
+        dict: &impl Dictionary,
+        units: Vec<Unit>,
+        pins: Vec<Pin>,
+        tolerance: Tolerance,
+    ) -> Self {
+        let mut lattice = Self::new().with_tolerance(tolerance);
+        for unit in units {
+            lattice.append(dict, unit);
+            lattice.nodes.push(Vec::new());
+        }
+        lattice.repin(dict, pins);
+        lattice
+    }
+
     /// 使用者打了 `typed`，在目前的容錯下這一格可以是哪些音節。
     fn choices_for(&self, dict: &impl Dictionary, typed: Syllable) -> Vec<Choice> {
         let mut choices = vec![if self.tolerance.tones {
@@ -439,6 +455,11 @@ impl Lattice {
     /// 每一格的音節；原樣字元的位置是空音節，查詢前先用 [`literal`](Self::literal) 排除。
     pub fn syllables(&self) -> &[Syllable] {
         &self.syllables
+    }
+
+    /// 每一格的內容。
+    pub(crate) fn units(&self) -> &[Unit] {
+        &self.units
     }
 
     /// 第 `at` 格是原樣字元時回傳它。
@@ -554,6 +575,13 @@ impl Lattice {
         }
     }
 
+    /// `[start, end)` 是不是只涵蓋某個固定段落的一部分，或跨過它的邊界：不管什麼詞都不能用，不必查。
+    fn cut_by_pin(&self, start: usize, end: usize) -> bool {
+        self.pins
+            .iter()
+            .any(|p| start < p.end() && p.start < end && (start, end) != (p.start, p.end()))
+    }
+
     fn allowed(&self, start: usize, end: usize, text: &str) -> bool {
         self.pins.iter().all(|p| p.allows(start, end, text))
     }
@@ -571,8 +599,8 @@ impl Lattice {
         self.push_unit(dict, Unit::Syllable(syllable));
     }
 
-    /// 在尾端加一格，算出以它結尾的所有詞。
-    fn push_unit(&mut self, dict: &impl Dictionary, unit: Unit) {
+    /// 在尾端加一格，還沒算以它結尾的詞。
+    fn append(&mut self, dict: &impl Dictionary, unit: Unit) {
         self.units.push(unit);
         let syllable = match unit {
             Unit::Syllable(s) => s,
@@ -584,6 +612,11 @@ impl Lattice {
             Unit::Literal(_) => Vec::new(),
         };
         self.choices.push(choices);
+    }
+
+    /// 在尾端加一格，算出以它結尾的所有詞。
+    fn push_unit(&mut self, dict: &impl Dictionary, unit: Unit) {
+        self.append(dict, unit);
         let end = self.units.len();
         if let Unit::Literal(c) = unit {
             self.push_literal(dict, c);
@@ -599,7 +632,7 @@ impl Lattice {
         }
         let mut column = Vec::new();
         for start in first..end {
-            if start > 0 && self.nodes[start].is_empty() {
+            if (start > 0 && self.nodes[start].is_empty()) || self.cut_by_pin(start, end) {
                 continue;
             }
             // 固定的詞可能排在後面，有固定段落時不能先裁掉。
@@ -648,7 +681,7 @@ impl Lattice {
             }
             if !known {
                 // 保證網格連通：查不到的音節直接以注音呈現。
-                let text = syllable.to_string();
+                let text = self.syllables[start].to_string();
                 if self.allowed(start, end, &text) {
                     let log_prob = UNKNOWN_LOG_PROB;
                     let (best, back) = best_predecessor(dict, &prevs, start, None, &[], log_prob);
@@ -1095,7 +1128,7 @@ pub(crate) fn combination_score_after(
 }
 
 /// 在 bigram 為 `after` 的前一詞之後接上一個 unigram 為 `log_prob` 的詞 `word` 的對數機率。
-fn transition(
+pub(crate) fn transition(
     dict: &impl Dictionary,
     after: BigramRange,
     word: Option<WordId>,

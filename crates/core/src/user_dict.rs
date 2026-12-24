@@ -4,7 +4,7 @@
 //! （基礎模型 → 主題詞庫 → 使用者層），被隱藏的詞則不再作為候選或首選。
 //! 檔案格式與持久化在 `ime-learn`。
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use crate::decoder::{
@@ -672,6 +672,26 @@ impl<D: Dictionary> Dictionary for LayeredDict<'_, D> {
         } else {
             self.base.word(id)
         }
+    }
+
+    fn entries_with(&self, chars: &HashSet<char>) -> Vec<(Vec<Syllable>, Phrase<'_>)> {
+        let mut out = self.base.entries_with(chars);
+        let layers = self.layers.packs.iter().chain([&self.layers.user]);
+        for (k, layer) in layers.enumerate() {
+            for (reading, texts) in &layer.added {
+                let texts = texts.iter();
+                for text in texts.filter(|t| t.chars().any(|c| chars.contains(&c))) {
+                    let phrase = Phrase {
+                        word: Self::layer_word_id(k, layer, text),
+                        text,
+                        log_prob: NOVEL_USER_SCORE,
+                        variant: Variant::Primary,
+                    };
+                    out.push((reading.clone(), phrase));
+                }
+            }
+        }
+        out
     }
 
     fn may_have_context_bonus(&self, reading: &[Syllable], word: WordId) -> bool {

@@ -37,7 +37,8 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Pin, Segment, Word, phrase_score};
+use crate::annotate::{Piece, annotate, is_han};
+use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Pin, Segment, Unit, Word, phrase_score};
 use crate::dict::Dictionary;
 use crate::english::{self, End, Judge, Reading};
 use crate::keyboard::{self, KeyResult, Splits, SyllableEditor};
@@ -273,7 +274,8 @@ impl Preedit {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// 重新轉換：把游標前的這段文字收回組字區。緊接著的 [`Effect::Preedit`] 取代它。
+    /// 重新轉換：把選取的（沒有選取時是游標前的）這段文字收回組字區。緊接著的
+    /// [`Effect::Preedit`] 取代它。
     Reclaim(String),
     /// 組字區內容。
     Preedit(Preedit),
@@ -287,6 +289,19 @@ pub enum Effect {
     Commit(String),
     /// 這個按鍵不歸輸入法處理，交還宿主。
     PassThrough,
+}
+
+/// 選取的文字為什麼不能重新轉換。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CannotReconvert {
+    /// 沒有可以重新轉換的字。
+    Nothing,
+    /// 超過 [`MAX_SYLLABLES`] 個字。
+    TooLong,
+    /// 沒有中文字。
+    NoChinese,
+    /// 選取範圍跨行；組字區只有一行。
+    MultipleLines,
 }
 
 /// 在候選窗按 Shift+Delete 的結果，附上是哪個詞。
@@ -383,6 +398,19 @@ struct Sent {
     lattice: Lattice,
     segments: Vec<Segment>,
     text: String,
+    /// 送出時緊鄰在前面的字；沒有或宿主沒提供時是 `None`。用來分辨別處同樣的字。
+    before: Option<char>,
+}
+
+impl Sent {
+    /// 前面是 `earlier` 的同樣文字會不會就是送出的那一段。
+    fn may_follow(&self, earlier: &str) -> bool {
+        match self.before {
+            Some(c) => earlier.ends_with(c),
+            // 不知道送出時前面是什麼：單獨一個字太容易剛好相同，接在別的字後面就不當成同一個。
+            None => self.lattice.len() > 1 || !earlier.ends_with(is_han),
+        }
+    }
 }
 
 /// 組字區裡是重新轉換放回來的字。
@@ -610,17 +638,142 @@ impl<D: Dictionary> Composer<D> {
         if words.is_empty() {
             return Vec::new();
         }
-        let only = (words.len() == 1).then(|| words[0].clone());
         let dict = LayeredDict::stacked(&self.dict, self.layers());
-        self.lattice = sent.lattice.clone();
-        self.lattice.repin(&dict, words);
+        let mut lattice = sent.lattice.clone();
+        lattice.repin(&dict, words);
+        self.restore(lattice, &sent.text, earlier)
+    }
+
+    /// 重新轉換選取的文字，可以是別人寫的或貼上的；`before` 與 `after` 是它前後的文字。
+    /// 放回來之後和 [`reconvert`](Self::reconvert) 一樣。不能轉時回傳原因，什麼都不變。
+    ///
+    /// 選取的是最近一次送出的那一段（或其中一部分）時用當時打的音節，否則依上下文標音。
+    pub fn reconvert_selection(
+        &mut self,
+        before: &str,
+        selected: &str,
+        after: &str,
+    ) -> Result<Vec<Effect>, CannotReconvert> {
+        if !self.is_empty() || self.picker.is_some() || selected.is_empty() {
+            return Err(CannotReconvert::Nothing);
+        }
+        if !selected.contains(is_han) {
+            return Err(CannotReconvert::NoChinese);
+        }
+        if selected.chars().count() > MAX_SYLLABLES {
+            return Err(CannotReconvert::TooLong);
+        }
+        if selected.contains(is_line_break) {
+            return Err(CannotReconvert::MultipleLines);
+        }
+        if selected.contains(|c: char| c.is_control() || matches!(c, '\u{fffc}' | '\u{fffd}')) {
+            // 圖片之類的物件不是文字，放回來就不見了。
+            return Err(CannotReconvert::Nothing);
+        }
+        let lattice = self
+            .typed_lattice(before, selected, after)
+            .unwrap_or_else(|| self.annotated_lattice(before, selected, after));
+        if lattice.pins().is_empty() {
+            return Err(CannotReconvert::Nothing);
+        }
+        let effects = self.restore(lattice, selected, before);
+        if effects.is_empty() {
+            return Err(CannotReconvert::Nothing);
+        }
+        Ok(effects)
+    }
+
+    /// 選取的文字全在最近一次送出的那一段裡時，用當時打的音節組成的網格。
+    fn typed_lattice(&self, before: &str, selected: &str, after: &str) -> Option<Lattice> {
+        let sent = self.sent.as_ref()?;
+        let around = [before, selected, after].concat();
+        let (from, to) = (before.len(), before.len() + selected.len());
+        let (at, _) = around.char_indices().find(|&(at, _)| {
+            at <= from
+                && to <= at + sent.text.len()
+                && around[at..].starts_with(&sent.text)
+                && sent.may_follow(&around[..at])
+        })?;
+        let (from, to) = (from - at, to - at);
+        let typed = sent.lattice.units();
+        let (mut units, mut pins) = (Vec::new(), Vec::new());
+        let mut pin = |typed: &[Unit], text: &str| {
+            if !matches!(typed, [Unit::Literal(_)]) {
+                pins.push(Pin {
+                    start: units.len(),
+                    syllables: typed.len(),
+                    text: text.to_owned(),
+                });
+            }
+            units.extend_from_slice(typed);
+        };
+        let (mut byte, mut unit) = (0, 0);
+        for s in &sent.segments {
+            let typed = &typed[unit..unit + s.syllables];
+            let (start, end) = (byte, byte + s.text.len());
+            (byte, unit) = (end, unit + s.syllables);
+            if end <= from || start >= to {
+                continue;
+            }
+            if from <= start && end <= to {
+                pin(typed, &s.text);
+                continue;
+            }
+            // 只選了詞的一部分：拆成單字，一字一音節才知道哪個字是哪個音節。
+            if s.text.chars().count() != s.syllables {
+                return None;
+            }
+            for ((i, c), typed) in s.text.char_indices().zip(typed) {
+                if (from..to).contains(&(start + i)) {
+                    pin(&[*typed], c.encode_utf8(&mut [0; 4]));
+                }
+            }
+        }
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
+        let lattice = Lattice::from_units(&dict, units, pins, sent.lattice.tolerance());
+        // 單字不一定能照詞裡的讀音打出來，詞庫也可能在送出之後改過。
+        (segments_text(&lattice.best()) == selected).then_some(lattice)
+    }
+
+    /// 依上下文替選取的文字標音（[`annotate`]）組成的網格。
+    fn annotated_lattice(&self, before: &str, selected: &str, after: &str) -> Lattice {
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
+        let (mut units, mut pins) = (Vec::new(), Vec::new());
+        for piece in annotate(&dict, before, selected, after) {
+            match piece {
+                Piece::Word { text, reading } => {
+                    pins.push(Pin {
+                        start: units.len(),
+                        syllables: reading.len(),
+                        text,
+                    });
+                    units.extend(reading.into_iter().map(Unit::Syllable));
+                }
+                Piece::Literal(c) => units.push(Unit::Literal(c)),
+            }
+        }
+        Lattice::from_units(&dict, units, pins, self.lattice.tolerance())
+    }
+
+    /// 把每個詞都固定好的 `lattice` 放進組字區，取代宿主裡的 `text`；`earlier` 是它前面的文字。
+    /// 拼不出 `text` 時回傳空的，什麼都不變。
+    fn restore(&mut self, lattice: Lattice, text: &str, earlier: &str) -> Vec<Effect> {
+        let words = lattice.pins().to_vec();
+        let only = (words.len() == 1).then(|| words[0].clone());
+        self.lattice = lattice;
         self.set_surrounding_text(earlier);
         self.refresh();
-        if segments_text(&self.segments) != sent.text {
+        if segments_text(&self.segments) != text {
             // 詞庫在送出之後改過，拼不回原來的字：不動使用者的文字。
             self.clear();
             return Vec::new();
         }
+        let sent = Sent {
+            lattice: self.lattice.clone(),
+            segments: self.segments.clone(),
+            text: text.to_owned(),
+            before: self.surrounding.chars().next_back(),
+        };
         self.editor = SyllableEditor::new().with_omitted_tones(self.lattice.tolerance().tones);
         self.cursor = self.lattice.len();
         self.reranker.prepare(&self.surrounding);
@@ -658,6 +811,7 @@ impl<D: Dictionary> Composer<D> {
                 lattice: self.lattice.clone(),
                 segments: self.segments.clone(),
                 text: segments_text(&self.segments),
+                before: self.surrounding.chars().next_back(),
             }
         };
         if let Some(c) = tail {
@@ -1903,6 +2057,13 @@ fn replace_run<D: Dictionary>(
         .max_by(|a, b| a.best_score().total_cmp(&b.best_score()))
 }
 
+fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
 fn segments_text(segments: &[Segment]) -> String {
     segments.iter().map(|s| s.text.as_str()).collect()
 }
@@ -2342,6 +2503,152 @@ mod tests {
         assert!(c.reconvert("你好").is_empty(), "already composing");
         c.reset();
         assert!(!c.reconvert("你好").is_empty());
+    }
+
+    /// 「重」有兩個同樣常用的讀音，「重新」念 ㄔㄨㄥˊ、「重要」念 ㄓㄨㄥˋ。
+    fn polyphone_dict_bytes() -> Vec<u8> {
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        for (text, zhuyin, score) in [
+            ("重", "ㄓㄨㄥˋ", -3.5),
+            ("重", "ㄔㄨㄥˊ", -3.5),
+            ("眾", "ㄓㄨㄥˋ", -4.0),
+            ("蟲", "ㄔㄨㄥˊ", -4.0),
+            ("新", "ㄒㄧㄣ", -3.0),
+            ("心", "ㄒㄧㄣ", -3.0),
+            ("要", "ㄧㄠˋ", -2.5),
+            ("藥", "ㄧㄠˋ", -4.0),
+            ("重新", "ㄔㄨㄥˊ ㄒㄧㄣ", -3.8),
+            ("重要", "ㄓㄨㄥˋ ㄧㄠˋ", -3.6),
+            ("很", "ㄏㄣˇ", -2.5),
+        ] {
+            b.add_phrase(text, &syl(zhuyin), score, p);
+        }
+        b.build()
+    }
+
+    #[test]
+    fn a_selected_character_is_read_the_way_its_context_reads_it() {
+        let bytes = polyphone_dict_bytes();
+        for (before, after, expected) in [("", "新", "蟲"), ("很", "要", "眾")] {
+            let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+            let effects = c.reconvert_selection(before, "重", after).unwrap();
+            assert_eq!(effects[0], Effect::Reclaim("重".into()));
+            let list = candidates(&effects).expect("candidates open right away");
+            assert_eq!(texts(list), ["重", expected]);
+        }
+    }
+
+    #[test]
+    fn a_selection_of_several_words_comes_back_unchanged() {
+        let bytes = polyphone_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        // 查不到的字、標點與英文原樣放回來。
+        let text = "很重要，重新A龘";
+        let effects = c.reconvert_selection("前文", text, "。").unwrap();
+        assert_eq!(effects[0], Effect::Reclaim(text.into()));
+        let p = preedit(&effects);
+        assert_eq!((p.text().as_str(), p.cursor), (text, 8));
+        let pinned = p.segments.iter().filter(|s| s.pinned);
+        let pinned: Vec<_> = pinned.map(|s| s.text.as_str()).collect();
+        assert_eq!(pinned, ["很", "重要", "重新"]);
+        assert!(candidates(&effects).is_none(), "more than one word");
+
+        c.key(Key::Home);
+        c.key(Key::Right);
+        c.key(Key::Down);
+        c.key(Key::Esc); // 只關候選窗
+        assert_eq!(commits(&c.key(Key::Esc)), [text], "puts the original back");
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn a_selection_can_cut_through_words() {
+        let bytes = polyphone_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        let effects = c.reconvert_selection("重", "新重", "要").unwrap();
+        let p = preedit(&effects);
+        let words: Vec<_> = p.segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(words, ["新", "重"]);
+        assert_eq!(p.cursor, 2);
+        let effects = c.key(Key::Down);
+        assert_eq!(texts(candidates(&effects).unwrap()), ["重", "眾"]);
+    }
+
+    #[test]
+    fn a_character_without_its_neutral_tone_entry_still_gets_candidates() {
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        b.add_phrase("朋友", &syl("ㄆㄥˊ ㄧㄡ˙"), -3.5, p);
+        b.add_phrase("友", &syl("ㄧㄡˇ"), -4.0, p);
+        b.add_phrase("有", &syl("ㄧㄡˇ"), -2.0, p);
+        let bytes = b.build();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        let effects = c.reconvert_selection("朋", "友", "").unwrap();
+        assert_eq!(texts(candidates(&effects).unwrap()), ["友", "有"]);
+    }
+
+    #[test]
+    fn selecting_part_of_what_was_just_sent_uses_the_typed_syllables() {
+        let bytes = polyphone_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "tj/6ul4"); // ㄔㄨㄥˊ ㄧㄠˋ
+        assert_eq!(commits(&c.key(Key::Enter)), ["重要"]);
+        // 照詞庫「重要」念 ㄓㄨㄥˋ，但剛才打的是 ㄔㄨㄥˊ。
+        let effects = c.reconvert_selection("很", "重", "要。").unwrap();
+        assert_eq!(texts(candidates(&effects).unwrap()), ["重", "蟲"]);
+        c.reset();
+        // 別處同樣的字不是剛打的。
+        let effects = c.reconvert_selection("很重要。很", "重", "").unwrap();
+        assert_eq!(texts(candidates(&effects).unwrap()), ["重", "眾"]);
+    }
+
+    #[test]
+    fn the_same_text_somewhere_else_is_read_by_its_context() {
+        let bytes = polyphone_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "5j/4"); // ㄓㄨㄥˋ
+        assert_eq!(commits(&c.key(Key::Enter)), ["重"]);
+        let effects = c.reconvert_selection("很", "重", "新").unwrap();
+        assert_eq!(texts(candidates(&effects).unwrap()), ["重", "蟲"]);
+        c.reset();
+
+        // 知道送出時前面是什麼，就只認那個地方。
+        c.set_surrounding_text("很");
+        press(&mut c, "5j/4");
+        c.key(Key::Enter);
+        let effects = c.reconvert_selection("要", "重", "新").unwrap();
+        assert_eq!(texts(candidates(&effects).unwrap()), ["重", "蟲"]);
+        c.reset();
+        let effects = c.reconvert_selection("很", "重", "新").unwrap();
+        assert_eq!(texts(candidates(&effects).unwrap()), ["重", "眾"]);
+    }
+
+    #[test]
+    fn only_chinese_text_of_one_composition_can_be_reconverted() {
+        use CannotReconvert::{MultipleLines, NoChinese, Nothing, TooLong};
+        let bytes = polyphone_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        let (long, full) = ("重".repeat(MAX_SYLLABLES + 1), "重".repeat(MAX_SYLLABLES));
+        for (selected, reason) in [
+            ("", Nothing),
+            (long.as_str(), TooLong),
+            ("abc 123，", NoChinese),
+            (&"a".repeat(MAX_SYLLABLES + 1), NoChinese),
+            ("重新\n重要", MultipleLines),
+            ("重\r新", MultipleLines),
+            ("龘", Nothing),
+            // 圖片之類的物件放進組字區再送出就不見了。
+            ("重\u{fffc}新", Nothing),
+        ] {
+            let result = c.reconvert_selection("", selected, "");
+            assert_eq!(result, Err(reason), "{selected:?}");
+            assert!(c.is_empty());
+        }
+        assert!(c.reconvert_selection("", &full, "").is_ok());
+        let composing = c.reconvert_selection("", "重", "");
+        assert_eq!(composing, Err(Nothing), "already composing");
+        assert_eq!(c.lattice.len(), MAX_SYLLABLES);
     }
 
     #[test]
@@ -4250,6 +4557,33 @@ mod tests {
         press(&mut c, "2");
         assert_eq!(c.key(Key::Enter)[0], Effect::Commit("坂本".into()));
         assert_eq!(type_text(&mut c, "1031p3"), "坂本", "a clear signal");
+    }
+
+    #[test]
+    fn reconverting_a_selection_learns_only_the_words_that_were_changed() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, user) = learning_composer(&bytes);
+        c.reconvert_selection("", "今天版本", "").unwrap();
+        assert_eq!(commits(&c.key(Key::Enter)), ["今天版本"]);
+        assert!(user.learned().is_empty(), "sent back unchanged");
+
+        c.reconvert_selection("今天", "版本", "").unwrap();
+        press(&mut c, "2");
+        assert_eq!(commits(&c.key(Key::Enter)), ["坂本"]);
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本", "a clear signal");
+    }
+
+    #[test]
+    fn words_the_user_added_or_hid_can_be_reconverted() {
+        let bytes = user_dict_fixture_bytes();
+        let (mut c, user) = learning_composer(&bytes);
+        user.add_phrase(&syl("ㄅㄢˇ ㄅㄣˇ"), "阪本");
+        user.hide_phrase(&syl("ㄅㄢˇ ㄅㄣˇ"), "版本");
+        for text in ["阪本", "版本"] {
+            let effects = c.reconvert_selection("", text, "").unwrap();
+            assert_eq!(preedit(&effects).text(), text);
+            c.reset();
+        }
     }
 
     #[test]

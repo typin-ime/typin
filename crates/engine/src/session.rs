@@ -179,10 +179,27 @@ impl<D: Dictionary + Copy> Session<D> {
                 }
                 None => unknown(context),
             },
-            Request::Reconvert { context, before } => match self.contexts.get_mut(&context) {
+            Request::Reconvert {
+                context,
+                before,
+                selected,
+                after,
+            } => match self.contexts.get_mut(&context) {
                 Some(c) => {
-                    let effects = c.composer.reconvert(&before);
-                    Response::Effects(effects.into_iter().map(wire_effect).collect())
+                    let result = if selected.is_empty() {
+                        Ok(c.composer.reconvert(&before))
+                    } else {
+                        c.composer.reconvert_selection(&before, &selected, &after)
+                    };
+                    match result {
+                        Ok(effects) if effects.is_empty() => {
+                            Response::CannotReconvert(proto::CannotReconvert::Nothing)
+                        }
+                        Ok(effects) => {
+                            Response::Effects(effects.into_iter().map(wire_effect).collect())
+                        }
+                        Err(reason) => Response::CannotReconvert(wire_reason(reason)),
+                    }
                 }
                 None => unknown(context),
             },
@@ -233,6 +250,15 @@ fn core_event(e: proto::KeyEvent) -> ime_core::KeyEvent {
         strict_keys: e.strict_keys,
         fuzzy: ime_core::FuzzySounds(e.fuzzy),
         mixed_english: e.mixed_english,
+    }
+}
+
+fn wire_reason(reason: ime_core::CannotReconvert) -> proto::CannotReconvert {
+    match reason {
+        ime_core::CannotReconvert::Nothing => proto::CannotReconvert::Nothing,
+        ime_core::CannotReconvert::TooLong => proto::CannotReconvert::TooLong,
+        ime_core::CannotReconvert::NoChinese => proto::CannotReconvert::NoChinese,
+        ime_core::CannotReconvert::MultipleLines => proto::CannotReconvert::MultipleLines,
     }
 }
 

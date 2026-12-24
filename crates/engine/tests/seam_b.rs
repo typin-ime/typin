@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use ime_core::{DictBuilder, Syllable, Variant};
 use ime_protocol::client::Client;
-use ime_protocol::{Effect, Key, KeyEvent, Notice, Request, Response, VERSION};
+use ime_protocol::{CannotReconvert, Effect, Key, KeyEvent, Notice, Request, Response, VERSION};
 use support::{
     CONTEXT, Engine, char_key, command, key, key_event, percentile, spawn, type_sentence, unique,
 };
@@ -261,15 +261,74 @@ fn surrounding_text_is_accepted_per_context_and_never_written_down() {
 }
 
 /// 請引擎重新轉換游標前的 `before`。
-fn reconvert(c: &mut Client, before: &str) -> Vec<Effect> {
+fn reconvert(c: &mut Client, before: &str) -> Result<Vec<Effect>, CannotReconvert> {
+    reconvert_selection(c, before, "", "")
+}
+
+fn reconvert_selection(
+    c: &mut Client,
+    before: &str,
+    selected: &str,
+    after: &str,
+) -> Result<Vec<Effect>, CannotReconvert> {
     let request = Request::Reconvert {
         context: CONTEXT,
         before: before.into(),
+        selected: selected.into(),
+        after: after.into(),
     };
     match c.call(&request).unwrap() {
-        Response::Effects(e) => e,
+        Response::Effects(e) => Ok(e),
+        Response::CannotReconvert(reason) => Err(reason),
         other => panic!("unexpected response {other:?}"),
     }
+}
+
+#[test]
+fn text_written_by_someone_else_can_be_reconverted() {
+    let dict = test_dict();
+    let dir = std::env::temp_dir().join(unique("reconvert-selection"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pipe = format!(r"\\.\pipe\{}", unique("engine"));
+    let output = std::fs::File::create(dir.join("engine.log")).unwrap();
+    let child = command(&dict, &dir.join("user_dict.txt"), &pipe)
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn()
+        .unwrap();
+    let engine = Engine { child, pipe };
+    let mut c = engine.session();
+    // 沒打過任何字。
+    let effects = reconvert_selection(&mut c, "你好", "市場", "你好").unwrap();
+    assert_eq!(effects[0], Effect::Reclaim("市場".into()));
+    let Effect::Preedit(p) = &effects[1] else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(p.display(), "市場");
+    assert!(p.segments.iter().all(|s| s.pinned));
+    assert_eq!(key(&mut c, Key::Enter)[0], Effect::Commit("市場".into()));
+
+    for (selected, reason) in [
+        ("hello", CannotReconvert::NoChinese),
+        ("你好\n市場", CannotReconvert::MultipleLines),
+        (&"市場".repeat(21), CannotReconvert::TooLong),
+    ] {
+        assert_eq!(reconvert_selection(&mut c, "", selected, ""), Err(reason));
+    }
+
+    // 選取的與前後的文字都不留在任何檔案裡。
+    drop(engine);
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("市場"), "{} : {text}", path.display());
+            assert!(!text.contains("你好"), "{} : {text}", path.display());
+        }
+    }
+    let _ = std::fs::remove_file(dict);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -292,9 +351,10 @@ fn the_last_sent_text_is_kept_in_memory_only() {
     let mut c = engine.session();
     assert_eq!(type_sentence(&mut c, "su3cl3g4t;3"), "你好市場");
     // 別的連線（別的程式）拿不到。
-    assert_eq!(reconvert(&mut engine.session(), "你好市場"), []);
+    let nothing = Err(CannotReconvert::Nothing);
+    assert_eq!(reconvert(&mut engine.session(), "你好市場"), nothing);
 
-    let effects = reconvert(&mut c, "你好市場");
+    let effects = reconvert(&mut c, "你好市場").unwrap();
     assert_eq!(effects[0], Effect::Reclaim("你好市場".into()));
     let Effect::Preedit(p) = &effects[1] else {
         panic!("{effects:?}")
@@ -315,7 +375,7 @@ fn the_last_sent_text_is_kept_in_memory_only() {
     // 引擎重開就沒有了。
     drop(engine);
     let engine = start("second.log");
-    assert_eq!(reconvert(&mut engine.session(), "你好市場"), []);
+    assert_eq!(reconvert(&mut engine.session(), "你好市場"), nothing);
     drop(engine);
     let _ = std::fs::remove_file(dict);
     let _ = std::fs::remove_dir_all(dir);

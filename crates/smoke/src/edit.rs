@@ -1,0 +1,256 @@
+//! 傳統的 `EDIT` 控制項：不支援 TSF 的宿主代表（很多老程式與系統對話框都用它）。
+//!
+//! 視窗由另一個 `ime-smoke edit-host` 程序開，輸入法才會像在別人的程式裡一樣被載入。文字透過
+//! 視窗標題交回來：組字中的文字不一定在 `EDIT` 裡，只有開視窗的那條執行緒問得到。
+
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::time::Duration;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Input::Ime::{
+    GCS_COMPSTR, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassW, SMTO_ABORTIFHUNG, SW_SHOW, SendMessageTimeoutW, SendMessageW,
+    SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY,
+    WM_SETFOCUS, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+};
+use windows_core::{HSTRING, w};
+
+use crate::driver::wait_until;
+use crate::host::{Host, find_window, is_foreground, process_of, title};
+
+/// 開這個視窗的子命令。
+pub const COMMAND: &str = "edit-host";
+/// 要視窗把目前的文字寫到標題上。
+const PUBLISH: u32 = WM_APP + 1;
+/// 要視窗清空欄位。
+const CLEAR: u32 = WM_APP + 2;
+const EM_GETSEL: u32 = 0xB0;
+
+struct Edit {
+    window: HWND,
+    process: Process,
+}
+
+/// 一定會收掉的視窗程序。
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub fn check() -> Result<(), String> {
+    Ok(())
+}
+
+pub fn open() -> Result<Box<dyn Host>, String> {
+    let process = std::env::current_exe()
+        .and_then(|exe| Command::new(exe).arg(COMMAND).spawn())
+        .map(Process)
+        .map_err(|e| format!("開不了 EDIT 視窗：{e}"))?;
+    let mut window = None;
+    wait_until(Duration::from_secs(5), || {
+        window = find_window(|w| process_of(w) == process.0.id());
+        window.is_some()
+    });
+    let window = window.ok_or("EDIT 視窗沒有出現")?;
+    Ok(Box::new(Edit { window, process }))
+}
+
+impl Edit {
+    fn ask(&self, message: u32) -> Result<(), String> {
+        // SAFETY: 只送訊息給自己開的視窗。
+        let answered = unsafe {
+            SendMessageTimeoutW(
+                self.window,
+                message,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                2000,
+                None,
+            )
+        };
+        if answered.0 == 0 {
+            return Err("EDIT 視窗沒有回應".into());
+        }
+        Ok(())
+    }
+}
+
+impl Host for Edit {
+    fn window(&self) -> HWND {
+        self.window
+    }
+
+    /// 視窗裡只有這個欄位，在前景時焦點就在它上面。
+    fn is_ready(&self) -> bool {
+        is_foreground(self.window)
+    }
+
+    fn text(&self) -> Result<String, String> {
+        self.ask(PUBLISH)?;
+        Ok(title(self.window))
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        self.ask(CLEAR)
+    }
+
+    fn close(mut self: Box<Self>) -> Result<(), String> {
+        // SAFETY: 只送關閉訊息給自己開的視窗。
+        unsafe {
+            let _ = PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        if wait_until(Duration::from_secs(3), || {
+            matches!(self.process.0.try_wait(), Ok(Some(_)))
+        }) {
+            Ok(())
+        } else {
+            Err("EDIT 視窗關不掉，已強制結束".into())
+        }
+    }
+}
+
+/// 視窗裡的 `EDIT`。
+static FIELD: AtomicIsize = AtomicIsize::new(0);
+
+fn field() -> HWND {
+    HWND(FIELD.load(Ordering::Relaxed) as *mut _)
+}
+
+/// 子程序的本體：開視窗、處理訊息，直到視窗關掉。
+pub fn serve() -> Result<(), String> {
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(window_proc),
+        lpszClassName: w!("TypinSmokeEdit"),
+        ..Default::default()
+    };
+    // SAFETY: 標準的視窗建立與訊息迴圈；字串都是以 NUL 結尾的常數。
+    unsafe {
+        RegisterClassW(&class);
+        let window = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class.lpszClassName,
+            w!(""),
+            WS_OVERLAPPEDWINDOW,
+            200,
+            200,
+            900,
+            200,
+            None,
+            None,
+            None,
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        let field = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("EDIT"),
+            w!(""),
+            WS_CHILD | WS_VISIBLE | WS_BORDER,
+            10,
+            10,
+            860,
+            40,
+            Some(window),
+            None,
+            None,
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        FIELD.store(field.0 as isize, Ordering::Relaxed);
+        // 欄位建好才顯示：測試一看到視窗就會開始用。
+        let _ = ShowWindow(window, SW_SHOW);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
+}
+
+extern "system" fn window_proc(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // SAFETY: 都在開視窗的那條執行緒上。
+    unsafe {
+        match msg {
+            WM_SETFOCUS => {
+                let _ = SetFocus(Some(field()));
+            }
+            PUBLISH => {
+                let _ = SetWindowTextW(window, &HSTRING::from(current_text()));
+            }
+            CLEAR => {
+                let _ = SetWindowTextW(field(), w!(""));
+            }
+            WM_DESTROY => PostQuitMessage(0),
+            _ => return DefWindowProcW(window, msg, w, l),
+        }
+    }
+    LRESULT(0)
+}
+
+/// 欄位的文字；組字中的文字還沒寫進欄位時，補在插入點。
+fn current_text() -> String {
+    let field = field();
+    let text = title(field);
+    let composition = composition(field);
+    // SAFETY: 只查詢自己的欄位；回傳值的低 16 位元是選取的開頭。
+    let caret = unsafe { SendMessageW(field, EM_GETSEL, None, None) }.0 as usize & 0xFFFF;
+    with_composition(&text, &composition, caret)
+}
+
+/// `caret` 是第幾個 UTF-16 單位。
+fn with_composition(text: &str, composition: &str, caret: usize) -> String {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let composition: Vec<u16> = composition.encode_utf16().collect();
+    let (before, after) = units.split_at(caret.min(units.len()));
+    // `EDIT` 自己把組字區畫在欄位裡時，文字已經有了：插入點在它的開頭或結尾。
+    if composition.is_empty() || before.ends_with(&composition) || after.starts_with(&composition) {
+        return text.to_owned();
+    }
+    String::from_utf16_lossy(&[before, &composition, after].concat())
+}
+
+fn composition(field: HWND) -> String {
+    let mut buf = [0u16; 256];
+    // SAFETY: 情境用完就釋放；緩衝區有效，大小以位元組計。
+    let bytes = unsafe {
+        let context = ImmGetContext(field);
+        let bytes = ImmGetCompositionStringW(
+            context,
+            GCS_COMPSTR,
+            Some(buf.as_mut_ptr().cast()),
+            size_of_val(&buf) as u32,
+        );
+        let _ = ImmReleaseContext(field, context);
+        bytes
+    };
+    String::from_utf16_lossy(&buf[..bytes.max(0) as usize / 2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_composition;
+
+    #[test]
+    fn a_composition_outside_the_field_is_shown_at_the_caret() {
+        assert_eq!(with_composition("銀帳戶", "行", 1), "銀行帳戶");
+        assert_eq!(with_composition("", "你好", 0), "你好");
+        assert_eq!(with_composition("銀行", "", 1), "銀行");
+    }
+
+    #[test]
+    fn a_composition_already_in_the_field_is_not_repeated() {
+        assert_eq!(with_composition("銀行帳戶", "行", 2), "銀行帳戶");
+        assert_eq!(with_composition("銀行帳戶", "行", 1), "銀行帳戶");
+    }
+}

@@ -180,9 +180,16 @@ fn describe(req: &ime_protocol::Request) -> String {
             "SurroundingText {{ context: {context}, text: {} 字 }}",
             text.chars().count()
         ),
-        ime_protocol::Request::Reconvert { context, before } => format!(
-            "Reconvert {{ context: {context}, before: {} 字 }}",
-            before.chars().count()
+        ime_protocol::Request::Reconvert {
+            context,
+            before,
+            selected,
+            after,
+        } => format!(
+            "Reconvert {{ context: {context}, before: {} 字, selected: {} 字, after: {} 字 }}",
+            before.chars().count(),
+            selected.chars().count(),
+            after.chars().count()
         ),
         // 逐一列出：以後新增帶有文件內容的請求時，編譯器會提醒要決定記什麼。
         ime_protocol::Request::Hello { .. }

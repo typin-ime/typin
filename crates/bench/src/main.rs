@@ -21,6 +21,8 @@
 //!   用外部模型的分數重排；多個 `--weight` 會各報一次
 //! - `rerank-latency --model <重排模型檔> [--int8] [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <名次>] [--context <字數>]... [--sentences <句數>] [--limit <字數>] [--background]`：
 //!   神經重排在打字時（每打完一個音節）的延遲
+//! - `annotate [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--show <錯例數>]`：
+//!   重新轉換時依上下文替文字標音（沒有當時打的音節），和評測句的音節比較
 //! - `score --model <重排模型檔> [--int8] --nbest <nbest.jsonl> --out <分數.jsonl>`：
 //!   用 `ime-neural` 替 N-best 打分（沒有周邊文字），輸出 `rerank` 讀的分數檔
 
@@ -33,7 +35,8 @@ use ime_bench::{
 };
 use ime_core::gold::Sentence;
 use ime_core::{
-    BaseDict, Composer, Dictionary, Effect, Key, KeyResult, Syllable, SyllableEditor, Variant,
+    BaseDict, Composer, Dictionary, Effect, Key, KeyResult, Piece, Syllable, SyllableEditor,
+    Variant, annotate,
 };
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -51,6 +54,7 @@ const USAGE: &str = "usage:
   ime-bench nbest [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <名次>] --out <nbest.jsonl>
   ime-bench rerank --nbest <nbest.jsonl> --scores <分數.jsonl> [--n <名次>] [--weight <n-gram 權重>]... [--out <結果.json>]
   ime-bench rerank-latency --model <重排模型檔> [--int8] [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <名次>] [--context <字數>]... [--sentences <句數>] [--limit <字數>] [--background]
+  ime-bench annotate [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--show <錯例數>]
   ime-bench score --model <重排模型檔> [--int8] --nbest <nbest.jsonl> --out <分數.jsonl>";
 const DEFAULT_DICT: &str = "data/base.dict";
 /// `compare` 預設只看黃金集：「不得變錯」閘門以黃金集把關（ADR 0008 再補充）。
@@ -85,6 +89,7 @@ fn main() -> ExitCode {
         Some("nbest") => nbest_export(&args[1..]),
         Some("rerank") => rerank_bench(&args[1..]),
         Some("rerank-latency") => rerank_latency_bench(&args[1..]),
+        Some("annotate") => annotate_bench(&args[1..]),
         Some("score") => neural_score(&args[1..]),
         Some("oracle") => oracle_bench(&args[1..]),
         Some("diff") => match &args[1..] {
@@ -201,6 +206,82 @@ fn compare_bench(args: &[String]) -> Result<bool, Error> {
         }
     }
     Ok(run::regressions(&a, &b).is_empty())
+}
+
+/// 重新轉換的反向標音：每一句當成別人寫的文字，標出來的音節和評測句的音節比較。
+fn annotate_bench(args: &[String]) -> Result<(), Error> {
+    let mut dict_path = DEFAULT_DICT.to_owned();
+    let mut gold: Vec<String> = Vec::new();
+    let mut show = 10usize;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?
+            .clone();
+        match flag.as_str() {
+            "--dict" => dict_path = value,
+            "--gold" => gold.push(value),
+            "--show" => show = value.parse().map_err(|_| format!("--show: {value}"))?,
+            _ => return Err(format!("unknown flag {flag}\n{USAGE}").into()),
+        }
+    }
+    // 自動標註集的音節本身就是用詞庫標的，拿來比沒有意義；預設只看人工校對的黃金集。
+    let (sentences, files) = load_sentences(&gold, &[COMPARE_GOLD])?;
+    let map = map_dict(&dict_path)?;
+    let dict = BaseDict::from_bytes(&map)?;
+
+    let (mut right, mut total, mut whole) = (0, 0, 0);
+    let mut times = Vec::with_capacity(sentences.len());
+    let mut wrong = Vec::new();
+    for s in &sentences {
+        let mut composer = Composer::new(dict);
+        let start = Instant::now();
+        // 太長或查不到的句子放不回來，仍然比較標音。
+        let _ = composer.reconvert_selection("", &s.text, "");
+        times.push(start.elapsed());
+        let pieces = annotate(&dict, "", &s.text, "");
+        let mut syllables = Vec::new();
+        for piece in &pieces {
+            match piece {
+                Piece::Word { reading, .. } => syllables.extend(reading.iter().map(Some)),
+                Piece::Literal(_) => syllables.push(None),
+            }
+        }
+        let chars = s.text.chars().zip(&syllables).zip(&s.syllables);
+        let misses: Vec<String> = chars
+            .filter(|((_, got), want)| **got != Some(*want))
+            .map(|((c, got), want)| {
+                let got = got.map_or("（查不到）".to_owned(), Syllable::to_string);
+                format!("{c} {got}（應為 {want}）")
+            })
+            .collect();
+        total += s.syllables.len();
+        right += s.syllables.len() - misses.len();
+        if misses.is_empty() {
+            whole += 1;
+        } else {
+            wrong.push(format!("{}　{}", s.text, misses.join("、")));
+        }
+    }
+    times.sort_unstable();
+    let percent = |n: usize, of: usize| 100.0 * n as f64 / of as f64;
+    println!("{} 句（{}）", sentences.len(), files.join("、"));
+    println!(
+        "音節 {right}/{total}（{:.2}%），整句 {whole}/{}（{:.2}%）",
+        percent(right, total),
+        sentences.len(),
+        percent(whole, sentences.len()),
+    );
+    println!(
+        "放回組字區每句 P50 {:.1?}、P99 {:.1?}",
+        times[times.len() / 2],
+        times[times.len() * 99 / 100]
+    );
+    for line in wrong.iter().take(show) {
+        println!("  {line}");
+    }
+    Ok(())
 }
 
 fn run_bench(args: &[String]) -> Result<(), Error> {

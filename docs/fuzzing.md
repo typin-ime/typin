@@ -4,7 +4,7 @@
 
 | Target | 輸入 | 檢查 |
 |---|---|---|
-| `composer` | 按鍵序列，穿插切換模式、重置、周邊文字與過幾天 | 不 panic；`accepts` 和實際處理一致；游標、候選與音節數都在範圍內 |
+| `composer` | 按鍵序列，穿插切換模式、重置、周邊文字、重新轉換選取的文字與過幾天 | 不 panic；`accepts` 和實際處理一致；游標、候選與音節數都在範圍內 |
 | `protocol` | IPC 位元組，當成請求、回應與一串框 | 不 panic；讀得懂的訊息重新編碼後內容相同；薄殼的版面計算不超出範圍 |
 
 本體在 `crates/fuzz`（輸入格式見 `composer.rs` 的 `Input::step`），`fuzz/` 只是 cargo-fuzz 的薄殼。

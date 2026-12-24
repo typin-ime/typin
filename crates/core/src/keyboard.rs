@@ -79,6 +79,30 @@ pub fn daqian_keys(syllable: &Syllable) -> String {
     symbols.into_iter().flatten().map(key_for).collect()
 }
 
+/// 這個鍵代表的聲調；不是聲調鍵時是 `None`。
+pub(crate) fn tone(key: char) -> Option<Tone> {
+    match daqian(key)? {
+        Symbol::Tone(t) => Some(t),
+        _ => None,
+    }
+}
+
+/// 把沒有聲調鍵的一串按鍵照聲母、介音、韻母的順序切成一段一段，每段最多一個音節，不管國語有沒有
+/// 這個音。有不是注音的鍵或聲調鍵時是 `None`。
+pub(crate) fn daqian_pieces(keys: &str) -> Option<Vec<Syllable>> {
+    let mut pieces: Vec<Syllable> = Vec::new();
+    for key in keys.chars() {
+        let symbol = daqian(key).filter(|s| !matches!(s, Symbol::Tone(_)))?;
+        match pieces.last_mut() {
+            Some(last) if !filled(last)[slot(symbol)..].contains(&true) => {
+                *last = put(*last, symbol);
+            }
+            _ => pieces.push(put(Syllable::default(), symbol)),
+        }
+    }
+    Some(pieces)
+}
+
 /// 大千配列的四排按鍵，以及每排第一個鍵的水平位置（單位是一個鍵寬）。
 const ROWS: [(&str, f32); 4] = [
     ("1234567890-", 0.0),

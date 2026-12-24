@@ -11,6 +11,7 @@ export interface Options {
   neighbouringKeys: boolean;
   fuzzySounds: boolean;
   fuzzyPairs: { sounds: [string, string]; on: boolean }[];
+  mixedEnglish: boolean;
   reconvertKey: Shortcut;
 }
 
@@ -115,6 +116,7 @@ export const api = {
   setNeighbouringKeys: (on: boolean) => invoke<void>("set_neighbouring_keys", { on }),
   setFuzzySounds: (on: boolean) => invoke<void>("set_fuzzy_sounds", { on }),
   setFuzzyPairs: (on: boolean[]) => invoke<void>("set_fuzzy_pairs", { on }),
+  setMixedEnglish: (on: boolean) => invoke<void>("set_mixed_english", { on }),
   setReconvertKey: (key: Shortcut) => invoke<void>("set_reconvert_key", { key }),
   open: (target: Target) => invoke<void>("open", { target }),
   /** 位置是實體像素；回傳視窗是否已放到最大。 */

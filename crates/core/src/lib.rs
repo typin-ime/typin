@@ -5,6 +5,7 @@
 pub mod composer;
 pub mod decoder;
 pub mod dict;
+mod english;
 pub mod gold;
 pub mod keyboard;
 pub mod learned;

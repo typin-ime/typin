@@ -25,6 +25,9 @@
 //! 鄰鍵容錯也預設開著，模糊音預設關著：打的讀音明顯不合理時，解碼器改用鄰鍵或容易混淆的音。
 //! 改過的字，候選裡仍有照打的讀音。
 //!
+//! 中英混打（預設關著）把一串還沒按聲調的按鍵記下來，拼不成注音時當成英文原樣放進組字區；
+//! 判斷的規則在 [`crate::english`]。
+//!
 //! 整句首選先由 n-gram 決定，再交給 [`Reranker`] 對照周邊文字重排。周邊文字由平台殼在開始
 //! 組字之前設定，只活到這次組字結束（送出、清空、刪空或重置）。
 //!
@@ -36,10 +39,11 @@ use std::sync::Arc;
 
 use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Pin, Segment, Word, phrase_score};
 use crate::dict::Dictionary;
-use crate::keyboard::{KeyResult, Splits, SyllableEditor};
+use crate::english::{self, End, Judge, Reading};
+use crate::keyboard::{self, KeyResult, Splits, SyllableEditor};
 use crate::learned::{Context, Learned, Observation};
 use crate::rerank::{self, NoopReranker, Reranker};
-use crate::syllable::Syllable;
+use crate::syllable::{Syllable, Tone};
 use crate::symbols::SymbolTable;
 use crate::tolerance::{FuzzySounds, Tolerance};
 use crate::user_dict::{
@@ -93,6 +97,8 @@ pub struct KeyEvent {
     pub strict_keys: bool,
     /// 使用者開著的模糊音。生效時機同 `strict_tones`。
     pub fuzzy: FuzzySounds,
+    /// 使用者打開了中英混打：中文模式下自動判斷一串按鍵是不是英文。生效時機同 `strict_tones`。
+    pub mixed_english: bool,
 }
 
 impl KeyEvent {
@@ -110,6 +116,7 @@ impl KeyEvent {
             strict_tones: false,
             strict_keys: false,
             fuzzy: FuzzySounds::NONE,
+            mixed_english: false,
         }
     }
 
@@ -249,7 +256,7 @@ pub struct Preedit {
     pub segments: Vec<PreeditSegment>,
     /// 游標位置，以音節計（0 = 最前面）。
     pub cursor: usize,
-    /// 游標處尚未完成的注音符號，例如「ㄋㄧ」。
+    /// 游標處尚未完成的注音符號，例如「ㄋㄧ」；中英混打時也可能是還沒打完的英文。
     pub pending: String,
 }
 
@@ -436,6 +443,17 @@ fn rejected_runs<D: Dictionary>(
     runs
 }
 
+/// 中英混打時還沒確定是注音還是英文的一串按鍵。
+#[derive(Debug, Default)]
+struct Run {
+    /// 照順序打的鍵，大寫是 Shift 加字母。空的表示沒有在判斷。
+    keys: String,
+    /// 第一個鍵按下時的游標。`english` 為假時，從這裡到游標的音節都是這串鍵打出來的。
+    start: usize,
+    /// 目前照英文顯示：這串鍵還沒放進網格，也不在 `editor` 裡。
+    english: bool,
+}
+
 /// 一個輸入情境的組字狀態。
 #[derive(Debug)]
 pub struct Composer<D> {
@@ -449,6 +467,9 @@ pub struct Composer<D> {
     /// 組字區之前已存在的文字；只在記憶體，組字結束就丟掉（GLOSSARY「周邊文字」）。
     surrounding: String,
     editor: SyllableEditor,
+    /// 這次組字開著中英混打。
+    mixed_english: bool,
+    run: Run,
     lattice: Lattice,
     /// 目前顯示的整句，每次網格改變後重設為首選。
     segments: Vec<Segment>,
@@ -492,6 +513,8 @@ impl<D: Dictionary> Composer<D> {
             reranker: Arc::new(NoopReranker),
             surrounding: String::new(),
             editor: SyllableEditor::new().with_omitted_tones(true),
+            mixed_english: false,
+            run: Run::default(),
             lattice: Lattice::new().with_tolerance(Tolerance::default()),
             segments: Vec::new(),
             first_choice: Vec::new(),
@@ -549,7 +572,7 @@ impl<D: Dictionary> Composer<D> {
 
     /// 組字區與正在組的音節都是空的。
     pub fn is_empty(&self) -> bool {
-        self.lattice.is_empty() && self.editor.pending().is_empty()
+        self.lattice.is_empty() && self.editor.pending().is_empty() && !self.run.english
     }
 
     /// 丟掉組字區，不送出任何文字（例如焦點離開、宿主結束組字）。
@@ -660,7 +683,9 @@ impl<D: Dictionary> Composer<D> {
     pub fn accepts(&self, event: impl Into<KeyEvent>) -> bool {
         let event = event.into();
         if let Some(n) = add_phrase_length(event) {
-            return self.editor.can_finish() || self.add_phrase_target(n).is_some();
+            return self.editor.can_finish()
+                || self.run.english
+                || self.add_phrase_target(n).is_some();
         }
         if event.ctrl || event.alt {
             return false;
@@ -700,6 +725,7 @@ impl<D: Dictionary> Composer<D> {
                 keys: !event.strict_keys,
                 fuzzy: event.fuzzy,
             });
+            self.mixed_english = event.mixed_english;
         }
         let mut effects = self.handle(event);
         if was_empty && !self.is_empty() {
@@ -720,7 +746,7 @@ impl<D: Dictionary> Composer<D> {
     /// 切換了中英模式（單按 Shift、點工作列指示器、Caps Lock）：關掉候選窗，清掉還不成音節的
     /// 注音符號，保留組字區文字；只差聲調的音節當作漏打聲調，也留在組字區。沒有東西要重畫時回傳空的。
     pub fn mode_changed(&mut self) -> Vec<Effect> {
-        let had_pending = !self.editor.pending().is_empty();
+        let had_pending = !self.editor.pending().is_empty() || self.run.english;
         let mut effects = self.finish_pending();
         self.editor.clear();
         let hid_candidates = self.picker.take().is_some();
@@ -737,7 +763,7 @@ impl<D: Dictionary> Composer<D> {
     fn handle(&mut self, event: KeyEvent) -> Vec<Effect> {
         if let Some(n) = add_phrase_length(event) {
             // 最後一個音節只差聲調時先放進組字區；那時音節不夠也吞下，不讓宿主當成快捷鍵。
-            let finished = self.editor.can_finish();
+            let finished = self.editor.can_finish() || self.run.english;
             let mut effects = self.finish_pending();
             effects.extend(match self.add_phrase_target(n) {
                 Some((syllables, text)) => self.add_user_phrase(&syllables, &text),
@@ -751,6 +777,7 @@ impl<D: Dictionary> Composer<D> {
             return vec![Effect::PassThrough];
         }
         let empty = self.is_empty() && self.picker.is_none();
+        let mixed = self.mixed_english && !event.fullwidth;
         if event.latin() {
             if let Some(c) = event.typed() {
                 let c = if event.fullwidth { to_fullwidth(c) } else { c };
@@ -770,9 +797,18 @@ impl<D: Dictionary> Composer<D> {
         } else if event.shift {
             if let Key::Char(c) = event.key {
                 if c.is_ascii_alphabetic() {
+                    if mixed {
+                        return self.latin_key(c.to_ascii_uppercase());
+                    }
                     let c = c.to_ascii_lowercase();
                     let c = if event.fullwidth { to_fullwidth(c) } else { c };
                     return self.insert_literal(c);
+                }
+                // `user@`、`foo_`、`C++`：中文標點裡沒有的符號接在英文後面。破折號不會緊接英文詞。
+                let latin_symbol = fullwidth_punctuation(c).is_none() && self.after_english_space();
+                let in_word = self.run.english && (c == '-' || fullwidth_punctuation(c).is_none());
+                if mixed && (in_word || latin_symbol) {
+                    return self.latin_key(us_shifted(c));
                 }
                 if let Some(punct) = fullwidth_punctuation(c) {
                     let punct = if event.halfwidth_punctuation {
@@ -805,8 +841,10 @@ impl<D: Dictionary> Composer<D> {
                 }
                 effects
             }
-            Key::Char(c) => self.zhuyin_key(c, empty),
-            Key::Space => self.zhuyin_key(' ', empty),
+            Key::Char(c) if mixed => self.mixed_key(c, empty),
+            Key::Space if mixed => self.mixed_key(' ', empty),
+            Key::Char(c) => self.settle_then_zhuyin_key(c, empty),
+            Key::Space => self.settle_then_zhuyin_key(' ', empty),
             _ if empty => vec![Effect::PassThrough],
             Key::Enter | Key::Left | Key::Right | Key::Home | Key::End | Key::Down | Key::Tab => {
                 // 這些鍵都不會再補聲調：正在組的音節完整的話，先當作漏打聲調放進組字區。
@@ -816,12 +854,19 @@ impl<D: Dictionary> Composer<D> {
             }
             Key::Backspace => {
                 self.erased = true;
+                if let Some(effects) = self.backspace_in_run() {
+                    return effects;
+                }
                 // 先刪未完成的注音符號，沒有時刪游標前的音節。
                 if !self.editor.backspace() && self.cursor > 0 {
                     self.cursor -= 1;
                     let dict = LayeredDict::stacked(&self.dict, self.layers());
                     self.lattice.remove(&dict, self.cursor);
                     self.refresh();
+                }
+                // 被蓋掉的符號不在畫面上，不能留在記錄裡。
+                if self.editor.pending().is_empty() && self.cursor <= self.run.start {
+                    self.run = Run::default();
                 }
                 self.end_if_empty();
                 self.snapshot()
@@ -1227,6 +1272,229 @@ impl<D: Dictionary> Composer<D> {
         }
     }
 
+    /// 中英混打的一個鍵：先記進 [`Run`]，看起來是英文就照英文顯示，不然照一般注音處理。
+    /// 聲調鍵與空白鍵結束這一串，這時才決定它是什麼。
+    fn mixed_key(&mut self, c: char, empty: bool) -> Vec<Effect> {
+        let ignored = |editor: &SyllableEditor| editor.clone().key(c) == KeyResult::Ignored;
+        let tone = keyboard::tone(c);
+        if self.run.keys.is_empty() {
+            // `Windows 7`、`x = 3`：空格後面注音用不到的鍵是數字或符號。
+            if c.is_ascii_graphic() && ignored(&self.editor) && self.after_english_space() {
+                return self.latin_key(c);
+            }
+            // 正在組的音節有一部分不在記錄裡（例如中途關掉全形）時不判斷。
+            if tone.is_some() || !self.editor.pending().is_empty() || ignored(&self.editor) {
+                return self.zhuyin_key(c, empty);
+            }
+            self.run.start = self.cursor;
+        } else if tone.is_none()
+            && !self.run.english
+            && ignored(&self.editor)
+            && !(c == '\'' && english::starts_contraction(&self.run.keys))
+        {
+            return self.zhuyin_key(c, empty);
+        }
+        if let Some(tone) = tone {
+            return self.end_run(c, tone, empty);
+        }
+        if !c.is_ascii_graphic() {
+            return self.ignore(empty);
+        }
+        self.run.keys.push(c);
+        if self.judge().shows_english(&self.run.keys) {
+            self.show_english();
+            return self.snapshot();
+        }
+        if !self.run.english {
+            return self.zhuyin_key(c, empty);
+        }
+        let mut effects = self.show_zhuyin();
+        effects.extend(self.snapshot());
+        effects
+    }
+
+    /// 游標前面是英文後的空格，而且還沒開始打下一串。
+    fn after_english_space(&self) -> bool {
+        self.run.keys.is_empty()
+            && self.editor.pending().is_empty()
+            && self.space_before(self.cursor)
+    }
+
+    fn space_before(&self, at: usize) -> bool {
+        at > 0 && self.lattice.literal(at - 1) == Some(' ')
+    }
+
+    /// 中英混打時一定是英文的字元（Shift 加字母，或注音用不到的符號）：前面還沒確定的鍵和它是
+    /// 同一個詞。
+    fn latin_key(&mut self, c: char) -> Vec<Effect> {
+        self.picker = None;
+        let mut effects = Vec::new();
+        // 漏調容錯開著時，前面可能是好幾個完整的音節（「我」後面接大寫），那就不是同一個詞。
+        // 只有一個鍵的不算：iPhone 的 i 也是 ㄛ。
+        let syllables = self.lattice.tolerance().tones
+            && self.run.keys.len() > 1
+            && !self.run.english
+            && self.judge().read(&self.run.keys, End::Finish) == Reading::Zhuyin;
+        if syllables || self.run.keys.is_empty() {
+            effects = self.finish_pending();
+            self.editor.clear();
+            self.run.start = self.cursor;
+        }
+        self.show_english();
+        self.run.keys.push(c);
+        effects.extend(self.snapshot());
+        effects
+    }
+
+    /// 以聲調鍵或空白鍵 `c` 結束這一串。
+    fn end_run(&mut self, c: char, tone: Tone, empty: bool) -> Vec<Effect> {
+        let end = match tone {
+            Tone::First => End::Space,
+            tone => End::Tone(tone),
+        };
+        let mut effects;
+        let reading = self.judge().read(&self.run.keys, end);
+        match reading {
+            Reading::Zhuyin => {
+                effects = self.show_zhuyin();
+                self.run = Run::default();
+                effects.extend(self.zhuyin_key(c, empty));
+                return effects;
+            }
+            Reading::English => {
+                self.show_english();
+                self.run.keys.push(c);
+                // 數字是同一個詞的一部分（iphone16）；空格結束這個詞。
+                effects = match end {
+                    End::Space => self.insert_run(None),
+                    _ => Vec::new(),
+                };
+            }
+            Reading::EnglishThen(at, syllable) => {
+                self.show_english();
+                effects = self.insert_run(Some((at, syllable)));
+            }
+        }
+        effects.extend(self.snapshot());
+        effects
+    }
+
+    /// 中英混打開著、正在打一串鍵時的退格：收回最後一個鍵，再重新判斷。
+    /// 不必特別處理時回傳 `None`。
+    fn backspace_in_run(&mut self) -> Option<Vec<Effect>> {
+        if self.run.keys.is_empty() {
+            return None;
+        }
+        if !self.run.english && self.lattice.tolerance().tones {
+            // 前面的音節已經放進組字區，照一般方式一個一個刪；只剩音節時就不再判斷。
+            if self.editor.pending().is_empty() {
+                self.run = Run::default();
+            } else {
+                self.run.keys.pop();
+            }
+            return None;
+        }
+        self.show_english();
+        self.run.keys.pop();
+        let effects = if self.judge().shows_english(&self.run.keys) {
+            Vec::new()
+        } else {
+            self.show_zhuyin()
+        };
+        self.end_if_empty();
+        Some([effects, self.snapshot()].concat())
+    }
+
+    /// 目前的設定與詞庫下，怎麼判斷一串按鍵。
+    fn judge(&self) -> Judge<impl Fn(&Syllable) -> Option<f64> + '_> {
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
+        let best = move |s: Syllable| {
+            let phrases = dict.phrases(&[s]);
+            phrases.iter().map(phrase_score).max_by(f64::total_cmp)
+        };
+        Judge {
+            omitted_tones: self.lattice.tolerance().tones,
+            after_space: self.space_before(self.run.start),
+            score: move |s: &Syllable| match s.tone {
+                Some(_) => best(*s),
+                None => Tone::ALL
+                    .iter()
+                    .filter_map(|&t| {
+                        best(Syllable {
+                            tone: Some(t),
+                            ..*s
+                        })
+                    })
+                    .max_by(f64::total_cmp),
+            },
+        }
+    }
+
+    /// 這串鍵改照英文顯示：收回已經當成注音放進組字區的音節。
+    fn show_english(&mut self) {
+        if std::mem::replace(&mut self.run.english, true) {
+            return;
+        }
+        self.editor.clear();
+        if self.cursor > self.run.start {
+            let dict = LayeredDict::stacked(&self.dict, self.layers());
+            while self.cursor > self.run.start {
+                self.cursor -= 1;
+                self.lattice.remove(&dict, self.cursor);
+            }
+            self.refresh();
+        }
+    }
+
+    /// 這串鍵改回注音：重新打一次。回傳因此送出的文字。
+    fn show_zhuyin(&mut self) -> Vec<Effect> {
+        if !std::mem::take(&mut self.run.english) {
+            return Vec::new();
+        }
+        let mut effects = Vec::new();
+        for c in self.run.keys.clone().chars() {
+            let before = self.editor.clone();
+            if let KeyResult::Completed(s) | KeyResult::ToneOmitted(s) = self.editor.key(c) {
+                effects.extend(self.insert_syllable(s, &before.splits(&s)));
+            }
+        }
+        effects
+    }
+
+    /// 把照英文顯示的這串鍵放進組字區，結束這一串。`then` 是英文到哪裡為止，以及後面的音節。
+    fn insert_run(&mut self, then: Option<(usize, Syllable)>) -> Vec<Effect> {
+        let keys = std::mem::take(&mut self.run).keys;
+        let english = then.map_or(keys.as_str(), |(at, _)| &keys[..at]);
+        let mut effects = Vec::new();
+        for c in english.chars() {
+            let dict = LayeredDict::stacked(&self.dict, self.layers());
+            self.lattice.insert_literal(&dict, self.cursor, c);
+            self.cursor += 1;
+            if self.lattice.len() > MAX_SYLLABLES {
+                self.refresh();
+                effects.push(self.commit_first_segment());
+            }
+        }
+        match then {
+            Some((_, syllable)) => {
+                effects.extend(self.insert_syllable(syllable, &Splits::default()));
+            }
+            None => self.refresh(),
+        }
+        effects
+    }
+
+    /// 中英混打沒開，或剛切到全形：還照英文顯示的先放進組字區。
+    fn settle_then_zhuyin_key(&mut self, c: char, empty: bool) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if self.run.english {
+            effects = self.insert_run(None);
+        }
+        self.run = Run::default();
+        effects.extend(self.zhuyin_key(c, empty));
+        effects
+    }
+
     fn zhuyin_key(&mut self, c: char, empty: bool) -> Vec<Effect> {
         let before = self.editor.clone();
         match self.editor.key(c) {
@@ -1256,7 +1524,20 @@ impl<D: Dictionary> Composer<D> {
     }
 
     /// 不會再補聲調了，正在組的音節卻還沒打聲調：當作漏打聲調放進組字區。
+    /// 中英混打時，這一串是英文的話原樣放進組字區。
     fn finish_pending(&mut self) -> Vec<Effect> {
+        if !self.run.keys.is_empty() {
+            let reading = self.judge().read(&self.run.keys, End::Finish);
+            // 已經照英文顯示的，就送出看到的樣子。
+            if reading != Reading::Zhuyin || self.run.english {
+                self.show_english();
+                return self.insert_run(match reading {
+                    Reading::EnglishThen(at, syllable) => Some((at, syllable)),
+                    Reading::English | Reading::Zhuyin => None,
+                });
+            }
+            self.run = Run::default();
+        }
         let before = self.editor.clone();
         match self.editor.finish() {
             Some(syllable) => self.insert_syllable(syllable, &before.splits(&syllable)),
@@ -1404,6 +1685,11 @@ impl<D: Dictionary> Composer<D> {
         let dict = LayeredDict::stacked(&self.dict, self.layers());
         self.lattice.drain_front(&dict, first.syllables);
         self.cursor = self.cursor.saturating_sub(first.syllables);
+        match self.run.start.checked_sub(first.syllables) {
+            Some(start) => self.run.start = start,
+            // 這串鍵打的音節送出了一部分，已經收不回來：不再判斷。
+            None => self.run = Run::default(),
+        }
         self.refresh();
         Effect::Commit(first.text)
     }
@@ -1420,6 +1706,7 @@ impl<D: Dictionary> Composer<D> {
 
     fn clear(&mut self) {
         self.editor.clear();
+        self.run = Run::default();
         self.lattice.clear();
         self.segments.clear();
         self.first_choice.clear();
@@ -1563,7 +1850,9 @@ impl<D: Dictionary> Composer<D> {
         let mut effects = vec![Effect::Preedit(Preedit {
             segments,
             cursor: self.cursor,
-            pending: if pending.is_empty() {
+            pending: if self.run.english {
+                self.run.keys.clone()
+            } else if pending.is_empty() {
                 String::new()
             } else {
                 pending.to_string()
@@ -4535,6 +4824,311 @@ mod tests {
         // 「市」是學到的，只有保留它的句子會交給重排器；有交的話第一句就是首選。
         for (_, texts) in &fake.seen.lock().unwrap()[calls..] {
             assert_eq!(texts[0], "你市");
+        }
+    }
+
+    // ---- 中英混打 ----
+
+    /// 常見字的真實讀音；另有「剋」「唷」這種和英文撞鍵的字。
+    fn mixed_dict_bytes() -> Vec<u8> {
+        let mut b = DictBuilder::new();
+        for (text, zhuyin, score) in [
+            ("我", "ㄨㄛˇ", -2.0),
+            ("的", "ㄉㄜ˙", -1.2),
+            ("你", "ㄋㄧˇ", -2.5),
+            ("以", "ㄧˇ", -2.9),
+            ("好", "ㄏㄠˇ", -2.4),
+            ("新", "ㄒㄧㄣ", -3.0),
+            ("因", "ㄧㄣ", -3.0),
+            ("開", "ㄎㄞ", -3.0),
+            ("果", "ㄍㄨㄛˇ", -3.8),
+            ("用", "ㄩㄥˋ", -2.6),
+            ("壞", "ㄏㄨㄞˋ", -3.5),
+            ("了", "ㄌㄜ˙", -1.5),
+            ("運", "ㄩㄣˋ", -3.5),
+            ("誰", "ㄕㄟˊ", -3.2),
+            ("看", "ㄎㄢˋ", -2.8),
+            ("今天", "ㄐㄧㄣ ㄊㄧㄢ", -3.2),
+            ("天氣", "ㄊㄧㄢ ㄑㄧˋ", -3.9),
+            ("很", "ㄏㄣˇ", -2.7),
+            ("妮", "ㄋㄧ", -5.0),
+        ] {
+            b.add_phrase(text, &syl(zhuyin), score, Variant::Primary);
+        }
+        b.build()
+    }
+
+    /// 照使用者按的鍵打：大寫是 Shift 加字母。預設的設定（不自動補聲調），打開中英混打。
+    fn mixed_event(c: char) -> KeyEvent {
+        KeyEvent {
+            shift: c.is_ascii_uppercase(),
+            strict_tones: true,
+            mixed_english: true,
+            ..KeyEvent::plain(match c {
+                ' ' => Key::Space,
+                '\n' => Key::Enter,
+                '\u{8}' => Key::Backspace,
+                c => Key::Char(c.to_ascii_lowercase()),
+            })
+        }
+    }
+
+    /// 打 `keys` 再按 Enter，回傳送出的文字；`tones` 是自動補聲調。
+    fn type_mixed_with(tones: bool, keys: &str) -> String {
+        let bytes = mixed_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        let mut sent = String::new();
+        for key in keys.chars().chain(['\n']) {
+            let event = KeyEvent {
+                strict_tones: !tones,
+                ..mixed_event(key)
+            };
+            let accepted = c.accepts(event);
+            let effects = c.key(event);
+            assert_eq!(accepted, !effects.contains(&Effect::PassThrough), "{keys}");
+            for e in effects {
+                if let Effect::Commit(t) = e {
+                    sent.push_str(&t);
+                }
+            }
+        }
+        sent
+    }
+
+    fn type_mixed(keys: &str) -> String {
+        type_mixed_with(false, keys)
+    }
+
+    #[test]
+    fn common_english_is_kept_as_typed_without_switching_modes() {
+        for text in [
+            "iPhone",
+            "iphone",
+            "hello",
+            "the",
+            "you",
+            "is",
+            "cat",
+            "email",
+            "google",
+            "NBA",
+            "YouTube",
+            "Jason",
+            "hello world",
+            "let me check",
+            "don't",
+            "hello, world",
+            "github.com",
+            "README.md",
+            "USB3",
+            "iphone16",
+            "getElementById",
+            "kubectl",
+            "println",
+        ] {
+            assert_eq!(type_mixed(text), text);
+        }
+    }
+
+    #[test]
+    fn english_right_before_or_after_chinese_needs_no_space() {
+        for (keys, text) in [
+            ("iPhoneji3", "iPhone我"),
+            ("iphoneji3", "iphone我"),
+            ("iphonesu3", "iphone你"),
+            ("iPhonecj94xk7", "iPhone壞了"),
+            ("appd9 ", "app開"),
+            ("googleji3", "google我"),
+            ("jobji3", "job我"),
+            ("dogji3", "dog我"),
+            ("Aji3", "A我"),
+            ("NBAcp3", "NBA很"),
+            ("kubectlji3", "kubectl我"),
+            ("ji3m/4iPhone", "我用iPhone"),
+            ("ji32k7iphone cj94xk7", "我的iphone 壞了"),
+        ] {
+            assert_eq!(type_mixed(keys), text, "{keys}");
+        }
+    }
+
+    #[test]
+    fn zhuyin_stays_zhuyin_with_mixed_english_on() {
+        for (keys, text) in [
+            ("su3cl3", "你好"),
+            ("rup wu0 wu0 fu4cp3cl3", "今天天氣很好"),
+            // 和英文撞鍵的音節：up、mp4、go6。
+            ("up ", "因"),
+            ("mp4", "運"),
+            ("go6", "誰"),
+            ("vup ", "新"),
+            // 改了一個符號、倒著打。
+            ("wsu3", "你"),
+            ("us3", "你"),
+            ("ij3", "我"),
+            ("ije3", "果"),
+        ] {
+            assert_eq!(type_mixed(keys), text, "{keys}");
+        }
+    }
+
+    #[test]
+    fn mixed_english_works_with_tone_guessing_on() {
+        for (keys, text) in [
+            ("iPhone", "iPhone"),
+            ("hello world", "hello world"),
+            ("iphoneji3", "iphone我"),
+            ("ji3m/4iPhone", "我用iPhone"),
+            // 沒打聲調的注音仍是注音，包括剛好拼成英文字的。
+            ("sucl", "你好"),
+            ("ji2ksucl", "我的你好"),
+            ("go", "誰"),
+            ("god0", "誰看"),
+            // 大寫字母前面是完整的音節，不是同一個詞。
+            ("jiA", "我A"),
+        ] {
+            assert_eq!(type_mixed_with(true, keys), text, "{keys}");
+        }
+    }
+
+    #[test]
+    fn mixed_english_is_off_by_default() {
+        let bytes = mixed_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        let mut plain = |keys: &str| -> Vec<Effect> {
+            let events = keys.chars().map(|k| KeyEvent {
+                mixed_english: false,
+                ..mixed_event(k)
+            });
+            events.flat_map(|e| c.key(e)).collect()
+        };
+        let effects = plain("the");
+        let Some(Effect::Preedit(p)) = effects.last() else {
+            panic!("{effects:?}")
+        };
+        assert_eq!(p.pending, "ㄍ");
+        // Shift 加字母仍是小寫英文。
+        let effects = plain("\u{8}A\n");
+        assert!(effects.contains(&Effect::Commit("a".into())), "{effects:?}");
+    }
+
+    #[test]
+    fn english_is_shown_while_typing_and_can_be_erased() {
+        let bytes = mixed_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        let mut pending = |key: char| preedit(&c.key(mixed_event(key))).pending.clone();
+        let shown: Vec<String> = "hello".chars().map(&mut pending).collect();
+        assert_eq!(shown.last().unwrap(), "hello");
+        assert_eq!(pending('\u{8}'), "hell");
+        assert_eq!(pending('\u{8}'), "ㄍㄠ", "看不出是英文時照注音顯示");
+        for _ in 0..3 {
+            pending('\u{8}');
+        }
+        assert!(c.is_empty());
+        // 游標在句中也一樣，前後的字不動。
+        for k in "su3cl3".chars() {
+            c.key(mixed_event(k));
+        }
+        c.key(Key::Left);
+        for k in "iPhone".chars() {
+            c.key(mixed_event(k));
+        }
+        assert_eq!(
+            c.key(mixed_event('\n'))[0],
+            Effect::Commit("你iPhone好".into())
+        );
+    }
+
+    #[test]
+    fn unfinished_english_is_kept_by_punctuation_arrows_and_mode_changes() {
+        let bytes = mixed_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        let hello = |c: &mut Composer<BaseDict<'_>>| {
+            for k in "hello".chars() {
+                c.key(mixed_event(k));
+            }
+        };
+        hello(&mut c);
+        let comma = KeyEvent {
+            shift: true,
+            ..mixed_event(',')
+        };
+        assert_eq!(c.key(comma)[0], Effect::Commit("hello，".into()));
+        hello(&mut c);
+        assert_eq!(preedit(&c.key(Key::Left)).text(), "hello");
+        c.reset();
+        hello(&mut c);
+        assert_eq!(preedit(&c.mode_changed()).text(), "hello");
+        c.reset();
+        hello(&mut c);
+        c.key(Key::Esc);
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn numbers_after_a_space_stay_numbers() {
+        for tones in [false, true] {
+            for text in [
+                "Windows 7",
+                "Windows 11",
+                "iPhone 16",
+                "iPhone 16 Pro",
+                "iPhone 30 ",
+                "Python 3.14",
+                "x = 3",
+            ] {
+                let keys = text.replace('x', "X");
+                assert_eq!(type_mixed_with(tones, &keys), keys);
+            }
+        }
+        for (keys, text) in [
+            ("iPhone 16ji3", "iPhone 16我"),
+            ("iPhone 7su3", "iPhone 7你"),
+            ("iPhone 30ji3", "iPhone 30我"),
+            // 空格後面拼得成字的仍是注音。
+            ("iPhone 2k7", "iPhone 的"),
+            ("iPhone d9 ", "iPhone 開"),
+        ] {
+            assert_eq!(type_mixed(keys), text, "{keys}");
+        }
+        // 前面不是空格時，單獨的聲調鍵照舊沒有作用。
+        assert_eq!(type_mixed("ji37"), "我");
+    }
+
+    #[test]
+    fn shifted_symbols_without_chinese_punctuation_belong_to_the_english_word() {
+        let bytes = mixed_dict_bytes();
+        for (keys, text) in [
+            (&["user", "2", "gmail.com"][..], "user@gmail.com"),
+            (&["hello", "-", "world"][..], "hello_world"),
+            (&["C", "=", "", "=", ""][..], "C++"),
+            (&["ji3", "2", "ji3"][..], "我我"),
+        ] {
+            let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+            for (i, part) in keys.iter().enumerate() {
+                for k in part.chars() {
+                    c.key(KeyEvent {
+                        shift: i % 2 == 1 || k.is_ascii_uppercase(),
+                        ..mixed_event(k)
+                    });
+                }
+            }
+            assert_eq!(c.key(mixed_event('\n'))[0], Effect::Commit(text.into()));
+        }
+    }
+
+    #[test]
+    fn erased_symbols_do_not_come_back_as_english() {
+        // ㄋ 蓋掉 ㄊ，退格後什麼都不剩。
+        assert_eq!(type_mixed_with(true, "ws\u{8}A"), "A");
+        assert_eq!(type_mixed_with(true, "ji3ws\u{8}A"), "我A");
+        assert_eq!(type_mixed("ws\u{8}\u{8}A"), "A");
+    }
+
+    #[test]
+    fn long_english_overflows_without_losing_letters() {
+        for tones in [false, true] {
+            let text = "hello ".repeat(12);
+            assert_eq!(type_mixed_with(tones, &text), text);
         }
     }
 }

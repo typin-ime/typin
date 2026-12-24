@@ -108,6 +108,8 @@ struct State {
     strict_keys: bool,
     /// 開著的模糊音，一組一個位元；和半形標點同時重讀。
     fuzzy: u8,
+    /// 打開了中英混打；和半形標點同時重讀。
+    mixed_english: bool,
     /// 重新轉換用哪個快捷鍵；和半形標點同時重讀。
     reconvert_key: ReconvertKey,
     /// 焦點是否在密碼欄位（強制半形英文，離開後還原原本模式）。
@@ -128,6 +130,7 @@ impl State {
         self.strict_tones = !options.tone_guessing();
         self.strict_keys = !options.neighbouring_keys();
         self.fuzzy = options.active_fuzzy_pairs();
+        self.mixed_english = options.mixed_english();
         self.reconvert_key = options.reconvert_key();
     }
 
@@ -184,6 +187,7 @@ impl TextService {
                 strict_tones: true,
                 strict_keys: false,
                 fuzzy: 0,
+                mixed_english: false,
                 reconvert_key: ReconvertKey::default(),
                 password: false,
                 compartment: None,
@@ -742,6 +746,7 @@ impl TextService_Impl {
                 strict_tones: s.strict_tones,
                 strict_keys: s.strict_keys,
                 fuzzy: s.fuzzy,
+                mixed_english: s.mixed_english,
             };
             match key_event(vk, m, mode) {
                 Some(event) => KeyAction::Forward(event),

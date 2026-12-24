@@ -4,11 +4,11 @@
 // 白話的解釋寫在說明（D16）；之後要加的功能，名稱已經在 D16 定好。
 
 import { api, type Layout, type Options, type Shortcut } from "./api.js";
-import { attempt, expander, h, message, toast, toggle } from "./ui.js";
+import { attempt, expander, h, message, toast, toggle, type Icon } from "./ui.js";
 
 export interface Row {
   id: string;
-  icon: number;
+  icon: Icon;
   title: string;
   description: string;
   /** 打開的副作用，收在標題旁的提示裡。 */
@@ -236,6 +236,23 @@ export const pages: Page[] = [
             description: "把容易混淆的音當成同一個音，例如ㄣ與ㄥ",
             caution: "可能降低選字準確度",
             control: fuzzyControl,
+          },
+        ],
+      },
+      {
+        title: "中英文",
+        rows: [
+          {
+            id: "mixed-english",
+            icon: ["ㄅ", "A"],
+            title: "中英混打",
+            description: "在中文狀態打英文時不必切換",
+            caution: "可能把注音誤判成英文",
+            control: (options) =>
+              toggle("中英混打", options.mixedEnglish, async (on) => {
+                await api.setMixedEnglish(on);
+                options.mixedEnglish = on;
+              }),
           },
         ],
       },

@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -58,6 +58,8 @@ pub struct KeyEvent {
     pub strict_keys: bool,
     /// 使用者開著哪幾組模糊音，一組一個位元；0 是全部關著（設定由薄殼讀取）。
     pub fuzzy: u8,
+    /// 使用者打開了中英混打（設定由薄殼讀取）。
+    pub mixed_english: bool,
 }
 
 impl KeyEvent {
@@ -74,6 +76,7 @@ impl KeyEvent {
             strict_tones: false,
             strict_keys: false,
             fuzzy: 0,
+            mixed_english: false,
         }
     }
 }
@@ -600,6 +603,7 @@ fn put_key_event(w: &mut Vec<u8>, e: &KeyEvent) {
     w.push(mods);
     w.push(u8::from(e.strict_keys));
     w.push(e.fuzzy);
+    w.push(u8::from(e.mixed_english));
 }
 
 fn put_effect(w: &mut Vec<u8>, e: &Effect) {
@@ -728,6 +732,7 @@ impl Reader<'_> {
             strict_tones: mods & 128 != 0,
             strict_keys: self.bool()?,
             fuzzy: self.u8()?,
+            mixed_english: self.bool()?,
         })
     }
 
@@ -850,6 +855,7 @@ mod tests {
             strict_tones: true,
             strict_keys: true,
             fuzzy: 0b101,
+            mixed_english: true,
         };
         let reqs = [
             Request::Hello { version: VERSION },

@@ -164,7 +164,8 @@ cargo run --release -p ime-bench -- run --config data/bench/user-layer.json
   "user_dict": "data/bench/user-after-a-month.txt",
   "strict_tones": false,
   "strict_keys": false,
-  "fuzzy": false
+  "fuzzy": false,
+  "mixed_english": false
 }
 ```
 
@@ -179,6 +180,7 @@ cargo run --release -p ime-bench -- run --config data/bench/user-layer.json
 | `strict_tones` | `true` 關掉漏調容錯（設定介面的「自動補聲調」）。預設 `false`，和使用者拿到的一樣開著 |
 | `strict_keys` | `true` 關掉鄰鍵容錯。預設 `false`，和使用者拿到的一樣開著 |
 | `fuzzy` | `true` 打開所有模糊音。預設 `false`，和使用者拿到的一樣關著 |
+| `mixed_english` | `true` 打開中英混打。預設 `false`，和使用者拿到的一樣關著 |
 
 - 主題詞庫與使用者層檔都是 UTF-8 純文字，一行一詞：`詞彙 音節1 音節2 ...`（例：`坂本 ㄅㄢˇ ㄅㄣˇ`），`#` 開頭為註解，`-詞彙 音節...` 表示隱藏下層的詞。評測期間都是唯讀的。
 - 主題詞庫的加分相對於同讀音的基礎詞（ADR 0012 補充）：「版本」明顯比「坂本」常用，所以單獨打也不會被搶走首選；沒有常用同音詞的「伊拉橋」則會成為首選。
@@ -222,6 +224,13 @@ cargo run --release -p ime-bench -- compare --before gold/strict-keys.json
 
 ```powershell
 cargo run --release -p ime-bench -- compare --after gold/fuzzy.json
+```
+
+中英混打預設關著，但打開後也不能把打對的注音變成英文。改動 `crates/core/src/english.rs` 或 `english.txt` 時，自動補聲調開、關兩種都要跑：
+
+```powershell
+cargo run --release -p ime-bench -- compare --before gold/strict-tones.json --after gold/mixed-english-strict-tones.json
+cargo run --release -p ime-bench -- compare --after gold/mixed-english.json
 ```
 
 - `--before`／`--after` 至少指定一個，省略的那一邊是預設組態。

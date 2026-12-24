@@ -22,6 +22,7 @@ const USER_FOLDER: &str = "UserFolder";
 const NEIGHBOURING_KEYS: &str = "NeighbouringKeys";
 const FUZZY_SOUNDS: &str = "FuzzySounds";
 const FUZZY_PAIRS: &str = "FuzzyPairs";
+const MIXED_ENGLISH: &str = "MixedEnglish";
 const RECONVERT_KEY: &str = "ReconvertKey";
 const TASKBAR_ICON: &str = "TaskbarIcon";
 
@@ -165,6 +166,19 @@ impl Options {
         Ok(key.set_u32(FUZZY_PAIRS, pairs.into())?)
     }
 
+    /// DWORD 值 `MixedEnglish`（中英混打）：非零是開啟，預設關閉。
+    pub fn mixed_english(&self) -> bool {
+        CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_u32(MIXED_ENGLISH))
+            .is_ok_and(|v| v != 0)
+    }
+
+    pub fn set_mixed_english(&self, on: bool) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_u32(MIXED_ENGLISH, on.into())?)
+    }
+
     /// 字串值 `ReconvertKey`：`ctrl+shift+backspace`，其他都是 Win+/。
     pub fn reconvert_key(&self) -> ReconvertKey {
         let other = CURRENT_USER
@@ -269,6 +283,13 @@ mod tests {
         assert_eq!(shell.candidate_layout(), CandidateOrientation::Horizontal);
         assert!(!shell.halfwidth_punctuation());
         assert!(!shell.tone_guessing());
+
+        assert!(!shell.mixed_english());
+        options.set_mixed_english(true).unwrap();
+        assert!(shell.mixed_english());
+        assert_eq!(raw.get_u32("MixedEnglish").unwrap(), 1);
+        options.set_mixed_english(false).unwrap();
+        assert!(!shell.mixed_english());
 
         assert_eq!(shell.reconvert_key(), ReconvertKey::WinSlash);
         for key in [ReconvertKey::CtrlShiftBackspace, ReconvertKey::WinSlash] {

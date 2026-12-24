@@ -165,6 +165,7 @@ fn dry(script: &str) {
                         strict_tones: false,
                         strict_keys: false,
                         fuzzy: 0,
+                        mixed_english: false,
                     },
                 )
                 .expect("不認得的鍵"),

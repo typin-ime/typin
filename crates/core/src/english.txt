@@ -1,0 +1,158 @@
+# 中英混打認得的英文詞，一律小寫，以空白分隔。自己整理的常見詞，不取自任何詞表。
+# 清單只影響拼不成注音的按鍵：短的詞、後面緊接中文的詞，和自動補聲調打開時，要列在這裡才認得。
+
+# 功能詞與代名詞
+a i an the this that these those and or but nor so yet if then else than as of at by for from in into
+on onto off out over under up down to with within without about above across after against along among
+around before behind below beneath beside between beyond during except inside near outside past since
+through throughout toward until upon via per
+me my mine myself you your yours yourself he him his himself she her hers herself it its itself we us
+our ours ourselves they them their theirs themselves who whom whose which what when where why how
+someone something somewhere anyone anything anywhere everyone everything everywhere nobody nothing none
+all any both each either every few less many more most much neither no not one only other others own
+same several some such too very just also even ever never always often again already almost enough
+here there now today tomorrow tonight yesterday soon later maybe perhaps quite rather really still
+don't doesn't didn't can't couldn't won't wouldn't shouldn't isn't aren't wasn't weren't haven't hasn't
+hadn't i'm i've i'll i'd you're you've you'll you'd he's she's it's we're we've we'll they're they've
+they'll that's there's what's let's who's here's how's where's
+
+# 動詞
+am is are was were be been being do does did done doing have has had having can could will would shall
+should may might must
+accept access achieve act add admit agree aim allow answer appear apply approve argue arrive ask attach
+attend avoid back bake beat become begin believe belong bet block blow book borrow break bring brush
+build burn buy call came cancel care carry catch cause change charge chat check choose clean clear click
+climb close code collect come commit compare complain complete concern confirm connect consider contact
+contain continue control convert cook copy cost count cover crash create cross cry cut dance deal debug
+decide define delay delete deliver depend deploy describe design detect develop die disable discuss
+display divide download drag draw dream dress drink drive drop earn eat edit email enable encourage end
+enjoy enter equal escape exist exit expand expect explain explore export extend face fail fall feed feel
+fetch fight fill filter find finish fit fix fly focus fold follow force forget forgive format found
+freeze gave get getting give gives given go goes going gone got grab grow guess handle hang happen hate
+hear heard held help hide hit hold hope hug hunt hurt ignore imagine import improve include increase
+inform insert install introduce invest invite join jump keep kept kick kill kiss knock know known laugh
+launch lay lead learn leave left lend let lie lift like limit link list listen live load lock log look
+looking lose lost love made make making manage mark match matter mean meet meeting merge mind miss mix
+move need note notice obtain occur offer open operate order organize owe pack paid park parse pass paste
+pause pay perform pick place plan play please point post pour practice prefer prepare present press
+pretend prevent print process produce program promise protect prove provide publish pull push put quit
+raise ran reach read ready realize receive recommend record recover reduce refer reflect refresh refuse
+reject relax release remain remember remind remove rename rent repair repeat replace reply report request
+require reset resize resolve respond rest restart restore result retry return reveal review ride ring
+rise roll run running said save saw say saying says scan schedule search see seem seen select sell send
+sent separate serve set setting settings share shine shoot shop show shut sign sing sit skip sleep smell
+smile smoke solve sort sound speak spell spend split spread stand start started stay steal step stick
+stop store stretch study submit succeed suggest supply support suppose surf survive swap sweep swim
+switch sync take taken taking talk taste teach tell test testing thank thanks think thinking thought
+throw tie touch train translate travel treat trust try turn type understand undo unlock update upgrade
+upload use used user users using validate verify view visit vote wait wake walk want warn wash watch wear
+weigh went win wish wonder work working worry write writing written wrote
+
+# 名詞與形容詞
+able account action active actual address adult advice age agent air album amount angle animal answer
+apple area argument arm army array art article artist aspect asset author auto average award baby bad bag
+balance ball band bank bar base basic basket bath battery beach bean bear beautiful beauty bed beer best
+better bicycle big bike bill bird birthday bit black blood blue board boat body bone bonus boss bottle
+bottom bowl box boy brain branch brand bread breakfast bridge bright broken brother brown browser budget
+bug bus business busy button cable cache cake camera camp campus cap capital car card career case cash cat
+cats cell center central certain chain chair chance channel chapter character cheap cheese chicken chief
+child children chip chocolate choice church circle citizen city class classic client clock cloth clothes
+cloud club coach coat coffee coin cold college color column comfort command comment common community
+company complex component computer concept concert condition config congratulations constant content
+context contract cool core corner correct country couple course court cousin cream credit crime crowd
+culture cup current custom customer cute dad daily damage danger dark data database date daughter day days
+dead dear death debt decision deep default degree demo department desk detail device diet difference
+different difficult digital dinner direct direction director dirty disk distance doctor document dog dollar
+domain door double doubt draft drama driver drug dry duck due dust duty early earth east easy economy
+edge education effect effort egg eight electric element eleven else empty energy engine engineer english
+entire entry environment equipment error essay event evening evidence exact exam example excellent
+exchange excited exercise expensive experience expert extra eye fact factor failure fair faith family
+famous fan fancy farm fashion fast fat father fault favorite fear feature fee feedback feeling female
+festival field fifteen fifty figure file files film final finance fine finger fire first fish five flag
+flash flat flight float floor flow flower font food foot football forest form formal forty forward four
+frame free freedom french fresh friend friends front fruit full fun function fund funny future gallery
+game games garden gas gate general gentle gift girl glad glass global goal god gold golf good goodbye
+grade grand graph grass gray great green grid grocery ground group guard guest guide guitar gun guy guys
+habit hair half hall hand hands happy hard hardware hat head header health healthy heart heat heavy height
+hello hero hey hi high hill history hobby hole holiday home homework honest honey horse hospital host hot
+hotel hour hours house huge human hundred hungry husband ice icon idea ideas image impact important income
+index industry info information inner input insurance interest interesting interface internal internet
+interview invoice iron island issue item items jacket japan japanese job jobs joke journal journey judge
+juice junior key keyboard kid kids kind king kitchen knee knife knowledge korea label lab ladder lady lake
+land language laptop large last late latest law lawyer layer layout leader leaf league leg lemon length
+lesson letter level library license life light line lines lion lip little local location logic logo long
+loop lot loud low lucky lunch machine magazine magic mail main major male man manager manual map margin
+market marketing marriage master material math max meal meaning measure meat media medical medicine medium
+member members memory men menu mess message metal method middle midnight mile milk million min minor minute
+minutes mirror mistake mobile mode model modern module mom moment money monitor month months mood moon
+morning mother motion mountain mouse mouth movie music name names narrow nation national natural nature
+neck negative network new news next nice night nine noise normal north nose notebook novel number numbers
+object ocean odd office official oil ok okay old online operation opinion option options orange original
+output oven overview owner package page pages pain paint pair panel paper parent parents parking part
+partner party password past path patient pattern peace pen pencil people percent perfect period permission
+person personal phone photo photos phrase physical piano picture pie piece pig pin pink pipe pizza plain
+plane planet plant plate platform player plus pocket poem police policy pool poor pop popular port
+position positive possible potato pound power powerful presentation president pretty price primary private
+prize problem problems product professional professor profile profit progress project projects proof
+property proposal public pure purple purpose quality quarter queen query question questions queue quick
+quickly quiet quote race radio rain random range rate raw reaction reader real reality reason recent
+recipe red region regular relation relative remote research resource restaurant rice rich right risk river
+road robot rock role room root rose rough round route router row rule safe safety sad salad salary sale
+salt sample sand sandwich scale scene school science scope score screen script sea season seat second
+seconds secret section security senior sense sentence serious server service session seven sex shadow
+shape sheet shell ship shirt shoe shoes short shoulder side signal silver similar simple simply single
+sister site size skill skin sky slide slow slowly small smart snow soap social society soft software
+solution song sorry soul soup source south space spanish special speech speed sport spring square staff
+stage standard star state statement station status steak steel stock stomach stone storage storm story
+strange strategy stream street strength stress string strong structure student students stuff stupid style
+subject success sugar suit summary summer sun super sure surface surprise sweet symbol system table tablet
+tag tail talent tall target task tasks tax taxi tea teacher team tech technology teenager temperature
+template ten tennis term terminal terrible text theater theme theory thick thin thing things third thirty
+thousand thread three ticket tight time times tiny tip tired title token tone tool tools tooth top topic
+total tour tower town toy track trade traffic trip trouble truck true false truth tube twelve twenty
+twice two ugly uncle union unique unit university urgent useful useless valid value values variable
+various vegetable version video village violin virtual voice volume war warm warning waste water wave way
+ways weak weather web website wedding week weekend weekly weeks weight weird welcome west wet wheel white
+whole wide width wife wild wind window windows wine winner winter wood word words worker world worse worst
+worth wow wrong yard yeah year years yellow yes young zero zone
+january february march april june july august september october november december
+monday tuesday wednesday thursday friday saturday sunday mon tue wed thu fri sat jan feb mar apr jun jul
+aug sep sept oct nov dec
+
+# 縮寫、聊天與職場
+ai aka api app apps asap ascii atm bbq bgm boba brb bro btw bye ceo cfo cosplay cp cpu css csv cto cv diy
+dj dm dvd emoji eta faq fb fps ftp fyi gdp gg gif gps gpu gui hr html http https id idk ig imo io ip iq
+irl jpg json kol kpi kpop lgbt lmao lol md mrt ms mv mvp nba nft nlp npc oem omg omw os ot pc pdf pk pm
+png po poc ppt pr ps pto pvp qa qq rip rpg sdk seo sop spa sql ssd ssh tba tbh tcp tldr tmi tv ui url usb
+utc utf ux vip vpn vps vs vr wifi wtf xd xml yaml
+
+# 程式
+abstract admin algorithm alias alpha android annotation app async await backend backup bash beta binary bool
+boolean boot bot break buffer build byte bytes callback char checkout cli clone cluster compile compiler
+console const container cookie cron csharp cursor daemon dash debian def dependency dev diff dir directory
+django docker docs dom echo endpoint enum env eval exec extends fallback firewall flask float fork framework
+frontend func gateway git github gitlab golang grep handler hash heap hook hotfix html hub id ide impl init
+inline instance int integer iterator java javascript jquery kernel kotlin kubernetes lambda laravel lib lint
+linux localhost login logout macro makefile malloc markdown merge metadata middleware mkdir mock mutex mysql
+namespace nginx node npm null number object oracle package param params parser patch pip pipeline pixel plugin
+pnpm pod pointer postgres powershell prefix prod production prompt props protocol proxy python react readme
+rebase recursive redis ref refactor regex repo repository response rest return ruby runtime rust sass schema
+sdk shader signup slot snapshot socket spec sprint src ssl stack staging static stdin stdout strict struct
+stylesheet subnet sudo suffix svelte swift syntax tar tcp tensor thread timeout timestamp tls tmp todo trait
+tuple tutorial typescript ubuntu udp undefined unix unsafe usr util utils uuid var vector vim vite void vue
+webhook webpack while widget wiki workflow workspace wrapper yarn zip
+
+# 品牌、產品與常見專名
+adidas adobe airbnb airpods alexa amazon amd anthropic apple asus bluetooth bmw canva chatgpt chrome claude
+copilot costco disney discord dropbox ebay edge excel facebook figma firefox gemini gmail google gopro gogoro
+hbo honda ikea instagram intel ios ipad iphone kindle kkbox lego lexus line linkedin mac macbook macos
+mastercard messenger meta microsoft nasa netflix nike nintendo notion nvidia onedrive openai outlook paypal
+photoshop pinterest playstation pokemon porsche powerpoint ptt reddit safari samsung seven sharepoint shopee
+siri skype slack snapchat sony spotify starbucks steam stripe swag telegram tesla threads tiktok toyota
+trello twitch twitter uber uniqlo unity visa vscode wechat whatsapp wikipedia xbox yahoo youtube zoom
+taiwan taipei asia america europe london paris tokyo york usa uk
+alex amy andy anna ben bob chris daniel david emily eric jack james jason jay jeff jenny jerry jessica john
+kevin leo linda lisa lucas lucy mark mary michael mike nancy nick oscar paul peter ryan sam sarah simon
+steven tom tony vicky vivian wendy william
+album bar boss buffet cafe case check chill cue demo fashion feel fu gay high hold hot kitty line man meeting
+menu model office over part party pass pub sense show size spa talk team tone vlog youtuber podcast ktv

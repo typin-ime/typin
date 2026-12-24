@@ -55,6 +55,9 @@ pub struct EngineConfig {
     /// 打開所有模糊音。預設關著。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fuzzy: bool,
+    /// 打開中英混打。預設關著。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mixed_english: bool,
 }
 
 impl EngineConfig {
@@ -109,6 +112,7 @@ impl EngineConfig {
                     FuzzySounds::NONE
                 },
             },
+            mixed_english: self.mixed_english,
         })
     }
 }
@@ -147,6 +151,8 @@ pub struct Layers {
     pub reranker: Option<Arc<dyn Reranker>>,
     /// 開哪些容錯；預設和使用者拿到的一樣。
     pub tolerance: Tolerance,
+    /// 打開中英混打。
+    pub mixed_english: bool,
 }
 
 /// 評測用的唯讀使用者層：組字狀態機看得到快照，但寫入一律忽略，

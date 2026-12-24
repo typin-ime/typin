@@ -19,15 +19,20 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-/** Segoe Fluent Icons 的字元；純裝飾，意思都另外寫成文字。 */
-export const icon = (code: number) =>
-  h("span", { class: "i", "aria-hidden": "true" }, String.fromCodePoint(code));
+/** Segoe Fluent Icons 的字元，或左上、右下斜放的兩個字。 */
+export type Icon = number | readonly [string, string];
+
+/** 圖示純裝飾，意思都另外寫成文字。 */
+export const icon = (code: Icon) =>
+  typeof code === "number"
+    ? h("span", { class: "i", "aria-hidden": "true" }, String.fromCodePoint(code))
+    : h("span", { class: "i pair", "aria-hidden": "true" }, ...code.map((c) => h("span", {}, c)));
 
 export const button = (label: string, onclick: () => void, props: Props = {}, code?: number) =>
   h("button", { type: "button", class: "btn", ...props, onclick }, code !== undefined && icon(code), label);
 
 /** 卡片列的內容：左邊圖示與兩行說明，右邊控制項。 */
-export function head(code: number, title: Child, description: Child, ...end: Child[]): HTMLElement {
+export function head(code: Icon, title: Child, description: Child, ...end: Child[]): HTMLElement {
   return h(
     "div",
     { class: "head" },

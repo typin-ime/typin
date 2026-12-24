@@ -119,6 +119,7 @@ struct Settings {
     halfwidth_punctuation: bool,
     rerank: bool,
     pack: bool,
+    mixed_english: bool,
     fuzzy: FuzzySounds,
 }
 
@@ -131,6 +132,7 @@ impl Settings {
             halfwidth_punctuation: bits & 4 != 0,
             rerank: bits & 8 != 0,
             pack: bits & 16 != 0,
+            mixed_english: bits & 32 != 0,
             fuzzy: FuzzySounds(input.byte().unwrap_or(0)),
         }
     }
@@ -149,6 +151,7 @@ impl Settings {
             strict_tones: self.strict_tones,
             strict_keys: self.strict_keys,
             fuzzy: self.fuzzy,
+            mixed_english: self.mixed_english,
         }
     }
 }

@@ -267,6 +267,7 @@ pub fn type_sentence<D: Dictionary + Copy>(
             strict_tones: !layers.tolerance.tones,
             strict_keys: !layers.tolerance.keys,
             fuzzy: layers.tolerance.fuzzy,
+            mixed_english: layers.mixed_english,
             ..KeyEvent::plain(key)
         });
     let mut got = String::new();

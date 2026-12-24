@@ -1,0 +1,5 @@
+{
+  "name": "關掉漏調容錯，打開中英混打",
+  "strict_tones": true,
+  "mixed_english": true
+}

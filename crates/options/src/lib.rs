@@ -26,6 +26,8 @@ const FUZZY_PAIRS: &str = "FuzzyPairs";
 const MIXED_ENGLISH: &str = "MixedEnglish";
 const RECONVERT_KEY: &str = "ReconvertKey";
 const READING_LOOKUP: &str = "ReadingLookup";
+const EMOJI: &str = "Emoji";
+const QUICK_PHRASES: &str = "QuickPhrases";
 const TASKBAR_ICON: &str = "TaskbarIcon";
 
 /// 叫出重新轉換的快捷鍵（D9）。
@@ -125,7 +127,7 @@ impl Options {
         Ok(key.set_u32(TONE_GUESSING, on.into())?)
     }
 
-    /// 字串值 `UserFolder`：使用者層（自訂詞與學習紀錄）放在哪個資料夾，例如同步資料夾。
+    /// 字串值 `UserFolder`：使用者層（自訂詞、學習紀錄與快速片語）放在哪個資料夾，例如同步資料夾。
     /// 必須是完整路徑；`None` 是預設位置。引擎啟動時讀取。
     pub fn user_folder(&self) -> Option<PathBuf> {
         let folder = CURRENT_USER
@@ -227,6 +229,32 @@ impl Options {
     pub fn set_reading_lookup(&self, on: bool) -> std::io::Result<()> {
         let key = CURRENT_USER.create(&self.key)?;
         Ok(key.set_u32(READING_LOOKUP, on.into())?)
+    }
+
+    /// DWORD 值 `Emoji`（表情符號與顏文字）：預設開啟，零才是關閉。
+    pub fn emoji(&self) -> bool {
+        !CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_u32(EMOJI))
+            .is_ok_and(|v| v == 0)
+    }
+
+    pub fn set_emoji(&self, on: bool) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_u32(EMOJI, on.into())?)
+    }
+
+    /// DWORD 值 `QuickPhrases`（快速片語）：預設開啟，零才是關閉。
+    pub fn quick_phrases(&self) -> bool {
+        !CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_u32(QUICK_PHRASES))
+            .is_ok_and(|v| v == 0)
+    }
+
+    pub fn set_quick_phrases(&self, on: bool) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_u32(QUICK_PHRASES, on.into())?)
     }
 
     /// 字串值 `TaskbarIcon`：工作列圖示的款式，見 [`TaskbarIcon::id`]。圖示檔另外寫。
@@ -338,6 +366,16 @@ mod tests {
         assert_eq!(raw.get_u32("ReadingLookup").unwrap(), 1);
         options.set_reading_lookup(false).unwrap();
         assert!(!shell.reading_lookup());
+
+        // 兩個分開開關，預設都開著。
+        assert!(shell.emoji() && shell.quick_phrases());
+        options.set_emoji(false).unwrap();
+        assert!(!shell.emoji() && shell.quick_phrases());
+        assert_eq!(raw.get_u32("Emoji").unwrap(), 0);
+        options.set_emoji(true).unwrap();
+        options.set_quick_phrases(false).unwrap();
+        assert!(shell.emoji() && !shell.quick_phrases());
+        assert_eq!(raw.get_u32("QuickPhrases").unwrap(), 0);
 
         assert_eq!(shell.taskbar_icon(), TaskbarIcon::Zhuyin);
         options.set_taskbar_icon(TaskbarIcon::ToneFace).unwrap();

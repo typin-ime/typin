@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -212,7 +212,7 @@ pub struct Span {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub text: String,
-    /// 次要說明文字（符號表分類層的代表符號，其餘為空）。
+    /// 次要說明文字：符號表分類層的代表符號，表情層給螢幕報讀的名稱，其餘為空。
     pub hint: String,
     pub start: u32,
     pub syllables: u32,
@@ -230,6 +230,8 @@ pub enum CandidateLayout {
     SymbolCategories,
     /// 符號表符號層（每列 10 格，頂端顯示分類名稱）。
     SymbolGrid { title: String },
+    /// 一個詞的表情符號與顏文字（每列 10 格，頂端顯示是哪個詞）。
+    EmojiGrid { title: String },
 }
 
 /// 一個字的一種讀音。
@@ -731,6 +733,10 @@ fn put_effect(w: &mut Vec<u8>, e: &Effect) {
                     w.push(2);
                     put_str(w, title);
                 }
+                CandidateLayout::EmojiGrid { title } => {
+                    w.push(3);
+                    put_str(w, title);
+                }
             }
             w.push(u8::from(list.lookup.is_some()));
             if let Some(lookup) = &list.lookup {
@@ -869,6 +875,9 @@ impl Reader<'_> {
                     0 => CandidateLayout::Words,
                     1 => CandidateLayout::SymbolCategories,
                     2 => CandidateLayout::SymbolGrid {
+                        title: self.string()?,
+                    },
+                    3 => CandidateLayout::EmojiGrid {
                         title: self.string()?,
                     },
                     t => return Err(invalid_owned(format!("unknown candidate layout {t}"))),
@@ -1025,6 +1034,12 @@ mod tests {
                 Effect::Preedit(sample_preedit()),
                 Effect::PassThrough,
                 Effect::Candidates(sample_candidates()),
+                Effect::Candidates(CandidateList {
+                    layout: CandidateLayout::EmojiGrid {
+                        title: "「笑」的表情".into(),
+                    },
+                    ..sample_candidates()
+                }),
                 Effect::Candidates(CandidateList {
                     layout: CandidateLayout::Words,
                     lookup: Some(sample_lookup()),

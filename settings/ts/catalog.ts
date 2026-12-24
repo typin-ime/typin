@@ -4,6 +4,7 @@
 // 白話的解釋寫在說明（D16）；之後要加的功能，名稱已經在 D16 定好。
 
 import { api, type Layout, type Options, type Shortcut } from "./api.js";
+import { quickPhrasesControl } from "./phrases.js";
 import { attempt, expander, h, message, toast, toggle, type Icon } from "./ui.js";
 
 export interface Row {
@@ -272,6 +273,17 @@ export const pages: Page[] = [
         title: "特殊輸入",
         rows: [
           {
+            id: "emoji",
+            icon: 0xe76e,
+            title: "表情符號與顏文字",
+            description: "候選窗開著時按 `　打「笑」找到 😂 (≧▽≦)",
+            control: (options) =>
+              toggle("表情符號與顏文字", options.emoji, async (on) => {
+                await api.setEmoji(on);
+                options.emoji = on;
+              }),
+          },
+          {
             id: "reading-lookup",
             icon: 0xe82d,
             title: "讀音查詢",
@@ -281,6 +293,13 @@ export const pages: Page[] = [
                 await api.setReadingLookup(on);
                 options.readingLookup = on;
               }),
+          },
+          {
+            id: "quick-phrases",
+            icon: 0xe8c8,
+            title: "快速片語",
+            description: "打出關鍵詞時，候選裡會出現你設定的長文字",
+            control: quickPhrasesControl,
           },
         ],
       },
@@ -356,7 +375,7 @@ export const pages: Page[] = [
         rows: [
           { id: "version", icon: 0xe946, title: "版本", description: "程式、基礎詞庫與鍵盤配列" },
           { id: "privacy", icon: 0xe72e, title: "隱私", description: "不連網、沒有遙測" },
-          { id: "licenses", icon: 0xe8a5, title: "授權與資料來源", description: "程式、詞庫與符號表的授權" },
+          { id: "licenses", icon: 0xe8a5, title: "授權與資料來源", description: "程式、詞庫、符號表與表情資料的授權" },
         ],
       },
     ],

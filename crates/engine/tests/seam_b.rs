@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use ime_core::{DictBuilder, Syllable, Variant};
 use ime_protocol::client::Client;
 use ime_protocol::{
-    CannotReconvert, Effect, Key, KeyEvent, Lookup, Notice, Reading, Request, Response, VERSION,
+    CandidateLayout, CandidateList, CannotReconvert, Effect, Key, KeyEvent, Lookup, Notice,
+    Reading, Request, Response, VERSION,
 };
 use support::{
     CONTEXT, Engine, char_key, command, key, key_event, percentile, spawn, type_sentence, unique,
@@ -911,5 +912,62 @@ fn choices_are_kept_in_the_folder_the_user_chose_and_survive_a_restart() {
 
     drop(engine);
     let _ = std::fs::remove_file(dict);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn emoji_and_quick_phrases_follow_the_file_and_the_switches_at_once() {
+    let dir = std::env::temp_dir().join(unique("special-input"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("base.dict");
+    std::fs::rename(test_dict(), &dict).unwrap();
+    std::fs::write(dir.join("emoji.txt"), "👋\t揮手\t你好 再見\n").unwrap();
+    std::fs::write(dir.join("emoji-picks.txt"), "你好\t(´▽`)ﾉ\n").unwrap();
+    let key_name = OptionsKey(format!(r"Software\{}", unique("options")));
+    let options = ime_options::Options::at(&key_name.0);
+    let pipe = format!(r"\\.\pipe\{}", unique("engine"));
+    let child = command(&dict, &dir.join("user_dict.txt"), &pipe)
+        .args(["--options-key", &key_name.0])
+        .spawn()
+        .unwrap();
+    let engine = Engine { child, pipe };
+    let mut c = engine.session();
+    // 重新打「你好」、打開候選窗、再按 `：一般候選，以及表情層（沒有時是 `None`）。
+    let mut open = || {
+        c.call(&Request::Reset { context: CONTEXT }).unwrap();
+        for ch in "su3cl3".chars() {
+            key(&mut c, Key::Char(ch));
+        }
+        let mut list = |k| {
+            key(&mut c, k).into_iter().find_map(|e| match e {
+                Effect::Candidates(list) => Some(list),
+                _ => None,
+            })
+        };
+        let texts = |list: CandidateList| -> Vec<String> {
+            list.items.into_iter().map(|c| c.text).collect()
+        };
+        let words = texts(list(Key::Down).expect("the window is open"));
+        let title = "「你好」的表情".to_owned();
+        let emoji = list(Key::Char('`'))
+            .filter(|list| list.layout == CandidateLayout::EmojiGrid { title })
+            .map(texts);
+        (words, emoji)
+    };
+    let words = |all: &[&str]| -> Vec<String> { all.iter().map(|s| s.to_string()).collect() };
+    let emoji = Some(words(&["(´▽`)ﾉ", "👋"]));
+    assert_eq!(open(), (words(&["你好", "好"]), emoji.clone()));
+
+    // 手動編輯檔案、在設定裡關掉，下一次打開候選窗就生效；兩個互不影響。
+    std::fs::write(dir.join("quick_phrases.txt"), "你好 您好，請問\n").unwrap();
+    let with_phrase = words(&["你好", "您好，請問", "好"]);
+    assert_eq!(open(), (with_phrase.clone(), emoji.clone()));
+    options.set_quick_phrases(false).unwrap();
+    assert_eq!(open(), (words(&["你好", "好"]), emoji));
+    options.set_quick_phrases(true).unwrap();
+    options.set_emoji(false).unwrap();
+    assert_eq!(open(), (with_phrase, None));
+
+    drop(engine);
     let _ = std::fs::remove_dir_all(dir);
 }

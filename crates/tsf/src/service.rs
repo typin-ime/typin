@@ -1714,6 +1714,8 @@ impl Inner {
 
     /// 送出文字：有組字區就把它換成這段文字並結束組字，否則直接插入游標處。
     fn commit(&self, ec: u32, text: &str) -> Result<()> {
+        // 快速片語可以有好幾行；Windows 的文字欄位要 CRLF 才會換行。
+        let text = &text.replace('\n', "\r\n");
         self.service
             .with_window(CandidateWindow::clear_preedit_a11y);
         // SAFETY: 都在 TSF 給的編輯工作階段 `ec` 之內。

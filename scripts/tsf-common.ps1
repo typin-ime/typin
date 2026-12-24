@@ -13,7 +13,10 @@ $Artifacts = @(
     # 詞庫散佈時必須附上授權與出處；設定介面的「關於」也從這裡讀。
     (Join-Path $Root 'data\base.dict.NOTICE.txt'),
     (Join-Path $Root 'data\symbols.txt'),
-    (Join-Path $Root 'data\symbols.NOTICE.txt')
+    (Join-Path $Root 'data\symbols.NOTICE.txt'),
+    (Join-Path $Root 'data\emoji.txt'),
+    (Join-Path $Root 'data\emoji-picks.txt'),
+    (Join-Path $Root 'data\emoji.NOTICE.txt')
 )
 # 有就一起裝：重排模型。沒有時引擎只用 n-gram 選字。
 # 每個檔案都附 `<檔名>.NOTICE.txt`（授權與出處），和檔案一起裝、一起移除。

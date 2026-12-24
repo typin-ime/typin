@@ -81,6 +81,9 @@ pub struct Pin {
     pub start: usize,
     pub syllables: usize,
     pub text: String,
+    /// 使用者把這個詞換成了別的文字（表情、快速片語）：顯示與送出都用它。這時 `text` 不必在
+    /// 詞庫裡，也可以涵蓋原樣字元；解碼與重排看到的仍是 `text`，換上的文字再長也不影響。
+    pub replacement: Option<String>,
 }
 
 impl Pin {
@@ -120,6 +123,15 @@ pub struct Segment {
     pub syllables: usize,
     /// 這個詞採用的讀音，一格一個音節；漏打聲調時是猜出來的聲調，原樣字元是空音節。
     pub reading: Vec<Syllable>,
+    /// 換上的文字，見 [`Pin::replacement`]。
+    pub replacement: Option<String>,
+}
+
+impl Segment {
+    /// 顯示與送出的文字。
+    pub fn output(&self) -> &str {
+        self.replacement.as_deref().unwrap_or(&self.text)
+    }
 }
 
 /// 一段音節可以轉成的一個詞，以及它採用的讀音。
@@ -504,6 +516,26 @@ impl Lattice {
         if !self.knows(dict, start, end, text) {
             return false;
         }
+        self.set_pin(
+            dict,
+            Pin {
+                start,
+                syllables,
+                text: text.to_owned(),
+                replacement: None,
+            },
+        );
+        true
+    }
+
+    /// 把 `pin` 的範圍換成它的 `replacement`，取代與它重疊的固定，並重算受影響的欄。
+    pub fn replace(&mut self, dict: &impl Dictionary, pin: Pin) {
+        debug_assert!(pin.replacement.is_some() && pin.syllables > 0 && pin.end() <= self.len());
+        self.set_pin(dict, pin);
+    }
+
+    fn set_pin(&mut self, dict: &impl Dictionary, pin: Pin) {
+        let (start, end) = (pin.start, pin.end());
         let mut from = start;
         self.pins.retain(|p| {
             let overlaps = p.start < end && start < p.end();
@@ -513,16 +545,8 @@ impl Lattice {
             !overlaps
         });
         let at = self.pins.partition_point(|p| p.start < start);
-        self.pins.insert(
-            at,
-            Pin {
-                start,
-                syllables,
-                text: text.to_owned(),
-            },
-        );
+        self.pins.insert(at, pin);
         self.rebuild_from(dict, from);
-        true
     }
 
     /// 換掉所有固定，並依最新詞庫重算一次；詞庫裡已經沒有的詞不會固定。
@@ -560,7 +584,10 @@ impl Lattice {
     /// 若某個既有固定段在新詞庫中已不存在，一併移除該固定以免網格無解。
     pub fn rebuild(&mut self, dict: &impl Dictionary) {
         let mut pins = std::mem::take(&mut self.pins);
-        pins.retain(|p| p.end() <= self.len() && self.knows(dict, p.start, p.end(), &p.text));
+        pins.retain(|p| {
+            p.end() <= self.len()
+                && (p.replacement.is_some() || self.knows(dict, p.start, p.end(), &p.text))
+        });
         self.pins = pins;
         if !self.units.is_empty() {
             self.rebuild_from(dict, 0);
@@ -618,6 +645,11 @@ impl Lattice {
     fn push_unit(&mut self, dict: &impl Dictionary, unit: Unit) {
         self.append(dict, unit);
         let end = self.units.len();
+        if let Some(pin) = self.replaced(|p| p.end() == end) {
+            let (start, text) = (pin.start, pin.text.clone());
+            self.push_only(dict, start, text);
+            return;
+        }
         if let Unit::Literal(c) = unit {
             self.push_literal(dict, c);
             return;
@@ -707,23 +739,34 @@ impl Lattice {
         let end = self.units.len();
         let start = end - 1;
         let text = c.to_string();
-        let mut column = Vec::new();
         if self.allowed(start, end, &text) {
-            let prevs = predecessors(dict, &self.nodes[start]);
-            let (best, back) = best_predecessor(dict, &prevs, start, None, &[], 0.0);
-            column.push(Node {
-                start,
-                text,
-                word: None,
-                reading: None,
-                log_prob: 0.0,
-                penalty: 0.0,
-                tolerated: 0.0,
-                best,
-                back,
-            });
+            self.push_only(dict, start, text);
+        } else {
+            self.nodes.push(Vec::new());
         }
-        self.nodes.push(column);
+    }
+
+    /// 從 `start` 到尾端只有 `text` 這一種可能：不是詞庫裡的詞，分數不影響其他選擇。
+    fn push_only(&mut self, dict: &impl Dictionary, start: usize, text: String) {
+        let prevs = predecessors(dict, &self.nodes[start]);
+        let (best, back) = best_predecessor(dict, &prevs, start, None, &[], 0.0);
+        self.nodes.push(vec![Node {
+            start,
+            text,
+            word: None,
+            reading: None,
+            log_prob: 0.0,
+            penalty: 0.0,
+            tolerated: 0.0,
+            best,
+            back,
+        }]);
+    }
+
+    /// 換成了別的文字、而且符合 `at` 的固定段落。
+    pub(crate) fn replaced(&self, at: impl Fn(&Pin) -> bool) -> Option<&Pin> {
+        let mut pins = self.pins.iter();
+        pins.find(|p| p.replacement.is_some() && at(p))
     }
 
     /// 刪掉尾端的一格。
@@ -908,6 +951,9 @@ impl Lattice {
             word: node.word,
             syllables: end - node.start,
             reading: node.reading.clone().unwrap_or_else(|| typed.to_vec()),
+            replacement: self
+                .replaced(|p| p.start == node.start)
+                .and_then(|p| p.replacement.clone()),
         }
     }
 
@@ -1323,7 +1369,8 @@ mod tests {
             [Pin {
                 start: 0,
                 syllables: 1,
-                text: "市".into()
+                text: "市".into(),
+                replacement: None,
             }]
         );
         assert_eq!(texts(&l.best()), ["市"]);

@@ -4,6 +4,9 @@
 !/data/symbols.txt
 !/data/symbols.NOTICE.txt
 !/data/reranker.bin.NOTICE.txt
+!/data/emoji.txt
+!/data/emoji-picks.txt
+!/data/emoji.NOTICE.txt
 /corpus/
 *.bin
 *.arpa

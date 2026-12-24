@@ -19,6 +19,7 @@ pub enum Subject {
     Program,
     Dict,
     Symbols,
+    Emoji,
 }
 
 #[derive(Serialize)]
@@ -58,6 +59,7 @@ fn read(app: &App, subject: Subject) -> Result<Notice, String> {
         }
         Subject::Dict => "base.dict.NOTICE.txt",
         Subject::Symbols => "symbols.NOTICE.txt",
+        Subject::Emoji => "emoji.NOTICE.txt",
     };
     let path = app.dict.with_file_name(file);
     let text =

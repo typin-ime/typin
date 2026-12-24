@@ -1,16 +1,16 @@
 //! 用真的繪圖程式離屏畫出 mockup：符號表（sym-3a 分類層、sym-3b 符號層）與候選窗的
 //! 「別再這樣選」（dont-2a 按之前、2b 按之後、2c 刪除自己加的詞、2d 高對比）、讀音列（look-5a
-//! 一般、5c 翻到上方、5d 深色、5e 高對比、5f 文字 200%），存成 PNG 給並排比較用（docs/design/mockups/README.md）。
+//! 一般、5c 翻到上方、5d 深色、5e 高對比、5f 文字 200%）、特殊輸入（feat-4d 表情、4e 快速片語），存成 PNG 給並排比較用（docs/design/mockups/README.md）。
 //!
 //! ```text
-//! cargo run -p ime-tsf --example symbol_preview -- <2a|2b|2c|2d|3a|3b|5a|5c|5d|5e|5f> <out.png>
+//! cargo run -p ime-tsf --example symbol_preview -- <2a|2b|2c|2d|3a|3b|4d|4e|5a|5c|5d|5e|5f> <out.png>
 //! ```
 
 #[cfg(windows)]
 fn main() -> windows_core::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(id), Some(out)) = (args.first(), args.get(1)) else {
-        eprintln!("用法：symbol_preview <2a|2b|2c|2d|3a|3b|5a|5c|5d|5e|5f> <out.png>");
+        eprintln!("用法：symbol_preview <2a|2b|2c|2d|3a|3b|4d|4e|5a|5c|5d|5e|5f> <out.png>");
         std::process::exit(2);
     };
     preview::run(id, out)
@@ -114,6 +114,40 @@ mod preview {
                     ..base
                 },
                 arrows_list(),
+            ),
+            "4d" => (
+                Board {
+                    size: (620.0, 240.0),
+                    label: "記事本　「笑」的候選窗開著時按 `",
+                    text: ["好好", "笑", ""],
+                    popup_left: 23.0,
+                    ..base
+                },
+                emoji_list("笑"),
+            ),
+            "4e" => (
+                Board {
+                    size: (860.0, 170.0),
+                    text: ["寄到", "地址", ""],
+                    ..base
+                },
+                words_list(
+                    &[
+                        "地址",
+                        "110 臺北市信義區市府路 1 號 5 樓",
+                        "地支",
+                        "地",
+                        "第",
+                        "弟",
+                        "帝",
+                        "遞",
+                        "締",
+                        "蒂",
+                        "諦",
+                    ],
+                    0,
+                    None,
+                ),
             ),
             "5a" => (look, again_list()),
             "5c" => (
@@ -322,6 +356,30 @@ mod preview {
             page_size: 10,
             layout: CandidateLayout::SymbolGrid {
                 title: "箭頭".into(),
+            },
+            lookup: None,
+        }
+    }
+
+    fn emoji_list(keyword: &str) -> CandidateList {
+        let table = ime_core::EmojiTable::parse(
+            include_str!("../../../data/emoji.txt"),
+            include_str!("../../../data/emoji-picks.txt"),
+        )
+        .expect("內附的表情資料");
+        let items = table.find(keyword).into_iter().map(|e| Candidate {
+            text: e.text,
+            hint: e.name,
+            start: 0,
+            syllables: 1,
+            demoted: false,
+        });
+        CandidateList {
+            items: items.collect(),
+            selected: 0,
+            page_size: 10,
+            layout: CandidateLayout::EmojiGrid {
+                title: format!("「{keyword}」的表情"),
             },
             lookup: None,
         }

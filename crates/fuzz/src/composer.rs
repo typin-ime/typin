@@ -8,8 +8,9 @@ use std::sync::{Arc, OnceLock};
 use ime_core::composer::MAX_SYLLABLES;
 use ime_core::decoder::Hypothesis;
 use ime_core::{
-    BaseDict, CandidateList, Composer, DictBuilder, Effect, FuzzySounds, Key, KeyEvent,
-    MemoryUserDict, Notice, Preedit, Reranker, Syllable, SymbolTable, UserDictData, Variant,
+    BaseDict, CandidateList, Composer, DictBuilder, Effect, EmojiTable, FuzzySounds, Key, KeyEvent,
+    MemoryUserDict, Notice, Preedit, QuickPhrases, Reranker, Syllable, SymbolTable, UserDictData,
+    Variant,
 };
 
 pub fn composer(data: &[u8]) {
@@ -25,6 +26,10 @@ pub fn composer(data: &[u8]) {
     }
     if settings.pack {
         composer = composer.with_phrase_pack(pack());
+    }
+    if settings.special_input {
+        composer.set_emoji(emoji());
+        composer.set_quick_phrases(Arc::new(QuickPhrases::parse(QUICK_PHRASES)));
     }
     while let Some(step) = input.step(&settings) {
         match step {
@@ -117,6 +122,7 @@ fn check_preedit(p: &Preedit) {
     assert!(!(p.selected && p.is_empty()), "沒有字可以選取");
     for s in &p.segments {
         assert!(s.syllables > 0 && !s.text.is_empty(), "空的段落 {s:?}");
+        assert!(!s.text.contains('\n'), "組字區只有一行 {s:?}");
     }
 }
 
@@ -143,6 +149,7 @@ struct Settings {
     rerank: bool,
     pack: bool,
     mixed_english: bool,
+    special_input: bool,
     fuzzy: FuzzySounds,
 }
 
@@ -156,6 +163,7 @@ impl Settings {
             rerank: bits & 8 != 0,
             pack: bits & 16 != 0,
             mixed_english: bits & 32 != 0,
+            special_input: bits & 64 != 0,
             fuzzy: FuzzySounds(input.byte().unwrap_or(0)),
         }
     }
@@ -383,6 +391,26 @@ fn symbols() -> Arc<SymbolTable> {
     Arc::clone(TABLE.get_or_init(|| {
         let text = include_str!("../../../data/symbols.txt");
         Arc::new(SymbolTable::parse(text).expect("隨附的符號表"))
+    }))
+}
+
+/// 跨詞的、同一個詞兩個的、多行的、英文的，以及換上的字數剛好等於音節數的。
+const QUICK_PHRASES: &str = "\
+你好 您好，\\n請問
+你好 哈囉
+是你 一二
+市場 市場街 1 號
+abc 縮寫
+";
+
+fn emoji() -> Arc<EmojiTable> {
+    static TABLE: OnceLock<Arc<EmojiTable>> = OnceLock::new();
+    Arc::clone(TABLE.get_or_init(|| {
+        let table = EmojiTable::parse(
+            include_str!("../../../data/emoji.txt"),
+            include_str!("../../../data/emoji-picks.txt"),
+        );
+        Arc::new(table.expect("隨附的表情資料"))
     }))
 }
 

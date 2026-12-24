@@ -10,6 +10,8 @@ use ime_core::{Composer, Dictionary, Reranker, SymbolTable, UserDict, UserDictDa
 use ime_learn::PackStore;
 use ime_protocol::{self as proto, ContextId, Request, Response, VERSION};
 
+use crate::special_input::SpecialInput;
+
 pub const ENGINE_NAME: &str = concat!("ime-engine ", env!("CARGO_PKG_VERSION"));
 
 /// 回應之後要不要繼續這條連線。
@@ -52,6 +54,15 @@ struct Context<D> {
     generation: u64,
 }
 
+impl<D: Dictionary> Context<D> {
+    /// 換上現在的表情與快速片語。只在要打開候選窗時呼叫：要讀登錄檔，不必每個鍵都讀。
+    fn refresh_special_input(&mut self, special: &SpecialInput) {
+        let (emoji, phrases) = special.current();
+        self.composer.set_emoji(emoji);
+        self.composer.set_quick_phrases(phrases);
+    }
+}
+
 pub struct Session<D> {
     dict: D,
     symbols: Arc<SymbolTable>,
@@ -59,6 +70,7 @@ pub struct Session<D> {
     /// 主題詞庫；每個輸入情境建立時掛上當下開啟的那些，重新載入後在下一次開始組字時換上。
     packs: Arc<Packs>,
     reranker: Arc<dyn Reranker>,
+    special: Arc<SpecialInput>,
     greeted: bool,
     contexts: HashMap<ContextId, Context<D>>,
 }
@@ -72,6 +84,7 @@ impl<D: Dictionary + Copy> Session<D> {
             Arc::new(ime_core::NoopUserDict::default()),
             Arc::new(Packs::new(PackStore::open("no-packs-in-tests"))),
             Arc::new(ime_core::NoopReranker),
+            no_special_input(),
         )
     }
 
@@ -81,6 +94,7 @@ impl<D: Dictionary + Copy> Session<D> {
         user_dict: Arc<dyn UserDict>,
         packs: Arc<Packs>,
         reranker: Arc<dyn Reranker>,
+        special: Arc<SpecialInput>,
     ) -> Self {
         Self {
             dict,
@@ -88,6 +102,7 @@ impl<D: Dictionary + Copy> Session<D> {
             user_dict,
             packs,
             reranker,
+            special,
             greeted: false,
             contexts: HashMap::new(),
         }
@@ -157,6 +172,9 @@ impl<D: Dictionary + Copy> Session<D> {
                         c.composer.set_phrase_packs(packs.clone());
                         c.generation = generation;
                     }
+                    if event.key == proto::Key::Down {
+                        c.refresh_special_input(&self.special);
+                    }
                     let effects = c.composer.key(core_event(event));
                     Response::Effects(effects.into_iter().map(wire_effect).collect())
                 }
@@ -188,6 +206,7 @@ impl<D: Dictionary + Copy> Session<D> {
             } => match self.contexts.get_mut(&context) {
                 Some(c) => {
                     c.composer.set_reading_lookup(lookup);
+                    c.refresh_special_input(&self.special);
                     let result = if selected.is_empty() {
                         Ok(c.composer.reconvert(&before))
                     } else {
@@ -302,6 +321,9 @@ fn wire_effect(e: ime_core::Effect) -> proto::Effect {
                 ime_core::CandidateLayout::SymbolGrid { title } => {
                     proto::CandidateLayout::SymbolGrid { title }
                 }
+                ime_core::CandidateLayout::EmojiGrid { title } => {
+                    proto::CandidateLayout::EmojiGrid { title }
+                }
             },
             lookup: list.lookup.map(|lookup| proto::Lookup {
                 text: lookup.text,
@@ -326,6 +348,16 @@ fn wire_effect(e: ime_core::Effect) -> proto::Effect {
         ime_core::Effect::Reclaim(text) => proto::Effect::Reclaim(text),
         ime_core::Effect::PassThrough => proto::Effect::PassThrough,
     }
+}
+
+/// 沒有表情也沒有快速片語。
+#[cfg(test)]
+fn no_special_input() -> Arc<SpecialInput> {
+    Arc::new(SpecialInput::new(
+        ime_core::EmojiTable::default(),
+        ime_learn::QuickPhraseFile::open("no-quick-phrases-in-tests"),
+        Default::default,
+    ))
 }
 
 #[cfg(test)]
@@ -461,6 +493,7 @@ mod tests {
             Arc::new(ime_core::NoopUserDict::default()),
             Arc::new(Packs::new(PackStore::open("no-packs-in-tests"))),
             reranker.clone(),
+            no_special_input(),
         );
         s.handle(Request::Hello { version: VERSION });
         for (context, text) in [(1, "甲文件"), (2, "乙文件"), (3, "")] {

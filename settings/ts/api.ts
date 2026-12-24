@@ -14,7 +14,14 @@ export interface Options {
   fuzzyPairs: { sounds: [string, string]; on: boolean }[];
   mixedEnglish: boolean;
   readingLookup: boolean;
+  emoji: boolean;
+  quickPhrases: boolean;
   reconvertKey: Shortcut;
+}
+
+export interface QuickPhrase {
+  keyword: string;
+  content: string;
 }
 
 export interface Pack {
@@ -89,10 +96,10 @@ export interface LearnedChanged extends LearnedView {
   warning: string | null;
 }
 
-export type Subject = "program" | "dict" | "symbols";
+export type Subject = "program" | "dict" | "symbols" | "emoji";
 
 export type Target =
-  | { kind: "dataFolder" | "userDict" | "source" | "issues" }
+  | { kind: "dataFolder" | "userDict" | "quickPhrases" | "source" | "issues" }
   | { kind: "pack"; id: string };
 
 export type CaptionButton = "minimize" | "maximize" | "close";
@@ -121,6 +128,14 @@ export const api = {
   setFuzzyPairs: (on: boolean[]) => invoke<void>("set_fuzzy_pairs", { on }),
   setMixedEnglish: (on: boolean) => invoke<void>("set_mixed_english", { on }),
   setReadingLookup: (on: boolean) => invoke<void>("set_reading_lookup", { on }),
+  setEmoji: (on: boolean) => invoke<void>("set_emoji", { on }),
+  setQuickPhrases: (on: boolean) => invoke<void>("set_quick_phrases", { on }),
+  quickPhrases: () => invoke<QuickPhrase[]>("quick_phrases"),
+  /** `line` 是要放回檔案的第幾行；省略時放在最後。 */
+  addQuickPhrase: (keyword: string, content: string, line?: number) =>
+    invoke<QuickPhrase[]>("add_quick_phrase", { keyword, content, line }),
+  removeQuickPhrase: (keyword: string, content: string) =>
+    invoke<{ phrases: QuickPhrase[]; line: number | null }>("remove_quick_phrase", { keyword, content }),
   setReconvertKey: (key: Shortcut) => invoke<void>("set_reconvert_key", { key }),
   open: (target: Target) => invoke<void>("open", { target }),
   /** 位置是實體像素；回傳視窗是否已放到最大。 */

@@ -11,10 +11,11 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_UNKNOWN, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Factory,
-    ID2D1HwndRenderTarget, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
+    ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -568,7 +569,7 @@ impl Painter {
         let mut sizes = Vec::new();
         let multi_page = list.has_previous_page() || list.has_next_page();
         let (mut geometry, orientation, header, stacked) = match &list.layout {
-            CandidateLayout::SymbolGrid { title } => {
+            CandidateLayout::SymbolGrid { title } | CandidateLayout::EmojiGrid { title } => {
                 let header_layout = self.layout(title, &header_font)?;
                 let mut max_num_h = 0.0f32;
                 let mut max_word_h = line;
@@ -599,6 +600,7 @@ impl Painter {
                         word_height: max_word_h,
                         has_previous: list.has_previous_page(),
                         has_next: list.has_next_page(),
+                        uniform: matches!(list.layout, CandidateLayout::SymbolGrid { .. }),
                         max_width: (work.right - work.left).max(1) as f32,
                     },
                 );
@@ -650,7 +652,8 @@ impl Painter {
                 let mut line_h = line;
                 for (i, c) in list.page_items().iter().enumerate() {
                     let n = self.layout(&((i + 1) % 10).to_string(), &number)?;
-                    let w = self.layout(&c.text, &word)?;
+                    let shown = present::shown_text(&c.text);
+                    let w = self.layout(&shown, &word)?;
                     line_h = line_h.max(height(&w));
                     sizes.push(ItemSize {
                         number: width(&n),
@@ -658,7 +661,7 @@ impl Painter {
                         hint: 0.0,
                     });
                     if c.demoted {
-                        let length = c.text.encode_utf16().count() as u32;
+                        let length = shown.encode_utf16().count() as u32;
                         let whole = DWRITE_TEXT_RANGE {
                             startPosition: 0,
                             length,
@@ -985,6 +988,7 @@ fn draw(target: &ID2D1RenderTarget, scene: &Scene) -> Result<()> {
             } else {
                 (&text, &secondary)
             };
+            // emoji 用彩色字型。
             if scene.stacked {
                 let num_top = r.y + present::GRID_CELL_VERTICAL * s;
                 let word_top = num_top + height(&layouts.number);
@@ -1004,7 +1008,7 @@ fn draw(target: &ID2D1RenderTarget, scene: &Scene) -> Result<()> {
                     },
                     &layouts.word,
                     word_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                 );
             } else {
                 // 字在候選裡垂直置中；數字和字對齊基線。
@@ -1026,7 +1030,7 @@ fn draw(target: &ID2D1RenderTarget, scene: &Scene) -> Result<()> {
                     },
                     &layouts.word,
                     word_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                 );
                 if let Some(hint) = &layouts.hint {
                     target.DrawTextLayout(

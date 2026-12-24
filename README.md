@@ -47,6 +47,17 @@ cargo run --release -p ime-bench -- type "su3cl3"
 
 `build-dict` 會同時寫出 `data/base.dict.NOTICE.txt`（授權與出處），詞庫檔散佈時必須附上。
 
+### 表情與快速片語
+
+表情資料在 `data/emoji.txt`（由 Unicode CLDR 產生）與 `data/emoji-picks.txt`（自己編選，可以直接改），來源、授權與重新產生的方法見 [data/emoji.NOTICE.txt](data/emoji.NOTICE.txt)。
+
+快速片語是使用者詞庫旁的 `quick_phrases.txt`，一行一個，存檔後下一次打開候選窗就生效：
+
+```text
+地址 臺北市信義區市府路 1 號
+簽名 王小明\n敬上
+```
+
 ### 主題詞庫
 
 把自己的詞清單（文字檔或 CSV）匯入成可開關的主題詞庫，注音自動標好：
@@ -82,9 +93,9 @@ cargo run --manifest-path settings/Cargo.toml -- --dict data/base.dict
 
 裝好後在記事本按 Win+Space 切到「Typin 注音」，用大千配列打字、Enter 送出。
 第一次用時薄殼會在背景啟動 `ime-engine.exe`，之後同一個登入工作階段的所有程式共用它。
-方向鍵 ↓ 打開候選窗，數字鍵 1–0 選字，Space／PageDown 翻頁。在設定打開「讀音查詢」（預設關）後，選取一個字按 Win+/，候選窗會多一列那個字的所有讀音。組字中按 Ctrl+A 選取整個組字區，沒有正在組的注音時按 Space 插入空格。只裝 64 位元 DLL。
+方向鍵 ↓ 打開候選窗，數字鍵 1–0 選字，Space／PageDown 翻頁。在設定打開「讀音查詢」（預設關）後，選取一個字按 Win+/，候選窗會多一列那個字的所有讀音。組字中按 Ctrl+A 選取整個組字區，沒有正在組的注音時按 Space 插入空格。候選窗開著時按 \` 找選取的詞的表情符號與顏文字；打出快速片語的關鍵詞，內容就在第二個候選。只裝 64 位元 DLL。
 
-候選窗方向、工作列圖示、半形標點、Ctrl 標點、自動補聲調、鄰鍵容錯、模糊音、中英混打、讀音查詢、自訂詞與主題詞庫在開始功能表的「Typin 設定」裡調整。選項在切回打字的視窗時生效，主題詞庫立刻生效。
+候選窗方向、工作列圖示、半形標點、Ctrl 標點、自動補聲調、鄰鍵容錯、模糊音、中英混打、讀音查詢、表情符號與顏文字、快速片語、自訂詞與主題詞庫在開始功能表的「Typin 設定」裡調整。選項在切回打字的視窗時生效，主題詞庫立刻生效。
 
 不安裝也能看候選窗長什麼樣子：`cargo run -p ime-tsf --example candidate_preview -- 1a`
 （參數是 mockup 的 frame 代碼 `1a`–`1h`，見 `docs/design/mockups/README.md`）。

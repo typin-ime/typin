@@ -16,6 +16,7 @@ const licenses: [title: string, from: string, license: string, subject: Subject]
   ["基礎詞庫", "由新酷音的詞庫衍生；你可以換成自己修改的版本", "LGPL-2.1", "dict"],
   ["詞頻", "由新酷音的雙詞頻資料衍生", "CC BY 4.0", "dict"],
   ["符號表", "本專案依 Unicode 標準編選", "MIT 或 Apache-2.0", "symbols"],
+  ["表情符號與顏文字", "表情的名稱與關鍵字由 Unicode CLDR 衍生；顏文字由本專案編選", "Unicode-3.0", "emoji"],
 ];
 
 async function showNotice(title: string, subject: Subject) {

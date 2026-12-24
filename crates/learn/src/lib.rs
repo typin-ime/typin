@@ -15,6 +15,7 @@
 
 mod learned;
 mod pack;
+mod quick_phrases;
 
 use std::fmt;
 use std::fs;
@@ -30,6 +31,7 @@ pub use learned::{
     today, write_learned,
 };
 pub use pack::{PackEntry, PackMeta, PackStore, PhrasePack, packs_dir_beside};
+pub use quick_phrases::{AddPhraseError, QuickPhraseFile, quick_phrases_path_beside};
 
 const FILE_HEADER: &str = "\
 # Typin 注音使用者詞庫（UTF-8 純文字，可直接編輯與備份）\n\
@@ -166,7 +168,7 @@ pub fn default_user_dict_path() -> Option<PathBuf> {
 /// 使用者層的檔案位置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserFiles {
-    /// 使用者詞庫；學習紀錄在 [`learned_path_beside`]。
+    /// 使用者詞庫；學習紀錄在 [`learned_path_beside`]，快速片語在 [`quick_phrases_path_beside`]。
     pub user_dict: PathBuf,
     /// 主題詞庫的資料夾。
     pub packs_dir: PathBuf,

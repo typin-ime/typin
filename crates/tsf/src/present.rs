@@ -1,6 +1,7 @@
 //! 組字區與候選窗的呈現規則（m1.md「組字區與候選窗的呈現」、D1–D6）。
 //! 純計算、不碰 Win32，所以可以在任何平台上測試。
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use ime_protocol::{Candidate, CandidateLayout, CandidateList, Preedit, Span};
@@ -30,11 +31,37 @@ fn span_of(c: &Candidate) -> Range<u32> {
     c.start..c.start + c.syllables
 }
 
+/// 候選會取代組字區裡的字（符號表則是插入新的字）。
+fn replaces_text(list: &CandidateList) -> bool {
+    matches!(
+        list.layout,
+        CandidateLayout::Words | CandidateLayout::EmojiGrid { .. }
+    )
+}
+
+/// 橫式與直式候選窗裡一個候選最多顯示幾個字（mockup 4e）。
+const MAX_SHOWN_CHARS: usize = 16;
+
+/// 候選在窗裡顯示的文字：長的快速片語只顯示第一行的前 [`MAX_SHOWN_CHARS`] 個字，後面加「…」。
+/// 報讀與送出的仍是全文。
+pub fn shown_text(text: &str) -> Cow<'_, str> {
+    let line = text.lines().next().unwrap_or_default();
+    let end = line
+        .char_indices()
+        .nth(MAX_SHOWN_CHARS)
+        .map_or(line.len(), |(i, _)| i);
+    if end == text.len() {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(format!("{}…", line[..end].trim_end()))
+    }
+}
+
 /// 粗實線的音節範圍：候選窗開著時是選取的候選會取代的字；關著時是游標後面那段
 /// （按 ↓ 會改的那段）。游標在尾端時是在打字，沒有粗實線。
 fn bold_syllables(preedit: &Preedit, candidates: Option<&CandidateList>) -> Option<Range<u32>> {
     if let Some(list) = candidates {
-        if !matches!(list.layout, CandidateLayout::Words) {
+        if !replaces_text(list) {
             return None;
         }
         return list.items.get(list.selected as usize).map(span_of);
@@ -76,9 +103,7 @@ fn piece(span: &Span, text: &[u16], r: &Range<u32>) -> Option<Range<usize>> {
 pub fn marks(preedit: &Preedit, candidates: Option<&CandidateList>) -> Marks {
     let bold = bold_syllables(preedit, candidates);
     let anchor = match candidates {
-        Some(list) if matches!(list.layout, CandidateLayout::Words) => {
-            list.items.first().map(span_of)
-        }
+        Some(list) if replaces_text(list) => list.items.first().map(span_of),
         Some(_) => None,
         None => bold.clone(),
     };
@@ -477,51 +502,49 @@ pub struct SymbolGridSpec {
     pub word_height: f32,
     pub has_previous: bool,
     pub has_next: bool,
+    /// 每格一樣寬（符號表）；否則每欄照內容的寬度（表情：顏文字比 emoji 寬得多）。
+    pub uniform: bool,
     /// 可用螢幕工作區寬度（實際像素）；單列 10 格超過此寬度時自動折成多列（優先 5×2）以免裁切。
     pub max_width: f32,
 }
 
 /// 排版符號表符號層（sym-3b）：頂端分類名稱（多頁時右側放左右換頁箭頭 `‹` / `›`）、
 /// 下方預設單列 10 格（數字在上、符號在下）；放大字級導致單列放不下螢幕時自動折列（優先 5×2），
-/// 翻頁時符號格與視窗高度不跳動（D4）。
+/// 翻頁時符號格與視窗高度不跳動（D4）。表情層（feat-4d）用同一個版面。
 pub fn symbol_grid_geometry(frame: Frame, items: &[ItemSize], spec: SymbolGridSpec) -> Geometry {
     let s = frame.scale;
     let inset = (frame.border + dip::PAD) * s;
     let gap = dip::GRID_GAP * s;
     let cell_h = spec.number_height + spec.word_height + 2.0 * dip::GRID_CELL_VERTICAL * s;
     let pad_x = (dip::GRID_CELL_LEFT + dip::GRID_CELL_RIGHT) * s;
-    let cell_w = items
-        .iter()
-        .map(|i| i.number.max(i.word) + pad_x)
-        .fold(32.0 * s, f32::max);
-    let cols = if items.is_empty() {
-        0
-    } else {
-        let single_row_w =
-            cell_w * items.len() as f32 + gap * (items.len().saturating_sub(1)) as f32;
-        let avail = (spec.max_width - 2.0 * inset).max(cell_w);
-        if single_row_w <= avail {
-            items.len()
-        } else {
-            let max_fit = ((avail + gap) / (cell_w + gap)).floor().max(1.0) as usize;
-            // 單列放不下 10 個時優先排成 5×2，對應 1–5 與 6–0 兩列。
-            if items.len() > 5 && max_fit >= 5 {
-                5
-            } else {
-                max_fit.min(items.len())
-            }
-        }
+    let cell_w = |i: &ItemSize| (i.number.max(i.word) + pad_x).max(32.0 * s);
+    let widest = items.iter().map(cell_w).fold(32.0 * s, f32::max);
+    // 排成 `cols` 欄時每一欄的寬度。
+    let column_widths = |cols: usize| -> Vec<f32> {
+        let column = |col| items.iter().skip(col).step_by(cols).map(cell_w);
+        (0..cols)
+            .map(|col| match spec.uniform {
+                true => widest,
+                false => column(col).fold(0.0, f32::max),
+            })
+            .collect()
     };
+    let total =
+        |widths: &[f32]| widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
+    let avail = spec.max_width - 2.0 * inset;
+    // 單列放不下時優先排成 5×2，對應 1–5 與 6–0 兩列；再放不下就更少欄。
+    let widths = std::iter::once(items.len())
+        .chain((1..items.len().min(6)).rev())
+        .map(column_widths)
+        .find(|widths| widths.len() <= 1 || total(widths) <= avail)
+        .unwrap_or_default();
+    let cols = widths.len();
     let rows = if cols == 0 {
         0
     } else {
         items.len().div_ceil(cols)
     };
-    let grid_w = if cols == 0 {
-        0.0
-    } else {
-        cell_w * cols as f32 + gap * (cols.saturating_sub(1)) as f32
-    };
+    let grid_w = total(&widths);
     let multi_page = spec.has_previous || spec.has_next;
     let arrow_w = dip::ARROW_WIDTH * s;
     let arrow_gap = 2.0 * s;
@@ -555,7 +578,8 @@ pub fn symbol_grid_geometry(frame: Frame, items: &[ItemSize], spec: SymbolGridSp
     for (idx, i) in items.iter().enumerate() {
         let col = idx % cols;
         let row = idx / cols;
-        let x = inset + col as f32 * (cell_w + gap);
+        let cell_w = widths[col];
+        let x = inset + widths[..col].iter().map(|w| w + gap).sum::<f32>();
         let y = grid_top + row as f32 * (cell_h + gap);
         let inner_w = cell_w - pad_x;
         boxes.push(ItemBox {
@@ -1073,6 +1097,7 @@ mod tests {
                 word_height: 20.0,
                 has_previous: false,
                 has_next: true,
+                uniform: true,
                 max_width: 1920.0,
             },
         );
@@ -1086,6 +1111,7 @@ mod tests {
                 word_height: 20.0,
                 has_previous: true,
                 has_next: true,
+                uniform: true,
                 max_width: 1920.0,
             },
         );
@@ -1126,6 +1152,7 @@ mod tests {
                 word_height: 20.0 * s,
                 has_previous: false,
                 has_next: true,
+                uniform: true,
                 max_width: work_w,
             },
         );
@@ -1204,5 +1231,72 @@ mod tests {
         };
         let (x2, y2) = place((400, 50), 30, -100, near_right, left_monitor);
         assert_eq!((x2, y2), (-400, 230));
+    }
+
+    #[test]
+    fn emoji_cells_are_as_wide_as_their_own_text() {
+        let size = |word| ItemSize {
+            number: 6.0,
+            word,
+            hint: 0.0,
+        };
+        let spec = SymbolGridSpec {
+            header_width: 80.0,
+            header_height: 18.0,
+            number_height: 14.0,
+            word_height: 20.0,
+            has_previous: false,
+            has_next: true,
+            uniform: false,
+            max_width: 1920.0,
+        };
+        let frame = Frame {
+            orientation: Orientation::Vertical,
+            scale: 1.0,
+            border: 1.0,
+        };
+        // 5 個 emoji 與 5 個顏文字。
+        let items: Vec<ItemSize> = [20.0; 5].into_iter().chain([60.0; 5]).map(size).collect();
+        let g = symbol_grid_geometry(frame, &items, spec);
+        assert_eq!((g.items[0].rect.w, g.items[5].rect.w), (38.0, 78.0));
+        assert_eq!(g.items[6].rect.x - g.items[5].rect.x, 80.0);
+        // 每格都置中。
+        assert_eq!(g.items[5].number_x, 10.0 + (60.0 - 6.0) / 2.0);
+        // 放不下時排成 5×2，上下兩列對齊。
+        let narrow = SymbolGridSpec {
+            max_width: 500.0,
+            ..spec
+        };
+        let g = symbol_grid_geometry(frame, &items, narrow);
+        assert_eq!(g.items[0].rect.x, g.items[5].rect.x);
+        assert_eq!(g.items[0].rect.w, 78.0);
+        assert!(g.width <= 500.0);
+    }
+
+    #[test]
+    fn choosing_an_emoji_marks_the_word_it_replaces() {
+        let list = CandidateList {
+            layout: CandidateLayout::EmojiGrid {
+                title: "「笑」的表情".into(),
+            },
+            ..candidates(1, 1)
+        };
+        let p = preedit(&[("好", 1, false), ("笑", 1, false)], 2, "");
+        let m = marks(&p, Some(&list));
+        assert_eq!(m.underlines, [(0..1, Dotted), (1..2, Bold)]);
+        assert_eq!(m.anchor, Some(1..2));
+    }
+
+    #[test]
+    fn long_phrases_are_shown_shortened() {
+        assert_eq!(shown_text("地址"), "地址");
+        assert_eq!(shown_text(&"長".repeat(16)), "長".repeat(16));
+        assert_eq!(shown_text(&"長".repeat(17)), "長".repeat(16) + "…");
+        assert_eq!(shown_text("王小明\n敬上"), "王小明…");
+        // 截斷處的空白不留。
+        assert_eq!(
+            shown_text("一二三四五六七八九十一二三四五 六"),
+            "一二三四五六七八九十一二三四五…"
+        );
     }
 }

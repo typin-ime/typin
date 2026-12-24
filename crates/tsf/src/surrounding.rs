@@ -121,15 +121,28 @@ fn trailing_line_break(units: &[u16]) -> usize {
     if n == units.len() { 0 } else { n }
 }
 
-/// 範圍裡的文字是不是剛好 `text`。
+/// 範圍裡的文字是不是剛好 `text`；宿主用哪一種換行都算一樣。
 pub fn contains_exactly(ec: u32, range: &ITfRange, text: &str) -> bool {
-    let expected: Vec<u16> = text.encode_utf16().collect();
     // 多留一格：宿主給的比要求的多時也看得出來。
-    let mut buf = vec![0u16; expected.len() + 1];
+    let mut buf = vec![0u16; units_with_crlf(text) + 1];
     let mut len = 0u32;
     // SAFETY: 在編輯工作階段 `ec` 之內；緩衝區有效。
     let read = unsafe { range.GetText(ec, 0, &mut buf, &mut len) };
-    read.is_ok() && buf.get(..len as usize) == Some(&expected[..])
+    let found = buf
+        .get(..len as usize)
+        .and_then(|b| String::from_utf16(b).ok());
+    read.is_ok() && found.is_some_and(|found| unify_line_breaks(&found) == unify_line_breaks(text))
+}
+
+/// 換行統一成 `\n`。
+fn unify_line_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// 換行全寫成 CRLF 時有幾個 UTF-16 單位。
+fn units_with_crlf(text: &str) -> usize {
+    let text = unify_line_breaks(text);
+    text.encode_utf16().count() + text.matches('\n').count()
 }
 
 /// 傳統的 `EDIT` 之類不支援 TSF 的控制項，按鍵用的是一份只有組字區的暫時文件；真正的文字
@@ -155,17 +168,21 @@ pub fn parent(context: &ITfContext) -> Option<ITfContext> {
 /// 插入點之前剛好是 `text` 時，回傳涵蓋它的範圍。
 pub fn range_before_caret(ec: u32, context: &ITfContext, text: &str) -> Option<ITfRange> {
     let selection = password::query_range(ec, context)?;
-    let units = text.encode_utf16().count() as i32;
+    // 宿主可能把一個換行存成一個或兩個單位。
+    let lengths = [
+        unify_line_breaks(text).encode_utf16().count(),
+        units_with_crlf(text),
+    ];
     // SAFETY: 在編輯工作階段 `ec` 之內；只移動複製出來的範圍，不動宿主的選取。
-    unsafe {
+    lengths.into_iter().find_map(|units| unsafe {
         let range = selection.Clone().ok()?;
         range.Collapse(ec, TF_ANCHOR_START).ok()?;
         let mut moved = 0;
         range
-            .ShiftStart(ec, -units, &mut moved, std::ptr::null())
+            .ShiftStart(ec, -(units as i32), &mut moved, std::ptr::null())
             .ok()?;
         contains_exactly(ec, &range, text).then_some(range)
-    }
+    })
 }
 
 /// 轉成 UTF-8：丟掉開頭被切成一半的字元與嵌入物件的佔位字元，換行統一成 `\n`。
@@ -174,10 +191,7 @@ fn clean(units: &[u16]) -> String {
         [0xDC00..=0xDFFF, rest @ ..] => rest,
         _ => units,
     };
-    String::from_utf16_lossy(units)
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace(['\0', '\u{FFFC}', '\u{FFFD}'], "")
+    unify_line_breaks(&String::from_utf16_lossy(units)).replace(['\0', '\u{FFFC}', '\u{FFFD}'], "")
 }
 
 #[cfg(test)]
@@ -199,6 +213,14 @@ mod tests {
     fn embedded_objects_are_dropped_and_line_breaks_unified() {
         assert_eq!(clean(&utf16("一\r二\r\n三\u{FFFC}四\0")), "一\n二\n三四");
         assert_eq!(clean(&[]), "");
+    }
+
+    #[test]
+    fn a_sent_line_break_may_take_one_or_two_units() {
+        assert_eq!(unify_line_breaks("一\r\n二\r三\n"), "一\n二\n三\n");
+        for text in ["一\n二", "一\r二", "一\r\n二"] {
+            assert_eq!(units_with_crlf(text), 4);
+        }
     }
 
     #[test]

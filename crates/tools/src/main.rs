@@ -1,7 +1,9 @@
 //! ime-tools：資料管線 CLI。
 
 use ime_learn::{PackStore, PhrasePack, default_user_dict_path, packs_dir_beside};
-use ime_tools::{autogold, context, g2p::G2p, import_pack, libchewing, official_pack, review};
+use ime_tools::{
+    autogold, context, emoji, g2p::G2p, import_pack, libchewing, official_pack, review,
+};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -15,6 +17,7 @@ const USAGE: &str = "usage:
   ime-tools build-context [--lexicon <dict/chewing_v4 資料夾>] [--list <條目清單>] [--corpus <條目文字資料夾>] [--out <評測句檔>] [--per-article <每篇最多幾句>]
   ime-tools review-gold [--lexicon <dict/chewing_v4 資料夾>] [--input <自動標註集 TSV>] [--out <黃金集 TSV>] [--rejected <略過清單>] [--sample <目標句數>] [--port <埠號>]
   ime-tools build-pack [--source <來源快照資料夾>] [--name <名稱>] [--dict <基礎詞庫檔>] [--out <主題詞庫檔>]
+  ime-tools build-emoji [--source <zh_Hant.xml 與 emoji-test.txt 所在資料夾>] [--cldr <CLDR 版本>] [--out <表情資料檔>]
   ime-tools import-pack --input <文字檔、CSV 或 TSV> [--name <名稱>] [--column <欄名或第幾欄>] [--version <版本>] [--source <來源>] [--license <授權>] [--dict <基礎詞庫檔>] [--dir <主題詞庫資料夾>]
   ime-tools packs [--dir <主題詞庫資料夾>]
   ime-tools enable-pack --name <主題詞庫> [--dir <主題詞庫資料夾>]
@@ -31,6 +34,7 @@ fn main() -> ExitCode {
         Some("build-context") => build_context(&args[1..]),
         Some("review-gold") => review_gold(&args[1..]),
         Some("build-pack") => build_official_pack(&args[1..]),
+        Some("build-emoji") => build_emoji(&args[1..]),
         Some("import-pack") => import_personal_pack(&args[1..]),
         Some("packs") => list_packs(&args[1..]),
         Some("enable-pack") => switch_pack(&args[1..], true),
@@ -386,6 +390,28 @@ fn build_official_pack(args: &[String]) -> Result<(), Error> {
     };
     std::fs::write(&out, pack.to_text())?;
     println!("輸出         {}", out.display());
+    Ok(())
+}
+
+/// 由 CLDR 與 emoji-test.txt 產生表情符號的中文關鍵字檔（來源網址見 data/emoji.NOTICE.txt）。
+fn build_emoji(args: &[String]) -> Result<(), Error> {
+    let f = flags(
+        args,
+        &[
+            ("source", "data/corpora/emoji"),
+            ("cldr", "48"),
+            ("out", "data/emoji.txt"),
+        ],
+    )?;
+    let read = |name: &str| {
+        let path = Path::new(&f["source"]).join(name);
+        std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let (emoji, report) = emoji::build(&read("zh_Hant.xml")?, &read("emoji-test.txt")?);
+    std::fs::write(&f["out"], emoji::to_text(&emoji, &f["cldr"]))?;
+    println!("表情         {}", emoji.len());
+    println!("沒有中文名稱 {}", report.unnamed.join(" "));
+    println!("輸出         {}", f["out"]);
     Ok(())
 }
 

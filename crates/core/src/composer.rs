@@ -8,6 +8,10 @@
 //! 翻頁、固定段落）、Tab 換整句，以及空組字區時把無關按鍵交還宿主。
 //! 全形標點與符號表由後續 ticket 加上。
 //!
+//! 候選窗開著時按 ` 切到選取的詞的表情符號與顏文字（[`EmojiTable`]，D11）；打出快速片語的關鍵詞時，
+//! 內容從第二個候選起列出（[`QuickPhrases`]）。選了之後那幾個音節換成那段文字，在組字區裡
+//! 當成一個字：游標不會停在中間，刪除時整個刪掉。
+//!
 //! 中英模式由平台殼持有、隨按鍵帶進來；Caps Lock 開著等同英文模式。英文時組字區空著就把
 //! 按鍵交還宿主，組字區有字時把字元原樣插在游標處，按 Enter 和中文一起送出。
 //! Ctrl、Alt 組合鍵交還宿主，組字中也一樣；例外是組字中的 Ctrl+A（選取整個組字區）與
@@ -43,10 +47,12 @@ use std::sync::Arc;
 use crate::annotate::{Piece, annotate, is_han};
 use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Pin, Segment, Unit, Word, phrase_score};
 use crate::dict::Dictionary;
+use crate::emoji::EmojiTable;
 use crate::english::{self, End, Judge, Reading};
 use crate::keyboard::{self, KeyResult, Splits, SyllableEditor};
 use crate::learned::{Context, Learned, Observation};
 use crate::lookup::Lookup;
+use crate::quick_phrases::QuickPhrases;
 use crate::rerank::{self, NoopReranker, Reranker};
 use crate::syllable::{Syllable, Tone};
 use crate::symbols::SymbolTable;
@@ -63,6 +69,8 @@ pub const PAGE_SIZE: usize = 10;
 pub const MAX_ALTERNATIVES: usize = 10;
 /// 按過「別再這樣選」的詞被單字拼回來時，試幾個同音詞來換掉它。
 const REJECTED_REPLACEMENTS: usize = 3;
+/// 組字區裡代表換行的符號。
+const LINE_BREAK: &str = "↵";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -186,6 +194,7 @@ impl From<Key> for KeyEvent {
 /// 組字區的一段（一個詞）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreeditSegment {
+    /// 只有一行：換上的文字裡的換行顯示成 [`LINE_BREAK`]，送出時才是真的換行。
     pub text: String,
     /// 這段涵蓋的音節數；段與段之間就是斷詞邊界。
     pub syllables: usize,
@@ -197,7 +206,7 @@ pub struct PreeditSegment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub text: String,
-    /// 次要說明文字（符號表分類層的代表符號，其餘為空）。
+    /// 次要說明文字：符號表分類層的代表符號，表情層給螢幕報讀的名稱，其餘為空。
     pub hint: String,
     pub start: usize,
     pub syllables: usize,
@@ -205,6 +214,8 @@ pub struct Candidate {
     pub reading: Vec<Syllable>,
     /// 候選窗開著時按了「別再這樣選」；關掉候選窗之前都標著，再按一次復原。
     pub demoted: bool,
+    /// 選了之後 `text` 取代的詞（表情層與快速片語）；一般候選是 `None`。
+    pub replaces: Option<String>,
 }
 
 /// 候選窗的版面種類。
@@ -217,6 +228,8 @@ pub enum CandidateLayout {
     SymbolCategories,
     /// 符號表符號層（每列 10 格，頂端顯示分類名稱）。
     SymbolGrid { title: String },
+    /// 一個詞的表情符號與顏文字（每列 10 格，頂端顯示是哪個詞）。
+    EmojiGrid { title: String },
 }
 
 /// 候選窗的完整狀態。目前頁由選取位置決定。
@@ -360,6 +373,11 @@ enum Picker {
         category: usize,
         selected: usize,
     },
+    Emoji {
+        list: CandidateList,
+        /// 按 Esc 回去的一般候選。
+        words: Box<Picker>,
+    },
 }
 
 /// `segments` 中使用者教過的詞：(起始音節, 音節數, 文字)。
@@ -495,6 +513,8 @@ struct Run {
 pub struct Composer<D> {
     dict: D,
     symbols: Arc<SymbolTable>,
+    emoji: Arc<EmojiTable>,
+    quick_phrases: Arc<QuickPhrases>,
     /// 主題詞庫層，由下而上疊在基礎模型之上（ADR 0012）。
     packs: Vec<Arc<UserDictData>>,
     /// 使用者層，疊在所有主題詞庫之上（ADR 0006）。
@@ -548,6 +568,8 @@ impl<D: Dictionary> Composer<D> {
         Self {
             dict,
             symbols,
+            emoji: Arc::default(),
+            quick_phrases: Arc::default(),
             packs: Vec::new(),
             user_dict,
             reranker: Arc::new(NoopReranker),
@@ -598,6 +620,16 @@ impl<D: Dictionary> Composer<D> {
         self.packs = packs;
     }
 
+    /// 換掉表情資料；空的就是關閉。隨時可以換，下一次按 ` 起生效。
+    pub fn set_emoji(&mut self, emoji: Arc<EmojiTable>) {
+        self.emoji = emoji;
+    }
+
+    /// 換掉快速片語；空的就是關閉。隨時可以換，下一次打開候選窗起生效。
+    pub fn set_quick_phrases(&mut self, phrases: Arc<QuickPhrases>) {
+        self.quick_phrases = phrases;
+    }
+
     /// 這一刻要疊在基礎模型上的各層（主題詞庫與使用者層快照），供 [`LayeredDict::stacked`] 使用。
     fn layers(&self) -> DictLayers {
         DictLayers {
@@ -645,11 +677,12 @@ impl<D: Dictionary> Composer<D> {
         let mut start = 0;
         let mut words = Vec::new();
         for s in &sent.segments {
-            if sent.lattice.literal(start).is_none() {
+            if s.replacement.is_some() || sent.lattice.literal(start).is_none() {
                 words.push(Pin {
                     start,
                     syllables: s.syllables,
                     text: s.text.clone(),
+                    replacement: s.replacement.clone(),
                 });
             }
             start += s.syllables;
@@ -716,12 +749,13 @@ impl<D: Dictionary> Composer<D> {
         let (from, to) = (from - at, to - at);
         let typed = sent.lattice.units();
         let (mut units, mut pins) = (Vec::new(), Vec::new());
-        let mut pin = |typed: &[Unit], text: &str| {
-            if !matches!(typed, [Unit::Literal(_)]) {
+        let mut pin = |typed: &[Unit], text: &str, replacement: Option<&String>| {
+            if replacement.is_some() || !matches!(typed, [Unit::Literal(_)]) {
                 pins.push(Pin {
                     start: units.len(),
                     syllables: typed.len(),
                     text: text.to_owned(),
+                    replacement: replacement.cloned(),
                 });
             }
             units.extend_from_slice(typed);
@@ -729,29 +763,29 @@ impl<D: Dictionary> Composer<D> {
         let (mut byte, mut unit) = (0, 0);
         for s in &sent.segments {
             let typed = &typed[unit..unit + s.syllables];
-            let (start, end) = (byte, byte + s.text.len());
+            let (start, end) = (byte, byte + s.output().len());
             (byte, unit) = (end, unit + s.syllables);
             if end <= from || start >= to {
                 continue;
             }
             if from <= start && end <= to {
-                pin(typed, &s.text);
+                pin(typed, &s.text, s.replacement.as_ref());
                 continue;
             }
             // 只選了詞的一部分：拆成單字，一字一音節才知道哪個字是哪個音節。
-            if s.text.chars().count() != s.syllables {
+            if s.replacement.is_some() || s.text.chars().count() != s.syllables {
                 return None;
             }
             for ((i, c), typed) in s.text.char_indices().zip(typed) {
                 if (from..to).contains(&(start + i)) {
-                    pin(&[*typed], c.encode_utf8(&mut [0; 4]));
+                    pin(&[*typed], c.encode_utf8(&mut [0; 4]), None);
                 }
             }
         }
         let dict = LayeredDict::stacked(&self.dict, self.layers());
         let lattice = Lattice::from_units(&dict, units, pins, sent.lattice.tolerance());
         // 單字不一定能照詞裡的讀音打出來，詞庫也可能在送出之後改過。
-        (segments_text(&lattice.best()) == selected).then_some(lattice)
+        (output_text(&lattice.best()) == selected).then_some(lattice)
     }
 
     /// 依上下文替選取的文字標音（[`annotate`]）組成的網格。
@@ -765,6 +799,7 @@ impl<D: Dictionary> Composer<D> {
                         start: units.len(),
                         syllables: reading.len(),
                         text,
+                        replacement: None,
                     });
                     units.extend(reading.into_iter().map(Unit::Syllable));
                 }
@@ -782,7 +817,7 @@ impl<D: Dictionary> Composer<D> {
         self.lattice = lattice;
         self.set_surrounding_text(earlier);
         self.refresh();
-        if segments_text(&self.segments) != text {
+        if output_text(&self.segments) != text {
             // 詞庫在送出之後改過，拼不回原來的字：不動使用者的文字。
             self.clear();
             return Vec::new();
@@ -801,7 +836,31 @@ impl<D: Dictionary> Composer<D> {
                 // 後面還有標點：游標放在詞的前面，候選才是這個詞。
                 self.cursor = word.start;
             }
-            self.open_candidates();
+            let mut items = self.candidate_items();
+            let original = items.iter().position(|c| {
+                (c.start, c.syllables) == (word.start, word.syllables) && c.text == word.text
+            });
+            if let Some(at) = original {
+                items[..=at].rotate_right(1);
+            }
+            self.offer_quick_phrases(&mut items);
+            if let Some(text) = word.replacement {
+                // 畫面上的是換上的文字：它才是原本的，要能再換回字。
+                items.retain(|c| c.replaces.is_none() || c.text != text);
+                items.insert(
+                    0,
+                    Candidate {
+                        text,
+                        hint: String::new(),
+                        start: word.start,
+                        syllables: word.syllables,
+                        reading: Vec::new(),
+                        demoted: false,
+                        replaces: Some(word.text),
+                    },
+                );
+            }
+            self.picker = words_picker(items, 0, Vec::new());
             let mut chars = text.chars();
             let lookup = match (chars.next(), chars.next()) {
                 (Some(c), None) if self.reading_lookup => {
@@ -810,12 +869,6 @@ impl<D: Dictionary> Composer<D> {
                 _ => None,
             };
             if let Some(Picker::Words { list, .. }) = &mut self.picker {
-                let original = list.items.iter().position(|c| {
-                    (c.start, c.syllables) == (word.start, word.syllables) && c.text == word.text
-                });
-                if let Some(at) = original {
-                    list.items[..=at].rotate_right(1);
-                }
                 list.lookup = lookup;
             }
         }
@@ -837,7 +890,7 @@ impl<D: Dictionary> Composer<D> {
             Sent {
                 lattice: self.lattice.clone(),
                 segments: self.segments.clone(),
-                text: segments_text(&self.segments),
+                text: output_text(&self.segments),
                 before: self.surrounding.chars().next_back(),
             }
         };
@@ -850,6 +903,7 @@ impl<D: Dictionary> Composer<D> {
                 word: None,
                 syllables: 1,
                 reading: vec![Syllable::default()],
+                replacement: None,
             });
             sent.text.push(c);
         }
@@ -1077,6 +1131,9 @@ impl<D: Dictionary> Composer<D> {
             }
         }
         if self.picker.is_some() {
+            if event.key == Key::Char('`') && self.open_emoji() {
+                return self.snapshot();
+            }
             if let Some(effects) = self.selection_key(event) {
                 return effects;
             }
@@ -1116,10 +1173,9 @@ impl<D: Dictionary> Composer<D> {
                 }
                 // 先刪未完成的注音符號，沒有時刪游標前的音節。
                 if !self.editor.backspace() && self.cursor > 0 {
-                    self.cursor -= 1;
-                    let dict = LayeredDict::stacked(&self.dict, self.layers());
-                    self.lattice.remove(&dict, self.cursor);
-                    self.refresh();
+                    let end = self.cursor;
+                    self.cursor = self.step_left();
+                    self.erase(self.cursor, end);
                 }
                 // 被蓋掉的符號不在畫面上，不能留在記錄裡。
                 if self.editor.pending().is_empty() && self.cursor <= self.run.start {
@@ -1130,10 +1186,7 @@ impl<D: Dictionary> Composer<D> {
             }
             Key::Delete => {
                 self.erased = true;
-                let dict = LayeredDict::stacked(&self.dict, self.layers());
-                if self.lattice.remove(&dict, self.cursor).is_some() {
-                    self.refresh();
-                }
+                self.erase(self.cursor, self.step_right());
                 self.end_if_empty();
                 self.snapshot()
             }
@@ -1160,8 +1213,8 @@ impl<D: Dictionary> Composer<D> {
         // 還不成音節的注音符號永遠在游標處，組到一半時這些鍵沒有作用。
         if self.editor.pending().is_empty() {
             match key {
-                Key::Left => self.cursor = self.cursor.saturating_sub(1),
-                Key::Right => self.cursor = (self.cursor + 1).min(self.lattice.len()),
+                Key::Left => self.cursor = self.step_left(),
+                Key::Right => self.cursor = self.step_right(),
                 Key::Home => self.cursor = 0,
                 Key::End => self.cursor = self.lattice.len(),
                 Key::Down => self.open_candidates(),
@@ -1170,6 +1223,37 @@ impl<D: Dictionary> Composer<D> {
             }
         }
         self.snapshot()
+    }
+
+    /// 游標往左一步的位置；換上的文字一次跨過。
+    fn step_left(&self) -> usize {
+        match self
+            .lattice
+            .replaced(|p| p.start + p.syllables == self.cursor)
+        {
+            Some(p) => p.start,
+            None => self.cursor.saturating_sub(1),
+        }
+    }
+
+    /// 游標往右一步的位置；換上的文字一次跨過。
+    fn step_right(&self) -> usize {
+        match self.lattice.replaced(|p| p.start == self.cursor) {
+            Some(p) => p.start + p.syllables,
+            None => (self.cursor + 1).min(self.lattice.len()),
+        }
+    }
+
+    /// 刪掉 `[start, end)` 這幾格並重算整句。
+    fn erase(&mut self, start: usize, end: usize) {
+        if start == end {
+            return;
+        }
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
+        for _ in start..end {
+            self.lattice.remove(&dict, start);
+        }
+        self.refresh();
     }
 
     /// 候選窗或符號表開著時的按鍵；與選擇無關時回傳 `None`。
@@ -1225,6 +1309,7 @@ impl<D: Dictionary> Composer<D> {
             OpenCategory(usize),
             InsertSymbol(String),
             BackToCategories(usize),
+            BackToWords,
             Close,
             Stay,
         }
@@ -1259,6 +1344,13 @@ impl<D: Dictionary> Composer<D> {
                     Nav::Moved => Action::Stay,
                 }
             }
+            Picker::Emoji { list, .. } => {
+                match navigate(&mut list.selected, list.items.len(), list.page_size, key)? {
+                    Nav::Pick(i) => Action::ChooseWord(i),
+                    Nav::Escape => Action::BackToWords,
+                    Nav::Moved => Action::Stay,
+                }
+            }
         };
         match action {
             Action::ChooseWord(index) => {
@@ -1283,6 +1375,12 @@ impl<D: Dictionary> Composer<D> {
                 self.picker = Some(Picker::SymbolCategories { selected: category });
                 Some(self.snapshot())
             }
+            Action::BackToWords => {
+                if let Some(Picker::Emoji { words, .. }) = self.picker.take() {
+                    self.picker = Some(*words);
+                }
+                Some(self.snapshot())
+            }
             Action::Close => {
                 self.picker = None;
                 Some(self.snapshot())
@@ -1301,7 +1399,8 @@ impl<D: Dictionary> Composer<D> {
         }
         let start = self.cursor - n;
         let end = self.cursor;
-        if self.lattice.has_literal(start, end) {
+        let replaced = |p: &Pin| p.start < end && start < p.start + p.syllables;
+        if self.lattice.has_literal(start, end) || self.lattice.replaced(replaced).is_some() {
             return None;
         }
         let text = slice_segments_text(&self.segments, start, end)?;
@@ -1385,6 +1484,7 @@ impl<D: Dictionary> Composer<D> {
         self.refresh();
         if matches!(notice, Notice::Removed(_)) {
             items = self.candidate_items();
+            self.offer_quick_phrases(&mut items);
         }
         for item in &mut items {
             item.demoted = rejected
@@ -1393,7 +1493,7 @@ impl<D: Dictionary> Composer<D> {
         }
         let mut selected = index.min(items.len().saturating_sub(1));
         if matches!(notice, Notice::Rejected(_) | Notice::RejectedHere(_)) {
-            let kept = |i: &usize| !items[*i].demoted;
+            let kept = |i: &usize| !items[*i].demoted && items[*i].replaces.is_none();
             selected = (index + 1..items.len())
                 .find(kept)
                 .or_else(|| (0..index).rev().find(kept))
@@ -1425,32 +1525,138 @@ impl<D: Dictionary> Composer<D> {
 
     /// 選定一個候選：固定成段落、關閉候選窗、游標移到這段之後。
     fn choose(&mut self, index: usize) {
-        let Some(Picker::Words { list, .. }) = self.picker.take() else {
+        let Some(Picker::Words { list, .. } | Picker::Emoji { list, .. }) = self.picker.take()
+        else {
             return;
         };
         let c = &list.items[index];
         let dict = LayeredDict::stacked(&self.dict, self.layers());
-        if self.lattice.pin(&dict, c.start, c.syllables, &c.text) {
+        let chosen = match &c.replaces {
+            Some(word) => {
+                let pin = Pin {
+                    start: c.start,
+                    syllables: c.syllables,
+                    text: word.clone(),
+                    replacement: Some(c.text.clone()),
+                };
+                self.lattice.replace(&dict, pin);
+                true
+            }
+            None => self.lattice.pin(&dict, c.start, c.syllables, &c.text),
+        };
+        if chosen {
             self.refresh();
             self.cursor = (c.start + c.syllables).min(self.lattice.len());
         }
     }
 
     fn open_candidates(&mut self) {
-        self.picker = words_picker(self.candidate_items(), 0, Vec::new());
+        let mut items = self.candidate_items();
+        self.offer_quick_phrases(&mut items);
+        self.picker = words_picker(items, 0, Vec::new());
+    }
+
+    /// 候選作用的範圍，一種長度一個，長的在前：句中從游標開始，句尾在句尾結束。
+    fn candidate_spans(&self) -> impl Iterator<Item = (usize, usize)> + use<D> {
+        let (cursor, len) = (self.cursor, self.lattice.len());
+        let at_end = cursor >= len;
+        let room = if at_end { len } else { len - cursor };
+        (1..=room.min(MAX_WORD_SYLLABLES)).rev().map(move |n| {
+            let start = if at_end { len - n } else { cursor };
+            (start, start + n)
+        })
+    }
+
+    /// 畫面上的一段（或相連的幾段）是快速片語的關鍵詞時，把內容排在第二個候選起；第一個候選
+    /// 永遠不變。
+    fn offer_quick_phrases(&self, items: &mut Vec<Candidate>) {
+        if self.quick_phrases.is_empty() || items.is_empty() {
+            return;
+        }
+        let mut at = 0;
+        let mut boundaries = vec![0];
+        for s in &self.segments {
+            at += s.syllables;
+            boundaries.push(at);
+        }
+        let whole = |&(start, end): &(usize, usize)| {
+            boundaries.contains(&start) && boundaries.contains(&end)
+        };
+        let offered = self
+            .candidate_spans()
+            .filter(whole)
+            .find_map(|(start, end)| {
+                let word = slice_segments_text(&self.segments, start, end)?;
+                let phrases = self.quick_phrases.find(&word).map(|p| Candidate {
+                    text: p.content.clone(),
+                    hint: String::new(),
+                    start,
+                    syllables: end - start,
+                    reading: Vec::new(),
+                    demoted: false,
+                    replaces: Some(word.clone()),
+                });
+                let phrases: Vec<Candidate> = phrases.collect();
+                (!phrases.is_empty()).then_some(phrases)
+            });
+        items.splice(1..1, offered.unwrap_or_default());
+    }
+
+    /// 從一般候選切到選取的詞的表情（D11）；它沒有表情時，改找畫面上的字，長的詞先。
+    /// 都沒有、或開著的不是一般候選時回傳 `false`，什麼都不變。
+    fn open_emoji(&mut self) -> bool {
+        let Some(Picker::Words { list, .. }) = &self.picker else {
+            return false;
+        };
+        let on_screen = |c: &&Candidate| {
+            let shown = slice_segments_text(&self.segments, c.start, c.start + c.syllables);
+            shown.is_some_and(|shown| shown == c.text)
+        };
+        let selected = list.items.get(list.selected);
+        let words = selected
+            .into_iter()
+            .chain(list.items.iter().filter(on_screen));
+        let found = words.filter(|c| c.replaces.is_none()).find_map(|word| {
+            let found = self.emoji.find(&word.text);
+            (!found.is_empty()).then_some((word, found))
+        });
+        let Some((word, found)) = found else {
+            return false;
+        };
+        let items = found.into_iter().map(|e| Candidate {
+            text: e.text,
+            hint: e.name,
+            start: word.start,
+            syllables: word.syllables,
+            reading: Vec::new(),
+            demoted: false,
+            replaces: Some(word.text.clone()),
+        });
+        let list = CandidateList {
+            items: items.collect(),
+            selected: 0,
+            page_size: PAGE_SIZE,
+            layout: CandidateLayout::EmojiGrid {
+                title: format!("「{}」的表情", word.text),
+            },
+            lookup: None,
+        };
+        let words = self.picker.take().expect("一般候選開著");
+        self.picker = Some(Picker::Emoji {
+            list,
+            words: Box::new(words),
+        });
+        true
     }
 
     /// 游標處的候選：句中取從游標開始的詞，句尾取在句尾結束的詞；長詞在前。
     fn candidate_items(&self) -> Vec<Candidate> {
         let shown = self.shown_reading();
-        let len = self.lattice.len();
-        let at_end = self.cursor >= len;
-        let room = if at_end { len } else { len - self.cursor };
         let dict = LayeredDict::stacked(&self.dict, self.layers());
         let mut items = Vec::new();
-        for n in (1..=room.min(MAX_WORD_SYLLABLES)).rev() {
-            let start = if at_end { len - n } else { self.cursor };
-            if self.lattice.has_literal(start, start + n) {
+        for (start, end) in self.candidate_spans() {
+            let n = end - start;
+            if self.lattice.has_literal(start, end) {
                 // 英文字母沒有其他寫法，唯一的候選就是它自己。
                 if let Some(c) = self.lattice.literal(start).filter(|_| n == 1) {
                     items.push(Candidate {
@@ -1460,11 +1666,12 @@ impl<D: Dictionary> Composer<D> {
                         syllables: 1,
                         reading: Vec::new(),
                         demoted: false,
+                        replaces: None,
                     });
                 }
                 continue;
             }
-            let mut words = self.lattice.candidates(&dict, start, start + n, &shown);
+            let mut words = self.lattice.candidates(&dict, start, end, &shown);
             // 只選過一兩次的詞還不會到處變成首選，但在候選窗裡已經排到前面。
             let favor = |w: &Word<'_>| dict.favor(&w.reading, w.phrase.text);
             words.sort_by(|a, b| favor(b).total_cmp(&favor(a)));
@@ -1490,6 +1697,7 @@ impl<D: Dictionary> Composer<D> {
                     syllables: 1,
                     reading: Vec::new(),
                     demoted: false,
+                    replaces: None,
                 });
             items.extend(words.into_iter().map(|w| Candidate {
                 text: w.phrase.text.to_owned(),
@@ -1498,6 +1706,7 @@ impl<D: Dictionary> Composer<D> {
                 syllables: n,
                 reading: w.reading,
                 demoted: false,
+                replaces: None,
             }));
             items.extend(zhuyin);
         }
@@ -1937,7 +2146,7 @@ impl<D: Dictionary> Composer<D> {
     fn commit_all(&mut self) -> Vec<Effect> {
         self.learn(self.segments.len());
         self.remember(None);
-        let text = segments_text(&self.segments);
+        let text = output_text(&self.segments);
         self.clear();
         let mut effects = Vec::new();
         if !text.is_empty() {
@@ -1950,7 +2159,7 @@ impl<D: Dictionary> Composer<D> {
     fn commit_with(&mut self, tail: char) -> Vec<Effect> {
         self.learn(self.segments.len());
         self.remember(Some(tail));
-        let mut text = segments_text(&self.segments);
+        let mut text = output_text(&self.segments);
         text.push(tail);
         self.clear();
         let mut effects = vec![Effect::Commit(text)];
@@ -1966,7 +2175,7 @@ impl<D: Dictionary> Composer<D> {
         }
         let first = self.segments.remove(0);
         // 送出的這段現在就在組字區前面，接著的重排要看得到它。
-        let before = std::mem::take(&mut self.surrounding) + &first.text;
+        let before = std::mem::take(&mut self.surrounding) + first.output();
         self.set_surrounding_text(&before);
         // 這次按過「別再這樣選」、前文正是送出的這段：之後它在最前面，照樣算數。
         Arc::make_mut(&mut self.rejected).drop_before(&first.text);
@@ -1979,7 +2188,7 @@ impl<D: Dictionary> Composer<D> {
             None => self.run = Run::default(),
         }
         self.refresh();
-        Effect::Commit(first.text)
+        Effect::Commit(first.output().to_owned())
     }
 
     /// 組字區被逐格刪空也算組字結束。
@@ -2072,7 +2281,7 @@ impl<D: Dictionary> Composer<D> {
 
     fn picker_list(&self) -> Option<CandidateList> {
         match self.picker.as_ref()? {
-            Picker::Words { list, .. } => Some(list.clone()),
+            Picker::Words { list, .. } | Picker::Emoji { list, .. } => Some(list.clone()),
             Picker::SymbolCategories { selected } => Some(CandidateList {
                 items: self
                     .symbols
@@ -2085,6 +2294,7 @@ impl<D: Dictionary> Composer<D> {
                         syllables: 0,
                         reading: Vec::new(),
                         demoted: false,
+                        replaces: None,
                     })
                     .collect(),
                 selected: *selected,
@@ -2105,6 +2315,7 @@ impl<D: Dictionary> Composer<D> {
                             syllables: 0,
                             reading: Vec::new(),
                             demoted: false,
+                            replaces: None,
                         })
                         .collect(),
                     selected: *selected,
@@ -2131,7 +2342,7 @@ impl<D: Dictionary> Composer<D> {
                     .any(|p| p.start == start && p.syllables == s.syllables);
                 start += s.syllables;
                 PreeditSegment {
-                    text: s.text.clone(),
+                    text: s.output().replace('\n', LINE_BREAK),
                     syllables: s.syllables,
                     pinned,
                 }
@@ -2208,8 +2419,14 @@ fn is_line_break(c: char) -> bool {
     )
 }
 
+/// 選字用的文字：換過的詞是原本的關鍵詞。
 fn segments_text(segments: &[Segment]) -> String {
     segments.iter().map(|s| s.text.as_str()).collect()
+}
+
+/// 顯示與送出的文字。
+fn output_text(segments: &[Segment]) -> String {
+    segments.iter().map(Segment::output).collect()
 }
 
 /// Ctrl+A：選取整個組字區。

@@ -10,6 +10,7 @@ mod caption;
 mod import;
 mod learned;
 mod packs;
+mod quick_phrases;
 mod taskbar;
 
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use ime_core::{BaseDict, FuzzySounds};
-use ime_learn::{PackStore, UserFiles};
+use ime_learn::{PackStore, QuickPhraseFile, UserFiles, quick_phrases_path_beside};
 use ime_options::taskbar_icon::TaskbarIcon;
 use ime_options::{CandidateOrientation, Options, ReconvertKey};
 use ime_protocol::client::{Client, Handshake};
@@ -35,12 +36,13 @@ struct App {
     pipe: String,
     options: Options,
     store: PackStore,
+    quick_phrases: QuickPhraseFile,
     g2p: OnceLock<G2p>,
     /// 正在確認注音的匯入。
     draft: Mutex<Option<import::Draft>>,
     /// 學習紀錄頁最近一次單筆操作的復原資料。
     learned_undo: Mutex<Option<learned::Undo>>,
-    /// 改主題詞庫或學習紀錄（含通知引擎）一次只做一件；指令在不同執行緒上跑，同時改會互相蓋掉。
+    /// 改主題詞庫、學習紀錄（含通知引擎）或快速片語，一次只做一件；指令在不同執行緒上跑，同時改會互相蓋掉。
     changing: Mutex<()>,
     /// 換工作列圖示也一次只做一件：會寫同一個檔案，還會切換輸入法。
     changing_icon: Mutex<()>,
@@ -67,6 +69,7 @@ impl App {
         let files = UserFiles::locate(user_dict, options.user_folder())
             .ok_or("找不到 %APPDATA%，請用 --user-dict 指定使用者詞庫")?;
         let store = PackStore::open(&files.packs_dir);
+        let quick_phrases = QuickPhraseFile::open(quick_phrases_path_beside(&files.user_dict));
         Ok(Self {
             dict,
             user_dict: files.user_dict,
@@ -75,6 +78,7 @@ impl App {
             pipe,
             options,
             store,
+            quick_phrases,
             g2p: OnceLock::new(),
             draft: Mutex::default(),
             learned_undo: Mutex::default(),
@@ -149,6 +153,8 @@ struct OptionValues {
     fuzzy_pairs: Vec<FuzzyPair>,
     mixed_english: bool,
     reading_lookup: bool,
+    emoji: bool,
+    quick_phrases: bool,
     reconvert_key: Shortcut,
 }
 
@@ -188,6 +194,8 @@ fn options(app: State<App>) -> OptionValues {
         },
         mixed_english: app.options.mixed_english(),
         reading_lookup: app.options.reading_lookup(),
+        emoji: app.options.emoji(),
+        quick_phrases: app.options.quick_phrases(),
     }
 }
 
@@ -249,6 +257,17 @@ fn set_reading_lookup(app: State<App>, on: bool) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
+fn set_emoji(app: State<App>, on: bool) -> Result<(), String> {
+    app.options.set_emoji(on).map_err(|e| not_saved(&e))
+}
+
+#[tauri::command(async)]
+fn set_quick_phrases(app: State<App>, on: bool) -> Result<(), String> {
+    let saved = app.options.set_quick_phrases(on);
+    saved.map_err(|e| not_saved(&e))
+}
+
+#[tauri::command(async)]
 fn set_fuzzy_sounds(app: State<App>, on: bool) -> Result<(), String> {
     let saved = app.options.set_fuzzy_sounds(on);
     saved.map_err(|e| not_saved(&e))
@@ -284,6 +303,7 @@ enum Target {
     /// 放基礎詞庫等資料檔的資料夾。
     DataFolder,
     UserDict,
+    QuickPhrases,
     Pack {
         id: String,
     },
@@ -307,6 +327,11 @@ fn open(app: State<App>, target: Target) -> Result<(), String> {
         Target::UserDict if app.user_dict.exists() => path(&app.user_dict),
         Target::UserDict => {
             Err("還沒有自訂詞。打字時按 Ctrl＋2 到 9 就能新增，之後可以在這裡看到".into())
+        }
+        Target::QuickPhrases => {
+            let file = &app.quick_phrases;
+            file.create_if_missing().map_err(|e| not_saved(&e))?;
+            path(file.path())
         }
         Target::Pack { id } => path(&packs::find(&app.store, &id).map(|p| app.store.path(&p.id))?),
         Target::Source => url(REPOSITORY),
@@ -356,6 +381,8 @@ fn main() {
             set_fuzzy_pairs,
             set_mixed_english,
             set_reading_lookup,
+            set_emoji,
+            set_quick_phrases,
             set_reconvert_key,
             open,
             caption::place_caption_buttons,
@@ -366,6 +393,9 @@ fn main() {
             packs::set_pack_enabled,
             packs::remove_pack,
             packs::restore_pack,
+            quick_phrases::quick_phrases,
+            quick_phrases::add_quick_phrase,
+            quick_phrases::remove_quick_phrase,
             learned::learned,
             learned::forget_learned,
             learned::restore_rejected,

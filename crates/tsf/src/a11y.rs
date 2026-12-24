@@ -33,11 +33,16 @@ pub fn candidate_announcement(list: &CandidateList) -> Option<String> {
     let prefix = match &list.layout {
         CandidateLayout::Words => String::new(),
         CandidateLayout::SymbolCategories => "符號分類，".to_owned(),
-        CandidateLayout::SymbolGrid { title } => format!("{title}，"),
+        CandidateLayout::SymbolGrid { title } | CandidateLayout::EmojiGrid { title } => {
+            format!("{title}，")
+        }
     };
     let text = if matches!(list.layout, CandidateLayout::SymbolCategories) && !item.hint.is_empty()
     {
         format!("{} {}", item.text, item.hint)
+    } else if matches!(list.layout, CandidateLayout::EmojiGrid { .. }) {
+        // 顏文字一個個符號唸出來聽不懂，emoji 各家唸法不同：一律唸我們的名稱。
+        item.hint.clone()
     } else if item.demoted {
         format!("{}，不再優先選", item.text)
     } else {
@@ -341,6 +346,21 @@ mod tests {
         assert_eq!(
             candidate_announcement(&list).as_deref(),
             Some("箭頭，第 1 項，→")
+        );
+        // 表情唸名稱，不唸符號。
+        let emoji = |text: &str, hint: &str| {
+            let mut list = list.clone();
+            list.layout = CandidateLayout::EmojiGrid {
+                title: "「笑」的表情".into(),
+            };
+            list.items[0].text = text.into();
+            list.items[0].hint = hint.into();
+            candidate_announcement(&list).unwrap()
+        };
+        assert_eq!(emoji("😄", "呵呵"), "「笑」的表情，第 1 項，呵呵");
+        assert_eq!(
+            emoji("(≧▽≦)", "顏文字 1"),
+            "「笑」的表情，第 1 項，顏文字 1"
         );
     }
 

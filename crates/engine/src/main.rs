@@ -2,7 +2,8 @@
 //!
 //! 用法：`ime-engine [--dict PATH] [--symbols PATH] [--user-dict PATH] [--packs-dir PATH] [--reranker PATH] [--pipe NAME] [--options-key KEY] [--trace]`。
 //! 預設詞庫是執行檔旁的 `base.dict`；使用者詞庫、學習紀錄與主題詞庫的位置見 [`ime_learn::UserFiles`]，
-//! 使用者選的資料夾從 `--options-key`（預設 [`ime_options::KEY`]）的選項讀取；
+//! 使用者選的資料夾、表情與快速片語的開關從 `--options-key`（預設 [`ime_options::KEY`]）的選項讀取；
+//! 表情資料是詞庫旁的 `emoji.txt` 與 `emoji-picks.txt`；
 //! 重排模型預設是詞庫旁的 `reranker.bin`，沒有時只用 n-gram 選字；
 //! 預設 pipe 是 [`ime_protocol::client::pipe_name`]。同一個 pipe 已經有引擎在跑時直接結束。
 //! `--trace` 把每個請求與回應寫到 stderr，只給宿主冒煙測試（Seam C）除錯用：裡面有打的字，
@@ -10,6 +11,7 @@
 
 mod rerank;
 mod session;
+mod special_input;
 
 #[cfg(windows)]
 mod pipe;
@@ -110,6 +112,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     use std::sync::Arc;
 
     use ime_core::BaseDict;
+    use ime_learn::{QuickPhraseFile, quick_phrases_path_beside};
+    use special_input::{SpecialInput, Switches};
 
     let args = parse_args()?;
     let Some(mut server) = pipe::PipeServer::bind(&args.pipe)? else {
@@ -134,6 +138,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let packs = Arc::new(session::Packs::new(ime_learn::PackStore::open(
         &args.packs_dir,
     )));
+    let options = args.options;
+    let special = Arc::new(SpecialInput::new(
+        special_input::load_emoji(&args.dict),
+        QuickPhraseFile::open(quick_phrases_path_beside(&args.user_dict)),
+        move || Switches {
+            emoji: options.emoji(),
+            quick_phrases: options.quick_phrases(),
+        },
+    ));
     let reranker: Arc<dyn ime_core::Reranker> = match args.reranker {
         Some(path) => Arc::new(rerank::BackgroundReranker::load(path)),
         None => Arc::new(ime_core::NoopReranker),
@@ -142,13 +155,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         match server.accept() {
             Ok(conn) => {
-                let symbols = Arc::clone(&symbols);
-                let user_dict = Arc::clone(&user_dict);
-                let packs = Arc::clone(&packs);
-                let reranker = Arc::clone(&reranker);
-                std::thread::spawn(move || {
-                    serve(conn, dict, symbols, user_dict, packs, reranker, args.trace)
-                });
+                let session = session::Session::with_resources(
+                    dict,
+                    Arc::clone(&symbols),
+                    Arc::clone(&user_dict),
+                    Arc::clone(&packs),
+                    Arc::clone(&reranker),
+                    Arc::clone(&special),
+                );
+                std::thread::spawn(move || serve(conn, session, args.trace));
             }
             Err(e) => {
                 eprintln!("ime-engine: accept failed: {e}");
@@ -207,18 +222,13 @@ fn describe(req: &ime_protocol::Request) -> String {
 #[cfg(windows)]
 fn serve(
     mut conn: std::fs::File,
-    dict: ime_core::BaseDict<'static>,
-    symbols: std::sync::Arc<ime_core::SymbolTable>,
-    user_dict: std::sync::Arc<dyn ime_core::UserDict>,
-    packs: std::sync::Arc<session::Packs>,
-    reranker: std::sync::Arc<dyn ime_core::Reranker>,
+    mut session: session::Session<ime_core::BaseDict<'static>>,
     trace: bool,
 ) {
     use ime_protocol::{Response, recv_request, send_response};
-    use session::{Flow, Session};
+    use session::Flow;
     use std::io::ErrorKind;
 
-    let mut session = Session::with_resources(dict, symbols, user_dict, packs, reranker);
     loop {
         let (resp, flow) = match recv_request(&mut conn) {
             Ok(req) => {

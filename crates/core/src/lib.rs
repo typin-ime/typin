@@ -6,11 +6,13 @@ mod annotate;
 pub mod composer;
 pub mod decoder;
 pub mod dict;
+mod emoji;
 mod english;
 pub mod gold;
 pub mod keyboard;
 pub mod learned;
 mod lookup;
+mod quick_phrases;
 pub mod rerank;
 pub mod syllable;
 pub mod symbols;
@@ -23,9 +25,14 @@ pub use composer::{
     Notice, Preedit, PreeditSegment,
 };
 pub use dict::{BaseDict, Choice, DictBuilder, DictError, Dictionary, Phrase, Variant, WordId};
+pub use emoji::{EmojiTable, Expression};
 pub use keyboard::{KeyResult, Splits, SyllableEditor, daqian_keys, neighbouring_keys};
 pub use learned::{Learned, Observation};
 pub use lookup::{Lookup, Reading};
+pub use quick_phrases::{
+    InvalidPhrase, MAX_CONTENT_CHARS as MAX_PHRASE_CHARS,
+    MAX_PER_KEYWORD as MAX_PHRASES_PER_KEYWORD, QuickPhrase, QuickPhrases,
+};
 pub use rerank::{NoopReranker, Reranker};
 pub use syllable::{Final, Initial, Medial, ParseSyllableError, Syllable, Tone};
 pub use symbols::{SymbolCategory, SymbolError, SymbolTable};

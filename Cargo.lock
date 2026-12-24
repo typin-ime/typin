@@ -142,6 +142,7 @@ dependencies = [
 name = "ime-tsf"
 version = "0.0.1"
 dependencies = [
+ "ime-core",
  "ime-options",
  "ime-protocol",
  "windows",

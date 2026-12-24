@@ -6,6 +6,7 @@
 pub mod arpa;
 pub mod autogold;
 pub mod context;
+pub mod emoji;
 pub mod g2p;
 pub mod import_pack;
 pub mod libchewing;

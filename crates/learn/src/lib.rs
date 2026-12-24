@@ -25,7 +25,10 @@ use std::time::SystemTime;
 use ime_core::decoder::MAX_WORD_SYLLABLES;
 use ime_core::{Syllable, UserDict, UserDictData};
 
-pub use learned::{LearnedFile, UserLayer, format_learned, learned_path_beside, parse_learned};
+pub use learned::{
+    LearnedFile, UserLayer, format_learned, learned_path_beside, load_learned, parse_learned,
+    today, write_learned,
+};
 pub use pack::{PackEntry, PackMeta, PackStore, PhrasePack, packs_dir_beside};
 
 const FILE_HEADER: &str = "\
@@ -262,6 +265,17 @@ impl UserDictFile {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// 立刻重新讀取磁碟上的使用者詞庫。
+    pub fn reload(&self) {
+        let mut state = self.state.lock().expect("user dict file lock");
+        self.sync_locked(&mut state);
+    }
+
+    /// 解除基礎詞的隱藏。回傳是否原本隱藏著。
+    pub fn unhide_phrase(&self, syllables: &[Syllable], text: &str) -> bool {
+        self.mutate(|d| d.remove_hidden(syllables, text))
     }
 
     /// 檔案改過就重新載入。`false` 是現在讀不到，這時不能寫檔，否則會蓋掉沒讀到的內容。

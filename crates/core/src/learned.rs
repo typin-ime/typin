@@ -123,21 +123,21 @@ impl Preference {
         0.5f32.powf(days / HALF_LIFE_DAYS)
     }
 
-    fn evidence(&self, today: u32) -> f32 {
+    pub fn evidence(&self, today: u32) -> f32 {
         (self.picks + self.uses * USE_WEIGHT) * self.decay(today)
     }
 
     /// 手動選過，而且還沒淡掉。
-    fn is_alive(&self, today: u32) -> bool {
+    pub fn is_alive(&self, today: u32) -> bool {
         self.picks > 0.0 && self.evidence(today) >= FORGET_BELOW
     }
 
-    fn rejection(&self, today: u32) -> f32 {
+    pub fn rejection(&self, today: u32) -> f32 {
         self.rejections * self.decay(today)
     }
 
     /// 使用者說過別再這樣選，而且還沒淡掉。
-    fn is_rejected(&self, today: u32) -> bool {
+    pub fn is_rejected(&self, today: u32) -> bool {
         self.rejection(today) >= FORGET_BELOW
     }
 
@@ -346,6 +346,55 @@ impl Learned {
         changed
     }
 
+    /// 清除這段讀音的這個詞在非「別再這樣選」前文上的偏好，不影響其他前文的「別再這樣選」。
+    pub fn clear_preferences(&mut self, reading: &[Syllable], word: &str) -> bool {
+        let Some(list) = self.readings.get_mut(reading) else {
+            return false;
+        };
+        let today = self.today;
+        let before = list.len();
+        list.retain(|p| p.word != word || p.is_rejected(today));
+        let changed = list.len() < before;
+        if list.is_empty() {
+            self.readings.remove(reading);
+        }
+        changed
+    }
+
+    /// 取消這段讀音的這個詞在所有前文的「別再這樣選」；原本手動選過的計數仍保留。
+    pub fn clear_rejections(&mut self, reading: &[Syllable], word: &str) -> bool {
+        let Some(list) = self.readings.get_mut(reading) else {
+            return false;
+        };
+        let mut changed = false;
+        for p in list.iter_mut() {
+            if p.word == word && p.rejections > 0.0 {
+                p.rejections = 0.0;
+                changed = true;
+            }
+        }
+        list.retain(|p| p.picks > 0.0 || p.uses > 0.0 || p.rejections > 0.0);
+        if list.is_empty() {
+            self.readings.remove(reading);
+        }
+        changed
+    }
+
+    /// 忘記所有學到的偏好與「別再這樣選」。回傳原本是否有紀錄。
+    pub fn clear(&mut self) -> bool {
+        let had = !self.readings.is_empty();
+        self.readings.clear();
+        had
+    }
+
+    /// 取得這段讀音的這個詞目前所有的偏好紀錄（供復原用）。
+    pub fn entries(&self, reading: &[Syllable], word: &str) -> Vec<Preference> {
+        self.readings
+            .get(reading)
+            .map(|list| list.iter().filter(|p| p.word == word).cloned().collect())
+            .unwrap_or_default()
+    }
+
     /// 丟掉已經淡掉的選擇（連同只用來和它抗衡的計數），再把總數壓到上限以內。
     fn prune(&mut self) {
         let today = self.today;
@@ -500,5 +549,72 @@ impl Learned {
             }
         }
         own.map(|(own, context)| (own - rival * RIVAL_WEIGHT, context))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn syl(s: &str) -> Vec<Syllable> {
+        s.split_whitespace().map(|x| x.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn clear_rejections_restores_picks_and_drops_pure_rejections() {
+        let mut learned = Learned::new(100);
+        let reading = syl("ㄅㄢˇ ㄅㄣˇ");
+        learned.learn(&[Observation {
+            reading: reading.clone(),
+            word: "版本".into(),
+            before: Some("今天".into()),
+            picked: true,
+        }]);
+        learned.reject(
+            &reading,
+            "版本",
+            &[Context::Anywhere, Context::After("今天".into())],
+        );
+        learned.reject(
+            &reading,
+            "坂本",
+            &[Context::Anywhere, Context::After("今天".into())],
+        );
+
+        assert!(learned.clear_rejections(&reading, "版本"));
+        let version = learned.entries(&reading, "版本");
+        assert_eq!(version.len(), 2);
+        assert!(
+            version
+                .iter()
+                .all(|p| p.rejections == 0.0 && p.is_alive(100))
+        );
+
+        assert!(learned.clear_rejections(&reading, "坂本"));
+        assert!(learned.entries(&reading, "坂本").is_empty());
+        assert!(!learned.clear_rejections(&reading, "坂本"));
+
+        assert!(learned.clear());
+        assert!(learned.is_empty());
+        assert!(!learned.clear());
+    }
+
+    #[test]
+    fn clear_preferences_preserves_rejections_in_other_contexts() {
+        let mut learned = Learned::new(100);
+        let reading = syl("ㄅㄢˇ ㄅㄣˇ");
+        learned.learn(&[Observation {
+            reading: reading.clone(),
+            word: "版本".into(),
+            before: Some("明天".into()),
+            picked: true,
+        }]);
+        learned.reject(&reading, "版本", &[Context::After("今天".into())]);
+
+        assert!(learned.clear_preferences(&reading, "版本"));
+        let remaining = learned.entries(&reading, "版本");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].context, Context::After("今天".into()));
+        assert!(remaining[0].is_rejected(100));
     }
 }

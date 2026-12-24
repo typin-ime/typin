@@ -3,6 +3,7 @@
 import { aboutPage } from "./about.js";
 import { api, type Options } from "./api.js";
 import { pages, type Page, type Row } from "./catalog.js";
+import { learnedPage } from "./learned.js";
 import { packsPage } from "./packs.js";
 import { setUpSearch } from "./search.js";
 import "./titlebar.js";
@@ -31,6 +32,7 @@ const sections = (page: Page, options: Options) =>
 
 async function draw(page: Page) {
   if (page.id === "lexicon") return packsPage(content);
+  if (page.id === "learned") return learnedPage(content);
   if (page.id === "about") return aboutPage(content);
   const options = await api.options();
   content.replaceChildren(h("section", {}, h("h1", {}, page.title), ...sections(page, options)));

@@ -181,7 +181,7 @@ impl TextService {
                 english: false,
                 fullwidth: false,
                 halfwidth_punctuation: false,
-                strict_tones: false,
+                strict_tones: true,
                 strict_keys: false,
                 fuzzy: 0,
                 reconvert_key: ReconvertKey::default(),

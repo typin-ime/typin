@@ -8,6 +8,7 @@
 mod about;
 mod caption;
 mod import;
+mod learned;
 mod packs;
 mod taskbar;
 
@@ -37,7 +38,9 @@ struct App {
     g2p: OnceLock<G2p>,
     /// 正在確認注音的匯入。
     draft: Mutex<Option<import::Draft>>,
-    /// 改主題詞庫（含通知引擎）一次只做一件；指令在不同執行緒上跑，同時改會互相蓋掉。
+    /// 學習紀錄頁最近一次單筆操作的復原資料。
+    learned_undo: Mutex<Option<learned::Undo>>,
+    /// 改主題詞庫或學習紀錄（含通知引擎）一次只做一件；指令在不同執行緒上跑，同時改會互相蓋掉。
     changing: Mutex<()>,
     /// 換工作列圖示也一次只做一件：會寫同一個檔案，還會切換輸入法。
     changing_icon: Mutex<()>,
@@ -74,6 +77,7 @@ impl App {
             store,
             g2p: OnceLock::new(),
             draft: Mutex::default(),
+            learned_undo: Mutex::default(),
             changing: Mutex::default(),
             changing_icon: Mutex::default(),
         })
@@ -335,6 +339,12 @@ fn main() {
             packs::set_pack_enabled,
             packs::remove_pack,
             packs::restore_pack,
+            learned::learned,
+            learned::forget_learned,
+            learned::restore_rejected,
+            learned::hide_learned,
+            learned::undo_learned,
+            learned::forget_all_learned,
             import::choose_import,
             import::choose_column,
             import::review_pack,

@@ -35,7 +35,7 @@ const SAVE_DELAY: Duration = Duration::from_secs(2);
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// 今天是 1970-01-01 起算的第幾天（UTC）。
-fn system_day() -> u32 {
+pub fn today() -> u32 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |d| (d.as_secs() / 86_400) as u32)
 }
@@ -126,6 +126,23 @@ fn parse_row(line: &str) -> Result<(Vec<Syllable>, Preference), String> {
         day: parse_day(day).ok_or_else(|| format!("invalid date '{day}'"))?,
     };
     Ok((reading, preference))
+}
+
+/// 讀取學習紀錄檔並換算到今天；檔案不存在時回傳空的紀錄。
+pub fn load_learned(path: &Path) -> std::io::Result<Learned> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Learned::new(today())),
+        Err(e) => return Err(e),
+    };
+    let learned = parse_learned(&bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    Ok(up_to_date(learned))
+}
+
+/// 將學習紀錄以原子方式寫入檔案。
+pub fn write_learned(path: &Path, learned: &Learned) -> std::io::Result<()> {
+    write_atomic(path, &format_learned(learned))
 }
 
 /// 序列化成人可讀的文字格式。
@@ -248,12 +265,21 @@ impl Shared {
         } else {
             state.dirty = true;
         }
+        self.wake.notify_all();
         state
+    }
+
+    fn sync_and_refresh(&self, state: &mut State) {
+        self.sync(state);
+        let now = today();
+        if state.data.today() != now {
+            Arc::make_mut(&mut state.data).set_today(now);
+        }
     }
 }
 
 fn up_to_date(mut learned: Learned) -> Learned {
-    learned.set_today(system_day());
+    learned.set_today(today());
     learned
 }
 
@@ -300,13 +326,22 @@ impl LearnedFile {
     pub fn snapshot(&self) -> Arc<Learned> {
         let mut state = self.shared.lock();
         if state.checked.elapsed() >= CHECK_INTERVAL {
-            self.shared.sync(&mut state);
-            let today = system_day();
-            if state.data.today() != today {
-                Arc::make_mut(&mut state.data).set_today(today);
-            }
+            self.shared.sync_and_refresh(&mut state);
         }
         Arc::clone(&state.data)
+    }
+
+    /// 立刻重新載入磁碟上的學習紀錄（設定介面修改後呼叫）：若背景執行緒正在寫檔則等它寫完，
+    /// 並放棄尚未落盤的舊改動，以磁碟上的內容為準，避免剛被刪除的紀錄又被重播回來。
+    pub fn reload(&self) {
+        let mut state = self
+            .shared
+            .wake
+            .wait_while(self.shared.lock(), |s| s.writing)
+            .expect("learned file lock");
+        state.unsaved.clear();
+        state.dirty = false;
+        self.shared.sync_and_refresh(&mut state);
     }
 
     pub fn learn(&self, observations: &[Observation]) {
@@ -428,6 +463,11 @@ impl UserDict for UserLayer {
     fn restore(&self, reading: &[Syllable], word: &str, contexts: &[Context]) {
         self.learned.restore(reading, word, contexts);
     }
+
+    fn reload(&self) {
+        self.dict.reload();
+        self.learned.reload();
+    }
 }
 
 #[cfg(test)]
@@ -474,9 +514,9 @@ mod tests {
 
         let file = dir.join("sync").join("user_dict.learned.txt");
         let text = fs::read_to_string(&file).unwrap();
-        let today = format_day(system_day());
+        let today_str = format_day(today());
         assert!(
-            text.contains(&format!("坂本\tㄅㄢˇ ㄅㄣˇ\t>你\t1\t0\t{today}\n")),
+            text.contains(&format!("坂本\tㄅㄢˇ ㄅㄣˇ\t>你\t1\t0\t{today_str}\n")),
             "{text}"
         );
         assert!(text.contains("你\tㄋㄧˇ\t^\t"), "{text}");
@@ -497,8 +537,8 @@ mod tests {
         drop(layer);
 
         let text = fs::read_to_string(learned_path_beside(&path)).unwrap();
-        let today = format_day(system_day());
-        let line = format!("坂本\tㄅㄢˇ ㄅㄣˇ\t^\t1\t0\t{today}\t1\n");
+        let today_str = format_day(today());
+        let line = format!("坂本\tㄅㄢˇ ㄅㄣˇ\t^\t1\t0\t{today_str}\t1\n");
         assert!(text.contains(&line), "{text}");
         let layer = UserLayer::open(&path);
         assert_eq!(layer.learned(), rejected);
@@ -555,8 +595,8 @@ mod tests {
     fn a_file_that_cannot_be_read_right_now_is_never_overwritten() {
         let dir = temp_dir("learned-unreadable");
         let path = dir.join("user_dict.learned.txt");
-        let today = format_day(system_day());
-        let old = format!("市\tㄕˋ\t^\t2\t0\t{today}\n");
+        let today_str = format_day(today());
+        let old = format!("市\tㄕˋ\t^\t2\t0\t{today_str}\n");
         fs::write(&path, &old).unwrap();
 
         let blocked = block_reading(&path);
@@ -581,8 +621,8 @@ mod tests {
     fn a_file_damaged_while_running_does_not_erase_what_is_in_memory() {
         let dir = temp_dir("learned-damaged");
         let path = dir.join("user_dict.learned.txt");
-        let today = format_day(system_day());
-        fs::write(&path, format!("市\tㄕˋ\t^\t2\t0\t{today}\n")).unwrap();
+        let today_str = format_day(today());
+        fs::write(&path, format!("市\tㄕˋ\t^\t2\t0\t{today_str}\n")).unwrap();
         let file = LearnedFile::open(&path);
         fs::write(&path, "市\tㄕˋ\t^").unwrap();
         file.learn(&[picked("坂本", "ㄅㄢˇ ㄅㄣˇ", None)]);
@@ -600,14 +640,29 @@ mod tests {
         let file = LearnedFile::open(&path);
         file.learn(&[picked("坂本", "ㄅㄢˇ ㄅㄣˇ", None)]);
         // 還沒寫檔時，檔案從別台電腦同步過來。
-        let today = format_day(system_day());
-        fs::write(&path, format!("市\tㄕˋ\t^\t2\t0\t{today}\n")).unwrap();
+        let today_str = format_day(today());
+        fs::write(&path, format!("市\tㄕˋ\t^\t2\t0\t{today_str}\n")).unwrap();
         drop(file);
         let text = fs::read_to_string(&path).unwrap();
         assert!(
             text.contains("坂本") && text.contains("市\tㄕˋ\t^\t2"),
             "{text}"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reload_discards_unsaved_changes_so_deleted_records_do_not_return() {
+        let dir = temp_dir("learned-reload-clear");
+        let path = dir.join("user_dict.learned.txt");
+        let file = LearnedFile::open(&path);
+        file.learn(&[picked("坂本", "ㄅㄢˇ ㄅㄣˇ", None)]);
+        // 模擬設定介面清空檔案並通知引擎立刻重載。
+        write_learned(&path, &Learned::new(today())).unwrap();
+        file.reload();
+        assert!(file.snapshot().is_empty());
+        drop(file);
+        assert!(load_learned(&path).unwrap().is_empty());
         let _ = fs::remove_dir_all(dir);
     }
 }

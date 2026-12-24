@@ -188,6 +188,7 @@ impl<D: Dictionary + Copy> Session<D> {
             },
             Request::Reload => {
                 self.packs.reload();
+                self.user_dict.reload();
                 Response::Ok
             }
         };

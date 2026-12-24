@@ -677,6 +677,45 @@ fn reload_switches_packs_in_contexts_that_are_already_open() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn reload_picks_up_deleted_learned_records_immediately() {
+    let dict = test_dict();
+    let dir = std::env::temp_dir().join(unique("reload-learned"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let user_dict = dir.join("user_dict.txt");
+    let learned_path = ime_learn::learned_path_beside(&user_dict);
+    let today = ime_learn::today();
+    let mut learned = ime_core::Learned::new(today);
+    learned.insert(
+        vec!["ㄕˋ".parse().unwrap()],
+        ime_core::learned::Preference {
+            context: ime_core::learned::Context::After("你好".into()),
+            word: "市".into(),
+            picks: 3.0,
+            uses: 0.0,
+            rejections: 0.0,
+            day: today,
+        },
+    );
+    ime_learn::write_learned(&learned_path, &learned).unwrap();
+
+    let engine = Engine::start_with_user_dict(&dict, &user_dict);
+    let mut typing = engine.session();
+    assert_eq!(type_sentence(&mut typing, "su3cl3g4"), "你好市");
+
+    // 模擬設定介面刪除學習紀錄後立刻通知引擎重載（不等 1 秒的輪詢間隔）。
+    learned.clear();
+    ime_learn::write_learned(&learned_path, &learned).unwrap();
+    let mut settings = engine.connect();
+    settings.handshake().unwrap();
+    assert_eq!(settings.call(&Request::Reload).unwrap(), Response::Ok);
+    assert_eq!(type_sentence(&mut typing, "su3cl3g4"), "你好是");
+
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// 打一句（先送周邊文字）後結束引擎，回傳它寫到 stderr 的紀錄。
 fn stderr_after_typing(extra: &[&str]) -> String {
     let dict = test_dict();

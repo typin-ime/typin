@@ -28,7 +28,7 @@ export interface Section {
   rows: Row[];
 }
 
-export type PageId = "typing" | "lexicon" | "about";
+export type PageId = "typing" | "lexicon" | "learned" | "about";
 
 export interface Page {
   id: PageId;
@@ -272,6 +272,35 @@ export const pages: Page[] = [
     icon: 0xe8f1,
     title: "詞庫",
     sections: [{ rows: [userDictRow, importRow] }],
+  },
+  {
+    id: "learned",
+    icon: 0xe7be,
+    title: "學習紀錄",
+    sections: [
+      {
+        rows: [
+          {
+            id: "learned-preferences",
+            icon: 0xe7be,
+            title: "學到的偏好",
+            description: "手動選字與送出時記住的詞彙偏好，可單筆忘記",
+          },
+          {
+            id: "learned-rejected",
+            icon: 0xe7a7,
+            title: "不再優先",
+            description: "在候選窗按「別再這樣選」壓低的候選，可復原或設為完全不出現",
+          },
+          {
+            id: "learned-forget-all",
+            icon: 0xe74d,
+            title: "忘記全部",
+            description: "清除所有學到的偏好與「不再優先」，保留自訂詞",
+          },
+        ],
+      },
+    ],
   },
   {
     id: "about",

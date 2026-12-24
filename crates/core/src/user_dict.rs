@@ -175,6 +175,11 @@ impl UserDictData {
         let removed = self.remove_added(&syllables, &text);
         self.hidden.insert((syllables, text)) || removed
     }
+
+    /// 解除一筆基礎詞的隱藏。回傳是否原本隱藏著。
+    pub fn remove_hidden(&mut self, syllables: &[Syllable], text: &str) -> bool {
+        self.hidden.remove(&(syllables.to_vec(), text.to_owned()))
+    }
 }
 
 fn list_removed(before: usize, after: usize) -> bool {
@@ -208,6 +213,9 @@ pub trait UserDict: Send + Sync + std::fmt::Debug {
 
     /// 復原 [`reject`](Self::reject)。
     fn restore(&self, _reading: &[Syllable], _word: &str, _contexts: &[Context]) {}
+
+    /// 立刻重新讀取磁碟上的使用者詞庫與學習紀錄（設定介面修改後呼叫）。
+    fn reload(&self) {}
 }
 
 /// 空的預設實作，不記錄任何詞。

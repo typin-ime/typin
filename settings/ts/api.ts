@@ -65,6 +65,27 @@ export interface About {
   dictVersion: string | null;
 }
 
+export interface LearnedItem {
+  word: string;
+  reading: string;
+  contexts: string[];
+  strength: number;
+  score: number;
+  picks: number;
+  uses: number;
+  daysAgo: number;
+}
+
+export interface LearnedView {
+  preferences: LearnedItem[];
+  rejected: LearnedItem[];
+  customWords: number;
+}
+
+export interface LearnedChanged extends LearnedView {
+  warning: string | null;
+}
+
 export type Subject = "program" | "dict" | "symbols";
 
 export type Target =
@@ -111,4 +132,10 @@ export const api = {
   reviewPack: (id: string) => invoke<Preview | null>("review_pack", { id }),
   confirmReadings: (readings: string[]) => invoke<Changed>("confirm_readings", { readings }),
   discardDraft: () => invoke<void>("discard_draft"),
+  learned: () => invoke<LearnedView>("learned"),
+  forgetLearned: (reading: string, word: string) => invoke<LearnedChanged>("forget_learned", { reading, word }),
+  restoreRejected: (reading: string, word: string) => invoke<LearnedChanged>("restore_rejected", { reading, word }),
+  hideLearned: (reading: string, word: string) => invoke<LearnedChanged>("hide_learned", { reading, word }),
+  undoLearned: () => invoke<LearnedChanged>("undo_learned"),
+  forgetAllLearned: () => invoke<LearnedChanged>("forget_all_learned"),
 };

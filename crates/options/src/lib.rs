@@ -96,12 +96,12 @@ impl Options {
         Ok(key.set_u32(HALFWIDTH_PUNCTUATION, on.into())?)
     }
 
-    /// DWORD 值 `ToneGuessing`（自動補聲調）：預設開啟，零才是關閉。
+    /// DWORD 值 `ToneGuessing`（自動補聲調）：非零是開啟，預設關閉。
     pub fn tone_guessing(&self) -> bool {
-        !CURRENT_USER
+        CURRENT_USER
             .open(&self.key)
             .and_then(|k| k.get_u32(TONE_GUESSING))
-            .is_ok_and(|v| v == 0)
+            .is_ok_and(|v| v != 0)
     }
 
     pub fn set_tone_guessing(&self, on: bool) -> std::io::Result<()> {
@@ -230,7 +230,7 @@ mod tests {
         let options = Options::at(&key.0);
         assert_eq!(options.candidate_layout(), CandidateOrientation::Horizontal);
         assert!(!options.halfwidth_punctuation());
-        assert!(options.tone_guessing());
+        assert!(!options.tone_guessing());
         assert!(options.neighbouring_keys());
         assert!(!options.fuzzy_sounds());
         assert_eq!(options.active_fuzzy_pairs(), 0);
@@ -239,14 +239,14 @@ mod tests {
             .set_candidate_layout(CandidateOrientation::Vertical)
             .unwrap();
         options.set_halfwidth_punctuation(true).unwrap();
-        options.set_tone_guessing(false).unwrap();
+        options.set_tone_guessing(true).unwrap();
         options.set_neighbouring_keys(false).unwrap();
         options.set_fuzzy_sounds(true).unwrap();
         // 另一個程序（薄殼）讀到同樣的值；值的格式和 README 手動設定的相同。
         let shell = Options::at(&key.0);
         assert_eq!(shell.candidate_layout(), CandidateOrientation::Vertical);
         assert!(shell.halfwidth_punctuation());
-        assert!(!shell.tone_guessing());
+        assert!(shell.tone_guessing());
         assert!(!shell.neighbouring_keys());
         assert_eq!(shell.active_fuzzy_pairs(), 0xff, "every pair by default");
         options.set_fuzzy_pairs(0b101).unwrap();
@@ -254,13 +254,13 @@ mod tests {
         let raw = CURRENT_USER.create(&key.0).unwrap();
         assert_eq!(raw.get_string("CandidateLayout").unwrap(), "vertical");
         assert_eq!(raw.get_u32("HalfWidthPunctuation").unwrap(), 1);
-        assert_eq!(raw.get_u32("ToneGuessing").unwrap(), 0);
+        assert_eq!(raw.get_u32("ToneGuessing").unwrap(), 1);
 
         options
             .set_candidate_layout(CandidateOrientation::Horizontal)
             .unwrap();
         options.set_halfwidth_punctuation(false).unwrap();
-        options.set_tone_guessing(true).unwrap();
+        options.set_tone_guessing(false).unwrap();
         options.set_neighbouring_keys(true).unwrap();
         options.set_fuzzy_sounds(false).unwrap();
         assert!(shell.neighbouring_keys());
@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(shell.fuzzy_pairs(), 0b101, "the choice is remembered");
         assert_eq!(shell.candidate_layout(), CandidateOrientation::Horizontal);
         assert!(!shell.halfwidth_punctuation());
-        assert!(shell.tone_guessing());
+        assert!(!shell.tone_guessing());
 
         assert_eq!(shell.reconvert_key(), ReconvertKey::WinSlash);
         for key in [ReconvertKey::CtrlShiftBackspace, ReconvertKey::WinSlash] {
@@ -299,6 +299,6 @@ mod tests {
         raw.set_string("ToneGuessing", "no").unwrap();
         assert_eq!(shell.candidate_layout(), CandidateOrientation::Horizontal);
         assert!(!shell.halfwidth_punctuation());
-        assert!(shell.tone_guessing());
+        assert!(!shell.tone_guessing());
     }
 }

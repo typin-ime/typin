@@ -142,6 +142,7 @@ struct OptionValues {
     candidate_layout: Layout,
     taskbar_icon: &'static str,
     halfwidth_punctuation: bool,
+    ctrl_punctuation: bool,
     tone_guessing: bool,
     neighbouring_keys: bool,
     fuzzy_sounds: bool,
@@ -170,6 +171,7 @@ fn options(app: State<App>) -> OptionValues {
         },
         taskbar_icon: app.options.taskbar_icon().id(),
         halfwidth_punctuation: app.options.halfwidth_punctuation(),
+        ctrl_punctuation: app.options.ctrl_punctuation(),
         tone_guessing: app.options.tone_guessing(),
         neighbouring_keys: app.options.neighbouring_keys(),
         fuzzy_sounds: app.options.fuzzy_sounds(),
@@ -211,6 +213,12 @@ fn set_taskbar_icon(window: WebviewWindow, app: State<App>, id: &str) -> Result<
 #[tauri::command(async)]
 fn set_halfwidth_punctuation(app: State<App>, on: bool) -> Result<(), String> {
     let saved = app.options.set_halfwidth_punctuation(on);
+    saved.map_err(|e| not_saved(&e))
+}
+
+#[tauri::command(async)]
+fn set_ctrl_punctuation(app: State<App>, on: bool) -> Result<(), String> {
+    let saved = app.options.set_ctrl_punctuation(on);
     saved.map_err(|e| not_saved(&e))
 }
 
@@ -333,6 +341,7 @@ fn main() {
             set_candidate_layout,
             set_taskbar_icon,
             set_halfwidth_punctuation,
+            set_ctrl_punctuation,
             set_tone_guessing,
             set_neighbouring_keys,
             set_fuzzy_sounds,

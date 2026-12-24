@@ -162,6 +162,7 @@ fn dry(script: &str) {
                         english,
                         fullwidth: false,
                         halfwidth_punctuation: false,
+                        ctrl_punctuation: false,
                         strict_tones: false,
                         strict_keys: false,
                         fuzzy: 0,

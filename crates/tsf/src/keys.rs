@@ -19,6 +19,8 @@ pub struct Mode {
     pub fullwidth: bool,
     /// 半形標點設定（見 `ime_options`）。
     pub halfwidth_punctuation: bool,
+    /// 打開了 Ctrl 標點。只在這裡用，不交給引擎。
+    pub ctrl_punctuation: bool,
     /// 關掉了自動補聲調（見 `ime_options`）。
     pub strict_tones: bool,
     /// 關掉了鄰鍵容錯。
@@ -62,10 +64,11 @@ pub fn key_event(vk: u16, m: Modifiers, mode: Mode) -> Option<KeyEvent> {
         0xDE => Key::Char('\''),
         _ => return None,
     };
+    let as_shift = mode.ctrl_punctuation && is_ctrl_punctuation(key, m, mode.english);
     Some(KeyEvent {
         key,
-        shift: m.shift,
-        ctrl: m.ctrl,
+        shift: m.shift || as_shift,
+        ctrl: m.ctrl && !as_shift,
         alt: m.alt,
         caps_lock: m.caps_lock,
         english: mode.english,
@@ -76,6 +79,13 @@ pub fn key_event(vk: u16, m: Modifiers, mode: Mode) -> Option<KeyEvent> {
         fuzzy: mode.fuzzy,
         mixed_english: mode.mixed_english,
     })
+}
+
+/// 中文模式的 Ctrl+, 與 Ctrl+.：打開 Ctrl 標點時當成按住 Shift，引擎不必分辨兩種按法。
+/// 只認這兩個鍵，Ctrl+/、Ctrl+[ 等常用的快捷鍵仍然交給宿主。
+fn is_ctrl_punctuation(key: Key, m: Modifiers, english: bool) -> bool {
+    let ctrl_only = m.ctrl && !m.shift && !m.alt;
+    ctrl_only && !english && !m.caps_lock && matches!(key, Key::Char(',' | '.'))
 }
 
 /// Shift+Space 切換全形與半形英數（不與 Ctrl、Alt 同時按）。
@@ -163,6 +173,7 @@ mod tests {
                 english: true,
                 fullwidth: true,
                 halfwidth_punctuation: true,
+                ctrl_punctuation: true,
                 strict_tones: true,
                 strict_keys: true,
                 fuzzy: 0b101,
@@ -177,6 +188,54 @@ mod tests {
         assert!(!p.english && !p.fullwidth && !p.halfwidth_punctuation && !p.strict_tones);
         assert_eq!((p.strict_keys, p.fuzzy), (false, 0));
         assert!(!p.mixed_english);
+    }
+
+    #[test]
+    fn ctrl_punctuation_is_sent_as_shift_only_in_chinese_mode() {
+        const COMMA: u16 = 0xBC;
+        const PERIOD: u16 = 0xBE;
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let on = Mode {
+            ctrl_punctuation: true,
+            ..Mode::default()
+        };
+        for vk in [COMMA, PERIOD] {
+            assert_eq!(key_event(vk, ctrl, on), key_event(vk, shift, on));
+        }
+
+        // 其他情況修飾鍵原樣帶上，引擎會交還宿主。
+        let english = Mode {
+            english: true,
+            ..on
+        };
+        let with_shift = Modifiers {
+            shift: true,
+            ..ctrl
+        };
+        let with_alt = Modifiers { alt: true, ..ctrl };
+        let with_caps = Modifiers {
+            caps_lock: true,
+            ..ctrl
+        };
+        for (vk, m, mode) in [
+            (COMMA, ctrl, Mode::default()),
+            (COMMA, ctrl, english),
+            (COMMA, with_shift, on),
+            (COMMA, with_alt, on),
+            (COMMA, with_caps, on),
+            (0xBF, ctrl, on), // Ctrl+/
+            (0x43, ctrl, on), // Ctrl+C
+        ] {
+            let e = key_event(vk, m, mode).unwrap();
+            assert_eq!((e.ctrl, e.shift), (true, m.shift), "{vk:#x} {m:?} {mode:?}");
+        }
     }
 
     #[test]

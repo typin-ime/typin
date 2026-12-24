@@ -102,6 +102,8 @@ struct State {
     fullwidth: bool,
     /// 半形標點設定；啟用輸入法與宿主回到前景時重讀。
     halfwidth_punctuation: bool,
+    /// 打開了 Ctrl 標點；和半形標點同時重讀。
+    ctrl_punctuation: bool,
     /// 關掉了自動補聲調；和半形標點同時重讀。
     strict_tones: bool,
     /// 關掉了鄰鍵容錯；和半形標點同時重讀。
@@ -127,6 +129,7 @@ impl State {
     fn read_options(&mut self) {
         let options = Options::default();
         self.halfwidth_punctuation = options.halfwidth_punctuation();
+        self.ctrl_punctuation = options.ctrl_punctuation();
         self.strict_tones = !options.tone_guessing();
         self.strict_keys = !options.neighbouring_keys();
         self.fuzzy = options.active_fuzzy_pairs();
@@ -184,6 +187,7 @@ impl TextService {
                 english: false,
                 fullwidth: false,
                 halfwidth_punctuation: false,
+                ctrl_punctuation: false,
                 strict_tones: true,
                 strict_keys: false,
                 fuzzy: 0,
@@ -742,6 +746,7 @@ impl TextService_Impl {
                 english: s.english,
                 fullwidth: s.fullwidth,
                 halfwidth_punctuation: s.halfwidth_punctuation,
+                ctrl_punctuation: s.ctrl_punctuation,
                 strict_tones: s.strict_tones,
                 strict_keys: s.strict_keys,
                 fuzzy: s.fuzzy,

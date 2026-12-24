@@ -17,6 +17,7 @@ pub const KEY: &str = r"Software\Typin";
 
 const CANDIDATE_LAYOUT: &str = "CandidateLayout";
 const HALFWIDTH_PUNCTUATION: &str = "HalfWidthPunctuation";
+const CTRL_PUNCTUATION: &str = "CtrlPunctuation";
 const TONE_GUESSING: &str = "ToneGuessing";
 const USER_FOLDER: &str = "UserFolder";
 const NEIGHBOURING_KEYS: &str = "NeighbouringKeys";
@@ -95,6 +96,19 @@ impl Options {
     pub fn set_halfwidth_punctuation(&self, on: bool) -> std::io::Result<()> {
         let key = CURRENT_USER.create(&self.key)?;
         Ok(key.set_u32(HALFWIDTH_PUNCTUATION, on.into())?)
+    }
+
+    /// DWORD 值 `CtrlPunctuation`（Ctrl 標點）：非零是開啟，預設關閉。
+    pub fn ctrl_punctuation(&self) -> bool {
+        CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_u32(CTRL_PUNCTUATION))
+            .is_ok_and(|v| v != 0)
+    }
+
+    pub fn set_ctrl_punctuation(&self, on: bool) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_u32(CTRL_PUNCTUATION, on.into())?)
     }
 
     /// DWORD 值 `ToneGuessing`（自動補聲調）：非零是開啟，預設關閉。
@@ -290,6 +304,13 @@ mod tests {
         assert_eq!(raw.get_u32("MixedEnglish").unwrap(), 1);
         options.set_mixed_english(false).unwrap();
         assert!(!shell.mixed_english());
+
+        assert!(!shell.ctrl_punctuation());
+        options.set_ctrl_punctuation(true).unwrap();
+        assert!(shell.ctrl_punctuation());
+        assert_eq!(raw.get_u32("CtrlPunctuation").unwrap(), 1);
+        options.set_ctrl_punctuation(false).unwrap();
+        assert!(!shell.ctrl_punctuation());
 
         assert_eq!(shell.reconvert_key(), ReconvertKey::WinSlash);
         for key in [ReconvertKey::CtrlShiftBackspace, ReconvertKey::WinSlash] {

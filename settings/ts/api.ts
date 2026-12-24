@@ -7,6 +7,7 @@ export interface Options {
   candidateLayout: Layout;
   taskbarIcon: string;
   halfwidthPunctuation: boolean;
+  ctrlPunctuation: boolean;
   toneGuessing: boolean;
   neighbouringKeys: boolean;
   fuzzySounds: boolean;
@@ -112,6 +113,7 @@ export const api = {
   /** 回傳工作列會不會馬上顯示新圖示。 */
   setTaskbarIcon: (id: string) => invoke<boolean>("set_taskbar_icon", { id }),
   setHalfwidthPunctuation: (on: boolean) => invoke<void>("set_halfwidth_punctuation", { on }),
+  setCtrlPunctuation: (on: boolean) => invoke<void>("set_ctrl_punctuation", { on }),
   setToneGuessing: (on: boolean) => invoke<void>("set_tone_guessing", { on }),
   setNeighbouringKeys: (on: boolean) => invoke<void>("set_neighbouring_keys", { on }),
   setFuzzySounds: (on: boolean) => invoke<void>("set_fuzzy_sounds", { on }),

@@ -202,6 +202,18 @@ export const pages: Page[] = [
                 options.halfwidthPunctuation = on;
               }),
           },
+          {
+            id: "ctrl-punctuation",
+            icon: 0xe92e,
+            title: "Ctrl 標點",
+            description: "Ctrl 加逗號鍵或句號鍵也能打出標點，和 Shift 相同",
+            caution: "中文模式下，程式收不到這兩個快捷鍵",
+            control: (options) =>
+              toggle("Ctrl 標點", options.ctrlPunctuation, async (on) => {
+                await api.setCtrlPunctuation(on);
+                options.ctrlPunctuation = on;
+              }),
+          },
         ],
       },
       {

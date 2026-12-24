@@ -81,9 +81,9 @@ function taskbarIconSelect(options: Options): HTMLElement {
     attempt(async () => {
       const id = select.value;
       try {
-        await api.setTaskbarIcon(id);
+        const shown = await api.setTaskbarIcon(id);
         options.taskbarIcon = id;
-        toast("已變更。切換到別的輸入法再切回來，就會看到新圖示");
+        if (!shown) toast("已變更。切換到別的輸入法再切回來，就會看到新圖示");
       } finally {
         select.value = options.taskbarIcon;
       }

@@ -85,7 +85,8 @@ const invoke = <T>(command: string, args?: Record<string, unknown>) =>
 export const api = {
   options: () => invoke<Options>("options"),
   setCandidateLayout: (layout: Layout) => invoke<void>("set_candidate_layout", { layout }),
-  setTaskbarIcon: (id: string) => invoke<void>("set_taskbar_icon", { id }),
+  /** 回傳工作列會不會馬上顯示新圖示。 */
+  setTaskbarIcon: (id: string) => invoke<boolean>("set_taskbar_icon", { id }),
   setHalfwidthPunctuation: (on: boolean) => invoke<void>("set_halfwidth_punctuation", { on }),
   setToneGuessing: (on: boolean) => invoke<void>("set_tone_guessing", { on }),
   setNeighbouringKeys: (on: boolean) => invoke<void>("set_neighbouring_keys", { on }),

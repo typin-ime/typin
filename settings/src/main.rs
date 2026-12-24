@@ -9,6 +9,7 @@ mod about;
 mod caption;
 mod import;
 mod packs;
+mod taskbar;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -22,7 +23,7 @@ use ime_protocol::client::{Client, Handshake};
 use ime_protocol::{Request, Response};
 use ime_tools::g2p::G2p;
 use serde::{Deserialize, Serialize};
-use tauri::{Manager, State};
+use tauri::{Manager, State, WebviewWindow};
 
 /// 所有指令共用的狀態。
 struct App {
@@ -38,6 +39,8 @@ struct App {
     draft: Mutex<Option<import::Draft>>,
     /// 改主題詞庫（含通知引擎）一次只做一件；指令在不同執行緒上跑，同時改會互相蓋掉。
     changing: Mutex<()>,
+    /// 換工作列圖示也一次只做一件：會寫同一個檔案，還會切換輸入法。
+    changing_icon: Mutex<()>,
 }
 
 impl App {
@@ -72,6 +75,7 @@ impl App {
             g2p: OnceLock::new(),
             draft: Mutex::default(),
             changing: Mutex::default(),
+            changing_icon: Mutex::default(),
         })
     }
 
@@ -174,13 +178,15 @@ fn set_candidate_layout(app: State<App>, layout: Layout) -> Result<(), String> {
     saved.map_err(|e| not_saved(&e))
 }
 
-/// 圖示檔換成功才記下選擇，畫面和工作列才不會各說各話。
+/// 圖示檔換成功才記下選擇，畫面和工作列才不會各說各話。回傳工作列會不會馬上顯示新圖示。
 #[tauri::command(async)]
-fn set_taskbar_icon(app: State<App>, id: &str) -> Result<(), String> {
+fn set_taskbar_icon(window: WebviewWindow, app: State<App>, id: &str) -> Result<bool, String> {
     let icon = TaskbarIcon::from_id(id).ok_or_else(|| not_saved(&id))?;
+    let _turn = app.changing_icon.lock().unwrap_or_else(|e| e.into_inner());
     icon.write(&app.taskbar_icon).map_err(|e| not_saved(&e))?;
     let saved = app.options.set_taskbar_icon(icon);
-    saved.map_err(|e| not_saved(&e))
+    saved.map_err(|e| not_saved(&e))?;
+    Ok(taskbar::refresh(&window))
 }
 
 #[tauri::command(async)]

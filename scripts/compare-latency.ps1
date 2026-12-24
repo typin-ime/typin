@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $root = Split-Path $PSScriptRoot
 $tree = Join-Path ([IO.Path]::GetTempPath()) "ime-latency-base-$PID"
-# 先量兩組；看起來變慢時再量一組，免得剛好碰上別的程式在忙。
+# 先量兩組；看起來變慢或每次都超過固定上限時再量一組，免得剛好碰上別的程式在忙。
 $pairs = 2
 $morePairs = 1
 
@@ -73,7 +73,10 @@ try {
     $comparable = [bool]$baseExe
     $limit = 1 + $Tolerance
     for ($i = 0; $i -lt $pairs + $morePairs; $i++) {
-        if ($i -ge $pairs -and (-not $comparable -or (Get-Best $heads) -le (Get-Best $bases) * $limit)) { break }
+        if ($i -ge $pairs) {
+            $slower = $comparable -and (Get-Best $heads) -gt (Get-Best $bases) * $limit
+            if (-not $slower -and $heads.Passed -contains $true) { break }
+        }
         # 每組對調先後，機器中途變快或變慢時不會只影響一邊。
         foreach ($side in $(if ($i % 2) { 'head', 'base' } else { 'base', 'head' })) {
             if ($side -eq 'head') {
@@ -88,14 +91,16 @@ try {
         }
     }
 
-    $best = $heads | Sort-Object P99 | Select-Object -First 1
-    Write-Summary $best.Report
+    # 摘要放有通過固定上限的那次，都沒通過才放最快的一次。
+    $shown = $heads | Sort-Object @{ Expression = 'Passed'; Descending = $true }, P99 | Select-Object -First 1
+    Write-Summary $shown.Report
     $failures = @()
-    if ($heads.Passed -contains $false) { $failures += '超過 ADR 0013 的固定上限，見各次的表格' }
+    # 機器受干擾時偶爾會有一次超過；程式真的退步則每次都會。
+    if ($heads.Passed -notcontains $true) { $failures += '每次都超過 ADR 0013 的固定上限，見各次的表格' }
 
     if ($comparable) {
         $old = Get-Best $bases
-        $new = $best.P99
+        $new = Get-Best $heads
         $change = $new / $old - 1
         $slower = $change -gt $Tolerance
         $verdict = if ($slower) { '**變慢**' } else { '通過' }

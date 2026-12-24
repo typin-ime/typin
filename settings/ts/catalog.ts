@@ -170,6 +170,14 @@ export const importRow: Row = {
   description: "任何文字檔或 CSV，一行一個詞；注音會自動標好，只請你確認破音字與罕用字",
 };
 
+/** 學習紀錄頁最底下那一列；那一頁和搜尋都用這裡的字。 */
+export const forgetAllRow: Row = {
+  id: "learned-forget-all",
+  icon: 0xe74d,
+  title: "忘記全部",
+  description: "清除所有學到的偏好與「不再優先」，保留自訂詞",
+};
+
 export const pages: Page[] = [
   {
     id: "typing",
@@ -356,12 +364,7 @@ export const pages: Page[] = [
             title: "不再優先",
             description: "在候選窗按「別再這樣選」壓低的候選，可復原或設為完全不出現",
           },
-          {
-            id: "learned-forget-all",
-            icon: 0xe74d,
-            title: "忘記全部",
-            description: "清除所有學到的偏好與「不再優先」，保留自訂詞",
-          },
+          forgetAllRow,
         ],
       },
     ],

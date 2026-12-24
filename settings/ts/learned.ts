@@ -1,7 +1,8 @@
 // 學習紀錄頁（mockup 3b、3c、3i）：學到的偏好與不再優先。
 
 import { api, type LearnedChanged, type LearnedItem, type LearnedView } from "./api.js";
-import { attempt, button, count, h, icon, toast } from "./ui.js";
+import { forgetAllRow } from "./catalog.js";
+import { attempt, button, count, h, head, icon, toast } from "./ui.js";
 
 type Tab = "preferences" | "rejected";
 type Sort = "recent" | "strength";
@@ -213,16 +214,9 @@ function draw(content: HTMLElement, view: LearnedView) {
     renderList();
   });
 
-  const forgetAllBtn = button(
-    "忘記全部",
-    () => confirmForgetAll(current, apply),
-    {
-      id: "row-learned-forget-all",
-      class: "btn danger",
-      disabled: current.preferences.length + current.rejected.length === 0,
-    },
-    0xe74d,
-  );
+  const forgetAllBtn = button("忘記全部", () => confirmForgetAll(current, apply), {
+    disabled: current.preferences.length + current.rejected.length === 0,
+  });
 
   const renderList = () => {
     const source = activeTab === "preferences" ? current.preferences : current.rejected;
@@ -317,9 +311,8 @@ function draw(content: HTMLElement, view: LearnedView) {
     listHost,
     h(
       "div",
-      { class: "foot" },
-      h("span", { class: "left" }, "強度有上限，久沒用會慢慢淡掉；基礎詞庫永遠不會被改。"),
-      forgetAllBtn,
+      { class: "card forget-all", id: `row-${forgetAllRow.id}` },
+      head(forgetAllRow.icon, forgetAllRow.title, forgetAllRow.description, forgetAllBtn),
     ),
   );
   shown = section;

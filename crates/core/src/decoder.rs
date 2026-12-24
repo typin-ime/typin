@@ -242,6 +242,8 @@ pub struct Hypothesis {
     pub segments: Vec<Segment>,
     /// 整句的對數機率（與首選用同一套分數）。
     pub score: f64,
+    /// 整句裡來自容錯（鄰鍵、漏調、模糊音）的扣分總和（log10，≤ 0）；照打的句子為 0。
+    pub tolerance_penalty: f64,
 }
 
 impl Hypothesis {
@@ -262,8 +264,10 @@ struct Node {
     reading: Option<Vec<Syllable>>,
     /// 這個詞的 unigram 分數。
     log_prob: f32,
-    /// 這條邊的固定扣分（每詞扣分＋讀音類別扣分）。
+    /// 這條邊的固定扣分（每詞扣分＋讀音類別扣分＋容錯扣分）。
     penalty: f64,
+    /// 這條邊的容錯扣分（log10，≤ 0）；照使用者打的讀音為 0。
+    tolerated: f64,
     /// 從句首到這個詞（含）的最佳分數。
     best: f64,
     /// 前一個詞在 `nodes[start]` 中的索引；句首為 `None`。
@@ -637,6 +641,7 @@ impl Lattice {
                     reading: (w.reading != typed).then_some(w.reading),
                     log_prob,
                     penalty,
+                    tolerated: w.tolerated,
                     best: best + penalty,
                     back,
                 });
@@ -654,6 +659,7 @@ impl Lattice {
                         reading: None,
                         log_prob,
                         penalty: WORD_PENALTY,
+                        tolerated: 0.0,
                         best: best + WORD_PENALTY,
                         back,
                     });
@@ -679,6 +685,7 @@ impl Lattice {
                 reading: None,
                 log_prob: 0.0,
                 penalty: 0.0,
+                tolerated: 0.0,
                 best,
                 back,
             });
@@ -906,12 +913,13 @@ impl Lattice {
             let (e, i, _) = links[link];
             let node = &self.nodes[e][i];
             if node.start == 0 {
-                let segments = self.path(&links, link);
+                let (segments, tolerance_penalty) = self.path(&links, link);
                 let text: String = segments.iter().map(|s| s.text.as_str()).collect();
                 if seen.insert(text) {
                     results.push(Hypothesis {
                         segments,
                         score: node.best + g,
+                        tolerance_penalty,
                     });
                     if results.len() == n {
                         break;
@@ -932,17 +940,19 @@ impl Lattice {
         results
     }
 
-    /// 從某個 link 往句尾走，組出整句的各段。
-    fn path(&self, links: &[(usize, usize, Option<usize>)], first: usize) -> Vec<Segment> {
+    /// 從某個 link 往句尾走，組出整句的各段與容錯扣分總和。
+    fn path(&self, links: &[(usize, usize, Option<usize>)], first: usize) -> (Vec<Segment>, f64) {
         let mut segments = Vec::new();
+        let mut tolerated = 0.0;
         let mut cur = Some(first);
         while let Some(k) = cur {
             let (e, i, next) = links[k];
             let node = &self.nodes[e][i];
             segments.push(self.segment(node, e));
+            tolerated += node.tolerated;
             cur = next;
         }
-        segments
+        (segments, tolerated)
     }
 
     /// 網格中文字恰好等於 `target` 的最佳路徑分數；網格裡沒有這句時為 `None`。
@@ -1376,6 +1386,30 @@ mod tests {
         assert_eq!(l.path_score(&dict, "試場"), None);
         assert_eq!(l.path_score(&dict, "市"), None);
         assert!(Lattice::new().n_best(&dict, 5).is_empty());
+    }
+
+    #[test]
+    fn n_best_reports_tolerance_penalty_on_tolerated_hypotheses() {
+        let bytes = dict_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        // 打「ㄕ ㄔㄤˇ」（第一聲），靠漏調容錯才能拿到「市場」（ㄕˋ ㄔㄤˇ）。
+        let mut l = Lattice::new().with_tolerance(Tolerance::default());
+        for s in syl("ㄕ ㄔㄤˇ") {
+            l.push(&dict, s);
+        }
+        let all = l.n_best(&dict, 10);
+        let market = all
+            .iter()
+            .find(|h| h.text() == "市場")
+            .expect("漏調容錯應產生「市場」");
+        assert!(
+            market.tolerance_penalty < 0.0,
+            "容錯候選句應帶負的 tolerance_penalty：{}",
+            market.tolerance_penalty
+        );
+        // 照打「ㄕˋ ㄔㄤˇ」時所有候選句的 tolerance_penalty 都是 0。
+        let exact = lattice(&dict, "ㄕˋ ㄔㄤˇ").n_best(&dict, 10);
+        assert!(exact.iter().all(|h| h.tolerance_penalty == 0.0));
     }
 
     #[test]

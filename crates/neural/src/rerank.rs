@@ -16,19 +16,24 @@ pub const N_BEST: usize = 10;
 /// n-gram 分數（換算成自然對數後）的權重，在自動標註集上選的。
 const NGRAM_WEIGHT: f64 = 0.6;
 
+/// 容錯扣分（換算成自然對數後）的總權重。`c.ngram` 已含容錯扣分，乘 `NGRAM_WEIGHT` 會把它稀釋成 0.6 倍，
+/// 使模型在打對字時以較常見的容錯詞覆寫罕詞；拉到 1.2 倍讓兩道容錯閘門都為 0 變錯，同時保留重排救錯能力。
+const TOLERANCE_WEIGHT: f64 = 1.2;
+
 /// 每次重排最多新算幾個字。打分的時間大致和新算的字數成正比（每字約 0.08 ms），
 /// 這個上限讓每次重排在 i5-13600KF 上不超過約 2 ms；超過的候選句在回覆之後再補算。
-pub const MAX_NEW_CHARS: usize = 24;
+pub const MAX_NEW_CHARS: usize = 20;
 
 /// 留給候選句的位置數；組字區最長 [`ime_core::composer::MAX_SYLLABLES`] 個音節，另留餘裕。
 const RESERVE: usize = 48;
 const _: () = assert!(RESERVE > ime_core::composer::MAX_SYLLABLES);
 
-/// 一句候選：文字與 n-gram 分數（log10）。
+/// 一句候選：文字、n-gram 分數（log10，已含容錯扣分），以及其中的容錯扣分（log10，≤ 0）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub text: String,
     pub ngram: f64,
+    pub tolerance_penalty: f64,
 }
 
 impl From<&Hypothesis> for Candidate {
@@ -36,6 +41,7 @@ impl From<&Hypothesis> for Candidate {
         Candidate {
             text: h.text(),
             ngram: h.score,
+            tolerance_penalty: h.tolerance_penalty,
         }
     }
 }
@@ -85,7 +91,10 @@ impl Ranker {
                 Scored::TooLong => return None,
                 Scored::Deferred => continue,
             };
-            let total = f64::from(logp) + NGRAM_WEIGHT * std::f64::consts::LN_10 * c.ngram;
+            // c.ngram 已含 c.tolerance_penalty，補齊差額使容錯扣分總權重為 TOLERANCE_WEIGHT。
+            let total = f64::from(logp)
+                + NGRAM_WEIGHT * std::f64::consts::LN_10 * c.ngram
+                + (TOLERANCE_WEIGHT - NGRAM_WEIGHT) * std::f64::consts::LN_10 * c.tolerance_penalty;
             // 同分時留前面的，也就是 n-gram 分數較高的。
             if best.is_none_or(|(_, b)| total > b) {
                 best = Some((i, total));
@@ -169,6 +178,7 @@ mod tests {
             .map(|(t, ngram)| Candidate {
                 text: (*t).to_owned(),
                 ngram,
+                tolerance_penalty: 0.0,
             })
             .collect()
     }
@@ -202,12 +212,28 @@ mod tests {
     fn candidates_over_the_limit_wait_until_finish() {
         // 兩句各 20 個不同的字，加起來超過上限；第二句的 n-gram 分數高得多。
         const _: () = assert!(MAX_NEW_CHARS < 40);
-        let c = [("的".repeat(20), -50.0), ("我".repeat(20), -5.0)]
-            .map(|(text, ngram)| Candidate { text, ngram });
+        let c =
+            [("的".repeat(20), -50.0), ("我".repeat(20), -5.0)].map(|(text, ngram)| Candidate {
+                text,
+                ngram,
+                tolerance_penalty: 0.0,
+            });
         let mut r = Ranker::new(tiny());
         assert_eq!(r.pick("", &c), Some(0), "第二句這次沒算，只在算過的裡面挑");
         r.finish();
         assert_eq!(r.pick("", &c), Some(1), "補算之後兩句都比");
+    }
+
+    #[test]
+    fn tolerance_penalty_is_not_discounted_by_ngram_weight() {
+        let mut r = Ranker::new(tiny());
+        // PyTorch 對照：第一句「市場」−18.92 比第二句「是場」−19.40 高 0.48。
+        // 假設第一句靠容錯得到（ngram 已含 -0.3 的容錯扣分），光乘 0.6 只扣 0.41 < 0.48，
+        // 會被模型推回首選；補回容錯扣分後總扣 0.83 > 0.48，應維持照打的第二句。
+        let mut c = candidates([-5.3, -5.0]);
+        assert_eq!(r.pick("今天放晴，", &c), Some(0));
+        c[0].tolerance_penalty = -0.3;
+        assert_eq!(r.pick("今天放晴，", &c), Some(1));
     }
 
     #[test]

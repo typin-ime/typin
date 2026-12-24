@@ -22,6 +22,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: esc_discards,
     },
     Scenario {
+        name: "空白與全選",
+        run: spaces_and_select_all,
+    },
+    Scenario {
         name: "重新轉換",
         run: reconverts_the_last_sent_text,
     },
@@ -114,4 +118,15 @@ fn esc_discards(d: &Driver) -> Result<(), String> {
     d.composing()?;
     d.keys("{esc}")?;
     d.expect_text("")
+}
+
+/// 組字中的空白鍵插入空格；Ctrl+A 之後打字取代、Backspace 全部刪掉，都不碰已經送出的字。
+fn spaces_and_select_all(d: &Driver) -> Result<(), String> {
+    d.keys("su3cl3 su3cl3")?;
+    d.expect_text("你好 你好")?;
+    d.keys("{selectall}cl3")?;
+    d.expect_text("好")?;
+    d.commit("好")?;
+    d.keys("su3cl3{selectall}{back}")?;
+    d.expect_text("好")
 }

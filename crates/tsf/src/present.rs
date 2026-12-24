@@ -543,6 +543,7 @@ mod tests {
                 .collect(),
             cursor,
             pending: pending.into(),
+            selected: false,
         }
     }
 

@@ -25,7 +25,8 @@ use windows::Win32::System::StationsAndDesktops::{
     CreateDesktopW, DESKTOP_CONTROL_FLAGS, SetThreadDesktop,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_2, VK_ESCAPE, VK_RETURN,
+    SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_2, VK_A, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+    VK_SPACE,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_ThreadMgr, GUID_COMPARTMENT_TRANSITORYEXTENSION_PARENT, IEnumTfDocumentMgrs,
@@ -375,11 +376,47 @@ impl Host {
 
     /// 按一個鍵；回傳輸入法有沒有接手。
     fn press(&self, key: VIRTUAL_KEY) -> bool {
+        self.press_with(&[0; 256], key)
+    }
+
+    fn press_ctrl(&self, key: VIRTUAL_KEY) -> bool {
+        let mut state = [0; 256];
+        state[usize::from(VK_CONTROL.0)] = 0x80;
+        self.press_with(&state, key)
+    }
+
+    /// 打大千鍵位上的字母與數字。
+    fn type_keys(&self, keys: &str) {
+        for c in keys.to_ascii_uppercase().bytes() {
+            assert!(self.press(VIRTUAL_KEY(c.into())));
+        }
+    }
+
+    /// 按鍵用的那份文件裡目前選取的文字。
+    fn selected(&self) -> String {
+        let context = self.context();
+        self.edit(move |ec| {
+            let mut selection = [TF_SELECTION::default()];
+            let mut n = 0;
+            let mut buf = [0u16; 128];
+            let mut len = 0;
+            // SAFETY: 在編輯工作階段 `ec` 之內；緩衝區有效。
+            unsafe {
+                context.GetSelection(ec, TF_DEFAULT_SELECTION, &mut selection, &mut n)?;
+                let [selection] = selection;
+                let range = ManuallyDrop::into_inner(selection.range).ok_or(E_FAIL)?;
+                range.GetText(ec, 0, &mut buf, &mut len)?;
+            }
+            Ok(String::from_utf16_lossy(&buf[..len as usize]))
+        })
+    }
+
+    fn press_with(&self, state: &[u8; 256], key: VIRTUAL_KEY) -> bool {
         let context = self.context();
         let keys: ITfKeyEventSink = self.service.cast().unwrap();
         // SAFETY: 鍵盤狀態只影響這條執行緒，清空才不受使用者正按著的鍵影響。
         let eaten = unsafe {
-            SetKeyboardState(&[0; 256]).unwrap();
+            SetKeyboardState(state).unwrap();
             let key = WPARAM(key.0.into());
             keys.OnTestKeyDown(&context, key, LPARAM(0))
                 .unwrap()
@@ -430,11 +467,12 @@ fn on_hidden_desktop(f: fn()) {
 
 /// 管線名稱一個程序只能設一次，所以所有宿主共用一個引擎、放在同一個測試裡。
 #[test]
-fn a_selection_written_by_someone_else_can_be_reconverted() {
+fn the_composition_works_in_both_kinds_of_hosts() {
     let dict = test_dict();
     let engine = Engine::start(&dict);
     ime_protocol::client::use_pipe_for_tests(engine.pipe.clone());
     on_hidden_desktop(rewrites_in_place);
+    on_hidden_desktop(selects_only_the_composition);
     on_hidden_desktop(moves_the_text_into_the_composition);
     drop(engine);
     let _ = std::fs::remove_file(dict);
@@ -493,4 +531,31 @@ fn moves_the_text_into_the_composition() {
     host.reconvert();
     assert!(!host.press(VK_ESCAPE), "不該開始組字");
     assert_eq!(host.text(), "他說你是場的ok");
+}
+
+/// Ctrl+A 只選取組字區，不碰文件裡的其他文字；沒有組字時交給宿主。
+fn selects_only_the_composition() {
+    let host = Host::native("他說");
+    host.select(2, 2);
+    assert!(!host.press_ctrl(VK_A), "沒有組字時是宿主的快捷鍵");
+
+    host.type_keys("su3g4");
+    assert!(host.press(VK_SPACE));
+    assert_eq!(host.text(), "他說你是 ");
+    assert!(host.press_ctrl(VK_A));
+    assert_eq!(host.selected(), "你是 ");
+    assert!(host.press(VK_ESCAPE));
+    assert_eq!(
+        (host.text().as_str(), host.selected().as_str()),
+        ("他說你是 ", "")
+    );
+
+    assert!(host.press_ctrl(VK_A));
+    host.type_keys("g4");
+    assert_eq!(host.text(), "他說是");
+
+    assert!(host.press_ctrl(VK_A));
+    assert!(host.press(VK_BACK));
+    assert_eq!(host.text(), "他說");
+    assert!(!host.press(VK_BACK), "組字區應該已經結束");
 }

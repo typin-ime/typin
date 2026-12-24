@@ -65,7 +65,13 @@ pub fn notice_announcement(notice: &Notice) -> String {
 /// 產生螢幕報讀器朗讀組字區用的文字；組字區為空時回傳 `None`。
 pub fn preedit_announcement(preedit: &Preedit) -> Option<String> {
     let display = preedit.display();
-    (!display.is_empty()).then_some(display)
+    if display.is_empty() {
+        None
+    } else if preedit.selected {
+        Some(format!("{display}，已選取"))
+    } else {
+        Some(display)
+    }
 }
 
 #[implement(IRawElementProviderSimple)]
@@ -354,9 +360,19 @@ mod tests {
             ],
             cursor: 4,
             pending: "ㄍㄥ".into(),
+            selected: false,
         };
         assert_eq!(preedit_announcement(&p).as_deref(), Some("今天版本ㄍㄥ"));
         assert_eq!(preedit_announcement(&Preedit::default()), None);
+        let shown = preedit_announcement(&p).unwrap();
+        let selected = Preedit {
+            selected: true,
+            ..p
+        };
+        assert_eq!(
+            preedit_announcement(&selected),
+            Some(format!("{shown}，已選取"))
+        );
     }
 
     #[test]

@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 /// 協定版本。訊息格式有任何不相容的改變都要加一。
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 /// 單一訊息的上限，防止損壞的長度欄位讓對方配置大量記憶體。
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -96,6 +96,8 @@ pub struct Preedit {
     pub cursor: u32,
     /// 游標處尚未完成的注音符號。
     pub pending: String,
+    /// 整個組字區選取著（Ctrl+A）。
+    pub selected: bool,
 }
 
 impl Preedit {
@@ -675,6 +677,7 @@ fn put_effect(w: &mut Vec<u8>, e: &Effect) {
             }
             put_u32(w, p.cursor);
             put_str(w, &p.pending);
+            w.push(u8::from(p.selected));
         }
         Effect::Commit(text) => {
             w.push(tag::E_COMMIT);
@@ -809,6 +812,7 @@ impl Reader<'_> {
                     segments,
                     cursor: self.u32()?,
                     pending: self.string()?,
+                    selected: self.bool()?,
                 })
             }
             tag::E_COMMIT => Effect::Commit(self.string()?),
@@ -895,6 +899,7 @@ mod tests {
             ],
             cursor: 3,
             pending: "ㄋㄧ".into(),
+            selected: true,
         }
     }
 
@@ -1037,6 +1042,7 @@ mod tests {
                 .collect(),
             cursor,
             pending: pending.into(),
+            selected: false,
         }
     }
 

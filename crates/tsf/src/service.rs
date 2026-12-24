@@ -1770,7 +1770,12 @@ impl Inner {
             let marks = present::marks(preedit, candidates);
             // 有些宿主不支援文件屬性；底線失敗不影響打字。
             let _ = self.mark(ec, &range, Some(&marks));
-            self.place_caret(ec, &range, Some(caret))?;
+            if preedit.selected {
+                // 用宿主自己的選取反白（D27）。
+                self.select(ec, range.Clone()?)?;
+            } else {
+                self.place_caret(ec, &range, Some(caret))?;
+            }
             // 有螢幕報讀器監聽時，透過候選窗的 UIA provider 播報組字區變化。
             if windows::Win32::UI::Accessibility::UiaClientsAreListening().as_bool() {
                 let _ = with(&self.service.window, |slot| {
@@ -1788,7 +1793,7 @@ impl Inner {
 
     /// 把宿主的插入點放在 `range` 開頭往後 `offset` 個 UTF-16 單位處；`None` 表示放在尾端。
     fn place_caret(&self, ec: u32, range: &ITfRange, offset: Option<usize>) -> Result<()> {
-        // SAFETY: 在編輯工作階段 `ec` 之內；選取範圍用完後釋放。
+        // SAFETY: 在編輯工作階段 `ec` 之內。
         unsafe {
             let caret = range.Clone()?;
             if let Some(offset) = offset {
@@ -1797,18 +1802,25 @@ impl Inner {
                 caret.ShiftEnd(ec, offset as i32, &mut moved, std::ptr::null())?;
             }
             caret.Collapse(ec, TF_ANCHOR_END)?;
-            let selection = TF_SELECTION {
-                range: ManuallyDrop::new(Some(caret)),
-                style: TF_SELECTIONSTYLE {
-                    ase: TF_AE_NONE,
-                    fInterimChar: FALSE,
-                },
-            };
-            let result = self
-                .context
-                .SetSelection(ec, std::slice::from_ref(&selection));
-            drop(ManuallyDrop::into_inner(selection.range));
-            result
+            self.select(ec, caret)
         }
+    }
+
+    /// 把宿主的選取範圍設成 `range`；空的範圍就是插入點。
+    fn select(&self, ec: u32, range: ITfRange) -> Result<()> {
+        let selection = TF_SELECTION {
+            range: ManuallyDrop::new(Some(range)),
+            style: TF_SELECTIONSTYLE {
+                ase: TF_AE_NONE,
+                fInterimChar: FALSE,
+            },
+        };
+        // SAFETY: 在編輯工作階段 `ec` 之內；選取範圍用完後釋放。
+        let result = unsafe {
+            self.context
+                .SetSelection(ec, std::slice::from_ref(&selection))
+        };
+        drop(ManuallyDrop::into_inner(selection.range));
+        result
     }
 }

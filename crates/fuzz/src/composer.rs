@@ -114,6 +114,7 @@ fn check_preedit(p: &Preedit) {
     let total = syllables(p);
     assert!(total <= MAX_SYLLABLES, "組字區有 {total} 個音節");
     assert!(p.cursor <= total, "游標 {} 超出 {total}", p.cursor);
+    assert!(!(p.selected && p.is_empty()), "沒有字可以選取");
     for s in &p.segments {
         assert!(s.syllables > 0 && !s.text.is_empty(), "空的段落 {s:?}");
     }

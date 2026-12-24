@@ -3,6 +3,7 @@
 /data/*
 !/data/symbols.txt
 !/data/symbols.NOTICE.txt
+!/data/reranker.bin.NOTICE.txt
 /corpus/
 *.bin
 *.arpa
@@ -12,3 +13,6 @@ __pycache__/
 /settings/gen
 /settings/node_modules
 /settings/web/js
+
+# ime-neural 的測試模型（20 KB，由 export.py --tiny 產生）
+!crates/neural/tests/data/*.bin

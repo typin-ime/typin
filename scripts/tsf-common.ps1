@@ -15,6 +15,11 @@ $Artifacts = @(
     (Join-Path $Root 'data\symbols.txt'),
     (Join-Path $Root 'data\symbols.NOTICE.txt')
 )
+# 有就一起裝：重排模型。沒有時引擎只用 n-gram 選字。
+# 每個檔案都附 `<檔名>.NOTICE.txt`（授權與出處），和檔案一起裝、一起移除。
+$OptionalArtifacts = @(
+    (Join-Path $Root 'data\reranker.bin')
+)
 # 開始功能表裡的設定介面，所有使用者共用。
 $SettingsShortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Typin 設定.lnk'
 # 定名前的捷徑，安裝與移除時一併清掉。

@@ -43,6 +43,9 @@ pub struct EngineConfig {
     /// 評測期間唯讀，「今天」固定是檔案裡最後更新的那一天，所以結果不隨執行日期改變。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub learned: Option<String>,
+    /// 重排模型檔，和引擎一樣以 int8 執行；省略時不重排。沒有時間上限，所以結果不受機器快慢影響。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reranker: Option<String>,
     /// 關掉漏調容錯（設定的「自動補聲調」）。預設開著，所以預設組態不寫這一欄。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strict_tones: bool,
@@ -96,7 +99,7 @@ impl EngineConfig {
             packs,
             user,
             learned,
-            reranker: None,
+            reranker: self.reranker.as_deref().map(load_reranker).transpose()?,
             tolerance: Tolerance {
                 tones: !self.strict_tones,
                 keys: !self.strict_keys,
@@ -115,6 +118,12 @@ fn load_layer_file(path: &str) -> Result<Arc<UserDictData>, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let data = ime_learn::parse_user_dict_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
     Ok(Arc::new(data))
+}
+
+fn load_reranker(path: &str) -> Result<Arc<dyn Reranker>, String> {
+    let mut model = ime_neural::Model::load(path).map_err(|e| format!("{path}: {e}"))?;
+    model.quantize();
+    Ok(Arc::new(ime_neural::BlockingReranker::new(Arc::new(model))))
 }
 
 fn load_learned(path: &str) -> Result<Arc<Learned>, String> {
@@ -269,6 +278,16 @@ mod tests {
         let shi: Vec<Syllable> = vec!["ㄕˋ".parse().unwrap()];
         assert_eq!(user.phrases(&shi), ["市"]);
         assert!(user.is_hidden(&shi, "是"));
+    }
+
+    #[test]
+    fn missing_reranker_is_an_error() {
+        let c = EngineConfig {
+            reranker: Some("does/not/exist.bin".into()),
+            ..Default::default()
+        };
+        let err = c.load_layers().unwrap_err();
+        assert!(err.contains("does/not/exist.bin"), "{err}");
     }
 
     #[test]

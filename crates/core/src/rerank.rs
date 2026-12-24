@@ -15,10 +15,13 @@ pub trait Reranker: fmt::Debug + Send + Sync {
     /// 這時完全不做 N-best 搜尋，直接用 n-gram 首選。
     fn n_best(&self) -> usize;
 
+    /// 開始組字了，接下來會用這段周邊文字重排。實作可以在背景先算好，不得在這裡等。
+    fn prepare(&self, _surrounding: &str) {}
+
     /// 挑出首選，回傳它在 `candidates` 中的索引；`None` 表示維持 n-gram 首選。
     ///
-    /// `surrounding` 是組字區之前已經存在的文字，宿主不提供時是空字串；只能在這次呼叫中使用，
-    /// 不得寫入檔案或紀錄（GLOSSARY「周邊文字」、ADR 0007）。
+    /// `surrounding` 是組字區之前已經存在的文字，宿主不提供時是空字串；只能為了接下來的
+    /// 按鍵暫時留在記憶體，不得寫入檔案或紀錄（GLOSSARY「周邊文字」、ADR 0007）。
     /// `candidates` 至少兩句，依 n-gram 分數由高到低，第一句就是 n-gram 首選。
     fn rerank(&self, surrounding: &str, candidates: &[Hypothesis]) -> Option<usize>;
 }

@@ -97,6 +97,7 @@ version = "0.0.1"
 dependencies = [
  "ime-core",
  "ime-learn",
+ "ime-neural",
  "memmap2",
  "serde",
  "serde_json",
@@ -112,6 +113,7 @@ version = "0.0.1"
 dependencies = [
  "ime-core",
  "ime-learn",
+ "ime-neural",
  "ime-options",
  "ime-protocol",
  "memmap2",
@@ -129,6 +131,10 @@ dependencies = [
 [[package]]
 name = "ime-neural"
 version = "0.0.1"
+dependencies = [
+ "ime-core",
+ "windows-sys 0.101.0",
+]
 
 [[package]]
 name = "ime-options"

@@ -1,10 +1,11 @@
-# 開發用安裝：建置 TSF 薄殼、引擎與設定介面，裝到 Program Files，註冊成「中文（台灣）」的輸入法，
+﻿# 開發用安裝：建置 TSF 薄殼、引擎與設定介面，裝到 Program Files，註冊成「中文（台灣）」的輸入法，
 # 並加進目前使用者的輸入法清單。複製與註冊需要系統管理員權限，會跳出一次 UAC。
 #
 #   pwsh scripts/tsf-install.ps1            # 建置 release 後安裝
 #   pwsh scripts/tsf-install.ps1 -NoBuild   # 直接用現有的 target/release 產物
 #
 # 需要先有 data/base.dict（cargo run -p ime-tools --release -- build-dict），以及 Node.js（編譯設定介面的畫面）。
+# 有 data/reranker.bin（重排模型，見 scripts/train-reranker）時一起裝，沒有就只用 n-gram 選字。
 # 只裝 64 位元 DLL：32 位元的程式暫時用不到這個輸入法。
 # 移除：pwsh scripts/tsf-uninstall.ps1
 
@@ -29,6 +30,16 @@ if ($Elevated) {
             Rename-Item $dll "ime_tsf.dll.old-$(Get-Date -Format yyyyMMddHHmmss)"
         }
         foreach ($f in $Artifacts) { Copy-Item $f $InstallDir -Force }
+        foreach ($f in $OptionalArtifacts) {
+            $notice = "$f.NOTICE.txt"
+            if (Test-Path $f) {
+                Copy-Item $f, $notice $InstallDir -Force
+            } else {
+                # 不留下上次安裝的舊模型。
+                $leaf = Split-Path $f -Leaf
+                Remove-Item (Join-Path $InstallDir $leaf), (Join-Path $InstallDir "$leaf.NOTICE.txt") -ErrorAction SilentlyContinue
+            }
+        }
         Invoke-Regsvr32 $dll
         $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($SettingsShortcut)
         $shortcut.TargetPath = Join-Path $InstallDir 'ime-settings.exe'

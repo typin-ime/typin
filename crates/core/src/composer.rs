@@ -276,6 +276,44 @@ enum Picker {
     SymbolItems { category: usize, selected: usize },
 }
 
+/// `segments` 中使用者教過的詞：(起始音節, 音節數, 文字)。
+fn taught_spans<D: Dictionary>(
+    dict: &LayeredDict<'_, D>,
+    segments: &[Segment],
+) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let (mut start, mut before) = (0, None::<&str>);
+    for s in segments {
+        if dict.taught(before, s) {
+            out.push((start, s.syllables, s.text.clone()));
+        }
+        start += s.syllables;
+        // 和學習時一樣：原樣字元與查不到的注音不當前文。
+        before = s.word.map(|_| s.text.as_str());
+    }
+    out
+}
+
+/// `segments` 在每一段教過的詞的位置上，是不是同樣的字。斷詞可以不同。
+fn keeps(segments: &[Segment], taught: &[(usize, usize, String)]) -> bool {
+    // 每個音節對到的字；一個詞的字數和音節數不同時，整個詞算在它的第一個音節。
+    let mut per_syllable: Vec<&str> = Vec::new();
+    for s in segments {
+        let chars: Vec<(usize, char)> = s.text.char_indices().collect();
+        if chars.len() == s.syllables {
+            per_syllable.extend(chars.iter().map(|&(i, c)| &s.text[i..i + c.len_utf8()]));
+        } else {
+            per_syllable.push(&s.text);
+            per_syllable.extend(std::iter::repeat_n("", s.syllables.saturating_sub(1)));
+        }
+    }
+    taught.iter().all(|(start, len, text)| {
+        per_syllable
+            .get(*start..start + len)
+            .is_some_and(|span| span.concat() == *text)
+    })
+}
+
 /// 一個輸入情境的組字狀態。
 #[derive(Debug)]
 pub struct Composer<D> {
@@ -427,7 +465,8 @@ impl<D: Dictionary> Composer<D> {
     pub fn key(&mut self, event: impl Into<KeyEvent>) -> Vec<Effect> {
         let event = event.into();
         let was_open = self.picker.is_some();
-        if self.is_empty() {
+        let was_empty = self.is_empty();
+        if was_empty {
             self.set_tolerance(Tolerance {
                 tones: !event.strict_tones,
                 keys: !event.strict_keys,
@@ -435,6 +474,9 @@ impl<D: Dictionary> Composer<D> {
             });
         }
         let mut effects = self.handle(event);
+        if was_empty && !self.is_empty() {
+            self.reranker.prepare(&self.surrounding);
+        }
         if was_open && self.picker.is_none() && effects != [Effect::PassThrough] {
             effects.push(Effect::HideCandidates);
         }
@@ -1067,6 +1109,9 @@ impl<D: Dictionary> Composer<D> {
     }
 
     /// 整句首選：n-gram 首選，重排器有意見時改用它挑的那句。
+    ///
+    /// 使用者教過的詞（自己加的詞、學到的偏好）是明確的意思，模型不能推翻：
+    /// 只讓重排器在保留這些詞的候選句之間挑。
     fn best_sentence(&self) -> Vec<Segment> {
         let best = self.lattice.best();
         let n = self.reranker.n_best();
@@ -1081,6 +1126,10 @@ impl<D: Dictionary> Composer<D> {
             return best;
         };
         candidates[..=at].rotate_right(1);
+        let taught = taught_spans(&dict, &best);
+        if !taught.is_empty() {
+            candidates.retain(|h| keeps(&h.segments, &taught));
+        }
         if candidates.len() < 2 {
             return best;
         }
@@ -1334,6 +1383,7 @@ mod tests {
     struct FakeReranker {
         pick: &'static str,
         seen: std::sync::Mutex<Vec<(String, Vec<String>)>>,
+        prepared: std::sync::Mutex<Vec<String>>,
     }
 
     impl FakeReranker {
@@ -1353,6 +1403,10 @@ mod tests {
     impl Reranker for FakeReranker {
         fn n_best(&self) -> usize {
             10
+        }
+
+        fn prepare(&self, surrounding: &str) {
+            self.prepared.lock().unwrap().push(surrounding.to_owned());
         }
 
         fn rerank(
@@ -1382,6 +1436,24 @@ mod tests {
         assert_eq!(surrounding, "今天沒什麼");
         assert_eq!(candidates[..2], ["是", "市"], "n-gram order, best first");
         assert_eq!(c.key(Key::Enter)[0], Effect::Commit("事".into()));
+    }
+
+    #[test]
+    fn surrounding_text_is_prepared_once_when_composition_starts() {
+        let bytes = dict_bytes();
+        let fake = FakeReranker::picking("");
+        let mut c =
+            Composer::new(BaseDict::from_bytes(&bytes).unwrap()).with_reranker(fake.clone());
+        c.set_surrounding_text("前文");
+        c.key(Key::Left);
+        assert!(
+            fake.prepared.lock().unwrap().is_empty(),
+            "移動游標不是開始組字"
+        );
+        press(&mut c, "g");
+        assert!(fake.seen.lock().unwrap().is_empty(), "還沒打完第一個音節");
+        press(&mut c, "4g4");
+        assert_eq!(*fake.prepared.lock().unwrap(), ["前文"]);
     }
 
     #[test]
@@ -3237,6 +3309,36 @@ mod tests {
     }
 
     #[test]
+    fn the_reranker_never_overrides_a_learned_choice() {
+        let bytes = user_dict_fixture_bytes();
+        let (c, _) = learning_composer(&bytes);
+        let fake = FakeReranker::picking("版本");
+        let mut c = c.with_reranker(fake.clone());
+        assert_eq!(type_text(&mut c, "1031p3"), "版本");
+        pick(&mut c, "1031p3", '2');
+        c.key(Key::Enter);
+        let calls = fake.seen.lock().unwrap().len();
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本");
+        let seen = fake.seen.lock().unwrap();
+        // 只打了「ㄅㄢˇ」時那個字沒教過，照常重排；兩個音節都打完後只交保留「坂本」的句子。
+        let whole = seen[calls..]
+            .iter()
+            .filter(|(_, texts)| texts[0].chars().count() == 2);
+        for (_, texts) in whole {
+            assert!(texts.iter().all(|t| t == "坂本"), "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn the_reranker_never_overrides_a_word_the_user_added() {
+        let bytes = user_dict_fixture_bytes();
+        let (c, user) = learning_composer(&bytes);
+        let mut c = c.with_reranker(FakeReranker::picking("版本"));
+        user.add_phrase(&syl("ㄅㄢˇ ㄅㄣˇ"), "坂本");
+        assert_eq!(type_text(&mut c, "1031p3"), "坂本");
+    }
+
+    #[test]
     fn a_learned_choice_fades_when_it_is_not_used() {
         let bytes = user_dict_fixture_bytes();
         let (mut c, user) = learning_composer(&bytes);
@@ -3482,7 +3584,11 @@ mod tests {
             pick(&mut c, "su3g4", n);
             c.key(Key::Enter);
         }
-        press(&mut c, "su3g4");
-        assert_eq!(fake.last().1[0], "你市");
+        let calls = fake.seen.lock().unwrap().len();
+        assert_eq!(preedit(&press(&mut c, "su3g4")).text(), "你市");
+        // 「市」是學到的，只有保留它的句子會交給重排器；有交的話第一句就是首選。
+        for (_, texts) in &fake.seen.lock().unwrap()[calls..] {
+            assert_eq!(texts[0], "你市");
+        }
     }
 }

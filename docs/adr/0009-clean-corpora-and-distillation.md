@@ -5,3 +5,7 @@
 ## 2026-12-23 補充：老師選定 Breeze-7B-Base-v1_0
 
 老師用 MediaTek-Research/Breeze-7B-Base-v1_0（Apache-2.0，底模 Mistral-7B-v0.1 同為 Apache-2.0）。老師只從 Mistral、Gemma、Llama 系列，以及台灣團隊用它們微調的模型裡選。評選方法與數據見[實驗文件](../experiments/2026-12-23-teacher-selection.md)。
+
+## 2026-12-24 補充：重排模型 v1 的資料來源與授權
+
+重排模型 v1（`reranker.bin`）的權重只來自兩處：CC-100 `zh-Hant` 的網頁文字（依 CC-100 與 Common Crawl 的使用條款取得，條款不限制以它訓練統計模型），以及 Breeze-7B-Base-v1_0 對候選句打的分數（Apache-2.0，不限制模型輸出的用途）。評測集只用來評測：黃金集與自動標註集的原文在清理語料時剔除，上下文評測集事後檢查只和訓練語料重疊 42 句常見片語。模型檔依 ADR 0002 當作資料散佈，授權 Apache-2.0，並附 NOTICE 註明 CC-100 與 Breeze-7B（底模 Mistral-7B-v0.1）的出處。數據見[實驗文件](../experiments/2026-12-24-reranker-v1.md)。

@@ -175,6 +175,7 @@ cargo run --release -p ime-bench -- run --config data/bench/user-layer.json
 | `packs` | 要掛上的主題詞庫檔，依序疊在基礎模型之上、使用者層之下：先列的在下面，後列的同音詞排在前面。格式見 [主題詞庫說明](../docs/phrase-packs.md)。檔案不存在或格式錯誤時報錯 |
 | `user_dict` | 使用者層的狀態，格式同引擎的使用者詞庫檔（`ime-learn`）。評測期間唯讀，每一句都從同一個狀態開始 |
 | `learned` | 學習紀錄檔（`user_dict.learned.txt` 的格式，或 `month --save` 存下的檔案）。評測期間唯讀，不會繼續學習 |
+| `reranker` | 重排模型檔（例：`data/reranker.bin`），和引擎一樣以 int8 執行、看前 10 名；省略時不重排。評測時沒有時間上限 |
 | `strict_tones` | `true` 關掉漏調容錯（設定介面的「自動補聲調」）。預設 `false`，和使用者拿到的一樣開著 |
 | `strict_keys` | `true` 關掉鄰鍵容錯。預設 `false`，和使用者拿到的一樣開著 |
 | `fuzzy` | `true` 打開所有模糊音。預設 `false`，和使用者拿到的一樣關著 |

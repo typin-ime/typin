@@ -8,7 +8,7 @@
 //!   `--mistakes` 模擬每句一個鍵按到隔壁，或分不清模糊音
 //! - `compare [--dict <詞庫檔>] [--before <組態.json>] [--after <組態.json>] [--gold <檔案或資料夾>]...`：
 //!   「不得變錯」比較，兩種組態各跑一次，有任何一句原本對、後來錯就以非零結束
-//! - `month [--dict <詞庫檔>] [--usage <檔案或資料夾>]... [--personal <檔案>] [--gold <檔案或資料夾>]... [--days <天數>] [--per-day <句數>] [--sample <第幾份>] [--save <學習紀錄>]`：
+//! - `month [--dict <詞庫檔>] [--usage <檔案或資料夾>]... [--personal <檔案>] [--gold <檔案或資料夾>]... [--days <天數>] [--per-day <句數>] [--sample <第幾份>] [--save <學習紀錄>] [--config <組態.json>]`：
 //!   模擬使用一個月讓使用者層學習，再做「不得變錯」比較，規則同 `compare`
 //! - `context [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out-without <結果.json>] [--out-with <結果.json>]`：
 //!   上下文評測集，同一份評測句分別報告沒有與有周邊文字的成績
@@ -19,12 +19,17 @@
 //!   匯出每一句的前 N 名候選句，給外部模型打分
 //! - `rerank --nbest <nbest.jsonl> --scores <分數.jsonl> [--n <名次>] [--weight <n-gram 權重>]... [--out <結果.json>]`：
 //!   用外部模型的分數重排；多個 `--weight` 會各報一次
+//! - `rerank-latency --model <重排模型檔> [--int8] [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <名次>] [--context <字數>]... [--sentences <句數>] [--limit <字數>] [--background]`：
+//!   神經重排在打字時（每打完一個音節）的延遲
+//! - `score --model <重排模型檔> [--int8] --nbest <nbest.jsonl> --out <分數.jsonl>`：
+//!   用 `ime-neural` 替 N-best 打分（沒有周邊文字），輸出 `rerank` 讀的分數檔
 
 use ime_bench::config::{EngineConfig, Layers};
 use ime_bench::month;
 use ime_bench::run::{RunResult, Typing};
 use ime_bench::{
-    CONTEXT_GOLD, DEFAULT_GOLD, read_jsonl, read_result, rerank, run, write_jsonl, write_result,
+    CONTEXT_GOLD, DEFAULT_GOLD, read_jsonl, read_result, rerank, rerank_latency, run, write_jsonl,
+    write_result,
 };
 use ime_core::gold::Sentence;
 use ime_core::{
@@ -39,12 +44,14 @@ const USAGE: &str = "usage:
   ime-bench type [--dict <詞庫檔>] <大千按鍵序列>
   ime-bench run [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out <結果.json>] [--baseline <前次.json>] [--tones typed|space|omitted] [--mistakes none|slip|fuzzy] [--show <錯例數>]
   ime-bench compare [--dict <詞庫檔>] [--before <組態.json>] [--after <組態.json>] [--gold <檔案或資料夾>]... [--out-before <結果.json>] [--out-after <結果.json>]
-  ime-bench month [--dict <詞庫檔>] [--usage <檔案或資料夾>]... [--personal <檔案>] [--gold <檔案或資料夾>]... [--days <天數>] [--per-day <句數>] [--sample <第幾份>] [--save <學習紀錄>]
+  ime-bench month [--dict <詞庫檔>] [--usage <檔案或資料夾>]... [--personal <檔案>] [--gold <檔案或資料夾>]... [--days <天數>] [--per-day <句數>] [--sample <第幾份>] [--save <學習紀錄>] [--config <組態.json>]
   ime-bench context [--dict <詞庫檔>] [--config <組態.json>] [--gold <檔案或資料夾>]... [--out-without <結果.json>] [--out-with <結果.json>]
   ime-bench diff <前次.json> <這次.json>
   ime-bench oracle [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <最大名次>] [--out <結果.json>] [--show <錯例數>]
   ime-bench nbest [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <名次>] --out <nbest.jsonl>
-  ime-bench rerank --nbest <nbest.jsonl> --scores <分數.jsonl> [--n <名次>] [--weight <n-gram 權重>]... [--out <結果.json>]";
+  ime-bench rerank --nbest <nbest.jsonl> --scores <分數.jsonl> [--n <名次>] [--weight <n-gram 權重>]... [--out <結果.json>]
+  ime-bench rerank-latency --model <重排模型檔> [--int8] [--dict <詞庫檔>] [--gold <檔案或資料夾>]... [--n <名次>] [--context <字數>]... [--sentences <句數>] [--limit <字數>] [--background]
+  ime-bench score --model <重排模型檔> [--int8] --nbest <nbest.jsonl> --out <分數.jsonl>";
 const DEFAULT_DICT: &str = "data/base.dict";
 /// `compare` 預設只看黃金集：「不得變錯」閘門以黃金集把關（ADR 0008 再補充）。
 const COMPARE_GOLD: &str = "gold";
@@ -77,6 +84,8 @@ fn main() -> ExitCode {
         Some("context") => context_bench(&args[1..]),
         Some("nbest") => nbest_export(&args[1..]),
         Some("rerank") => rerank_bench(&args[1..]),
+        Some("rerank-latency") => rerank_latency_bench(&args[1..]),
+        Some("score") => neural_score(&args[1..]),
         Some("oracle") => oracle_bench(&args[1..]),
         Some("diff") => match &args[1..] {
             [old, new] => diff_files(old, new),
@@ -260,6 +269,7 @@ fn month_bench(args: &[String]) -> Result<bool, Error> {
     let mut per_day = 100usize;
     let mut sample = 1usize;
     let mut save = None;
+    let mut config = EngineConfig::default();
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let value = it
@@ -268,6 +278,7 @@ fn month_bench(args: &[String]) -> Result<bool, Error> {
             .clone();
         match flag.as_str() {
             "--dict" => dict_path = value,
+            "--config" => config = EngineConfig::load(&value)?,
             "--usage" => usage.push(value),
             "--personal" => personal = value,
             "--gold" => gold.push(value),
@@ -287,7 +298,7 @@ fn month_bench(args: &[String]) -> Result<bool, Error> {
     let (everyday, _) = load_sentences(&usage, &[EVERYDAY_USAGE])?;
     let (personal, _) = load_sentences(&[personal], &[])?;
     let (exam, files) = load_sentences(&gold, &[COMPARE_GOLD])?;
-    let map = map_dict(&dict_path)?;
+    let map = map_dict(config.dict_path(&dict_path))?;
     let dict = BaseDict::from_bytes(&map)?;
 
     let skip = (sample - 1) * days * per_day;
@@ -307,7 +318,12 @@ fn month_bench(args: &[String]) -> Result<bool, Error> {
         return Err(format!("日常句子不夠排第 {sample} 份 {days} 天的紀錄").into());
     }
     let start = Instant::now();
-    let lived = month::live(dict, &diary);
+    // 組態在這個月裡和學習前後的比較都掛著；學習紀錄由這次模擬產生，組態裡的會被取代。
+    let base = Layers {
+        learned: None,
+        ..config.load_layers()?
+    };
+    let lived = month::live(dict, &diary, base.reranker.clone());
     println!(
         "模擬 {days} 天（第 {sample} 份紀錄）：{} 句，不選字就對 {} 句，選字 {} 次，錯著送出 {} 句；記住 {} 筆偏好，耗時 {:.1?}",
         lived.sentences,
@@ -327,10 +343,10 @@ fn month_bench(args: &[String]) -> Result<bool, Error> {
 
     let after = Layers {
         learned: Some(lived.learned),
-        ..Layers::default()
+        ..base.clone()
     };
     let compare = |sentences: &[Sentence]| {
-        let a = run::run(dict, &Layers::default(), sentences);
+        let a = run::run(dict, &base, sentences);
         let mut b = run::run(dict, &after, sentences);
         b.config = Some(EngineConfig {
             name: format!("學習 {days} 天之後"),
@@ -512,6 +528,174 @@ fn nbest_export(args: &[String]) -> Result<(), Error> {
     write_jsonl(&out, &entries)?;
     let candidates: usize = entries.iter().map(|e| e.candidates.len()).sum();
     println!("{} 句、{candidates} 個候選句已存到 {out}", entries.len());
+    Ok(())
+}
+
+/// 神經重排在打字時的延遲。
+fn rerank_latency_bench(args: &[String]) -> Result<(), Error> {
+    let mut dict_path = DEFAULT_DICT.to_owned();
+    let mut gold: Vec<String> = Vec::new();
+    let mut model_path = None;
+    let mut n = 10usize;
+    let mut contexts: Vec<usize> = Vec::new();
+    let mut limit = 500usize;
+    let mut new_chars = ime_neural::MAX_NEW_CHARS;
+    let mut int8 = false;
+    let mut background = false;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--int8" => {
+                int8 = true;
+                continue;
+            }
+            "--background" => {
+                background = true;
+                continue;
+            }
+            _ => {}
+        }
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?
+            .clone();
+        let number = |v: &str| v.parse::<usize>().map_err(|_| format!("{flag}: {v}"));
+        match flag.as_str() {
+            "--dict" => dict_path = value,
+            "--gold" => gold.push(value),
+            "--model" => model_path = Some(value),
+            "--n" => n = number(&value)?,
+            "--context" => contexts.push(number(&value)?),
+            "--sentences" => limit = number(&value)?,
+            "--limit" => new_chars = number(&value)?,
+            _ => return Err(format!("unknown flag {flag}\n{USAGE}").into()),
+        }
+    }
+    let model_path = model_path.ok_or_else(|| format!("rerank-latency 需要 --model\n{USAGE}"))?;
+    if contexts.is_empty() {
+        contexts = vec![0, 128];
+    }
+    let (mut sentences, _) = load_sentences(&gold, &DEFAULT_GOLD)?;
+    sentences.truncate(limit);
+    let map = map_dict(&dict_path)?;
+    let dict = BaseDict::from_bytes(&map)?;
+    let model = load_neural(&model_path, int8)?;
+    // 引擎會在重排的 thread 上關掉省電；--background 量不關的情況（Windows 多半排到 E-core）。
+    let speed = !background && ime_neural::prefer_speed();
+    println!(
+        "{} 句、N = {n}、每次最多新算 {new_chars} 字、單執行緒、{}",
+        sentences.len(),
+        if speed {
+            "已關掉省電"
+        } else {
+            "系統預設排程"
+        }
+    );
+    for context in contexts {
+        let r = rerank_latency::measure(&dict, &model, &sentences, n, context, new_chars);
+        let p = rerank_latency::percentile_ms;
+        let mean = |v: &[usize]| v.iter().sum::<usize>() as f64 / v.len().max(1) as f64;
+        println!("周邊文字最多 {context} 字：");
+        println!(
+            "  算周邊文字（每句一次）     p50 {:6.2} ms、p99 {:6.2} ms",
+            p(&r.context, 50.0),
+            p(&r.context, 99.0)
+        );
+        println!(
+            "  每個音節的重排（{} 次）  p50 {:6.2} ms、p99 {:6.2} ms、最慢 {:6.2} ms",
+            r.rerank.len(),
+            p(&r.rerank, 50.0),
+            p(&r.rerank, 99.0),
+            p(&r.rerank, 100.0)
+        );
+        let over = |ms: f64| {
+            let n = r
+                .rerank
+                .iter()
+                .filter(|d| d.as_secs_f64() * 1000.0 > ms)
+                .count();
+            100.0 * n as f64 / r.rerank.len().max(1) as f64
+        };
+        println!(
+            "  超過 2 ms 的比例 {:.1}%、超過 3 ms 的比例 {:.1}%",
+            over(2.0),
+            over(3.0)
+        );
+        println!(
+            "  每句第一次重排（樹是空的） p50 {:6.2} ms、p99 {:6.2} ms",
+            p(&r.first, 50.0),
+            p(&r.first, 99.0)
+        );
+        println!(
+            "  每次重排平均算 {:.1} 個字（候選句共 {:.1} 字）",
+            mean(&r.computed),
+            mean(&r.candidate_chars)
+        );
+    }
+    Ok(())
+}
+
+fn load_neural(path: &str, int8: bool) -> Result<ime_neural::Model, Error> {
+    let mut model = ime_neural::Model::load(path)?;
+    if int8 {
+        model.quantize();
+    }
+    println!(
+        "重排模型 {path}（{}，權重 {:.1} MB）",
+        if int8 { "int8" } else { "f32" },
+        model.weight_bytes() as f64 / 1e6
+    );
+    Ok(model)
+}
+
+/// 用 `ime-neural` 替 N-best 打分。
+fn neural_score(args: &[String]) -> Result<(), Error> {
+    let (mut model_path, mut nbest, mut out, mut int8) = (None, None, None, false);
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        if flag == "--int8" {
+            int8 = true;
+            continue;
+        }
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?
+            .clone();
+        match flag.as_str() {
+            "--model" => model_path = Some(value),
+            "--nbest" => nbest = Some(value),
+            "--out" => out = Some(value),
+            _ => return Err(format!("unknown flag {flag}\n{USAGE}").into()),
+        }
+    }
+    let (Some(model_path), Some(nbest), Some(out)) = (model_path, nbest, out) else {
+        return Err(format!("score 需要 --model、--nbest 與 --out\n{USAGE}").into());
+    };
+    let model = load_neural(&model_path, int8)?;
+    let entries: Vec<rerank::NbestEntry> = read_jsonl(&nbest)?;
+    let start = Instant::now();
+    let context = model.context("", 48);
+    let scores: Vec<rerank::ScoreEntry> = entries
+        .iter()
+        .map(|e| {
+            let texts: Vec<&str> = e.candidates.iter().map(|c| c.text.as_str()).collect();
+            let scores = model.score(&context, &texts);
+            rerank::ScoreEntry {
+                id: e.id.clone(),
+                scores: texts
+                    .iter()
+                    .zip(scores)
+                    .map(|(t, s)| (t.to_string(), s.map_or(f64::NEG_INFINITY, f64::from)))
+                    .collect(),
+            }
+        })
+        .collect();
+    write_jsonl(&out, &scores)?;
+    println!(
+        "{} 句已打分（{:.1?}），存到 {out}",
+        scores.len(),
+        start.elapsed()
+    );
     Ok(())
 }
 

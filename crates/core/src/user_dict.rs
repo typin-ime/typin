@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 
 use crate::decoder::{
-    best_as_phrase_score, combination_score_after, phrase_score, phrase_score_after,
+    Segment, best_as_phrase_score, combination_score_after, phrase_score, phrase_score_after,
 };
 use crate::dict::{BigramRange, Choice, Dictionary, Phrase, Variant, WordId};
 use crate::learned::{Learned, Observation};
@@ -351,6 +351,22 @@ impl<'a, D> LayeredDict<'a, D> {
         let idx = data.word_id(text).0 - USER_WORD_ID_BASE;
         debug_assert!(idx < LAYER_ID_SPAN, "layer word index overflow");
         WordId(USER_WORD_ID_BASE + layer as u32 * LAYER_ID_SPAN + idx)
+    }
+
+    /// 這個詞是不是使用者教過的：使用者層自己加的詞，或學到的偏好在這個前文下會替它加分。
+    /// `before` 是前一個詞，組字區最前面是 `None`（和學習時的前文相同）。
+    pub(crate) fn taught(&self, before: Option<&str>, segment: &Segment) -> bool {
+        let Some(word) = segment.word else {
+            return false;
+        };
+        let user_layer = USER_WORD_ID_BASE + self.layers.packs.len() as u32 * LAYER_ID_SPAN;
+        if (user_layer..user_layer.saturating_add(LAYER_ID_SPAN)).contains(&word.0) {
+            return true;
+        }
+        let learned = &self.layers.learned;
+        let (reading, text) = (segment.reading.as_slice(), segment.text.as_str());
+        learned.strength_after(before, reading, text) > 0.0
+            || (reading.len() > 1 && learned.strength_anywhere(reading, text) > 0.0)
     }
 
     /// 使用者最近比較常手動選這個詞的程度；0 是沒有偏好。只給候選窗排序用，不影響首選。

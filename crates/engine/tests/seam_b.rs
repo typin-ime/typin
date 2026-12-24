@@ -376,7 +376,69 @@ fn key_round_trip_latency() {
     let _ = std::fs::remove_file(dict);
 }
 
-/// 用真實詞庫量延遲；沒有 data/base.dict 時略過。
+/// 只有兩個同音字，n-gram 幾乎同分，`first` 略高。
+fn near_tie_dict(first: &str) -> PathBuf {
+    let shi: Syllable = "ㄕˋ".parse().unwrap();
+    let mut b = DictBuilder::new();
+    for text in ["市", "是"] {
+        let score = if text == first { -2.0 } else { -2.0001 };
+        b.add_phrase(text, &[shi], score, Variant::Primary);
+    }
+    let path = std::env::temp_dir().join(format!("{}.dict", unique("near-tie")));
+    std::fs::write(&path, b.build()).unwrap();
+    path
+}
+
+fn start_with_reranker(dict: &Path, model: &Path) -> Engine {
+    let user_dict = std::env::temp_dir().join(format!("{}.txt", unique("user-dict")));
+    let pipe = format!(r"\\.\pipe\{}", unique("engine"));
+    let child = command(dict, &user_dict, &pipe)
+        .arg("--reranker")
+        .arg(model)
+        .spawn()
+        .unwrap();
+    Engine { child, pipe }
+}
+
+/// 模型決定首選：不論 n-gram 偏好哪個字，載入模型後都選同一個。載入前打的字照 n-gram 首選。
+#[test]
+fn the_model_picks_the_first_choice_once_loaded() {
+    let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("../neural/tests/data/tiny.bin");
+    let mut overruled = Vec::new();
+    for first in ["市", "是"] {
+        let dict = near_tie_dict(first);
+        let engine = start_with_reranker(&dict, &model);
+        let mut c = engine.session();
+        // 模型在背景載入，多打幾次；兩份詞庫中必有一份的 n-gram 首選會被模型推翻。
+        let changed = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(2));
+            type_sentence(&mut c, "g4") != first
+        });
+        overruled.push(changed);
+        drop(engine);
+        let _ = std::fs::remove_file(dict);
+    }
+    overruled.sort();
+    assert_eq!(overruled, [false, true]);
+}
+
+#[test]
+fn a_broken_model_never_interrupts_typing() {
+    let dict = test_dict();
+    let broken = std::env::temp_dir().join(format!("{}.bin", unique("broken-model")));
+    std::fs::write(&broken, b"BCLM but not really").unwrap();
+    for model in [&broken, Path::new("does/not/exist.bin")] {
+        let engine = start_with_reranker(&dict, model);
+        let mut c = engine.session();
+        for _ in 0..5 {
+            assert_eq!(type_sentence(&mut c, "su3cl3"), "你好");
+        }
+    }
+    let _ = std::fs::remove_file(broken);
+    let _ = std::fs::remove_file(dict);
+}
+
+/// 用真實詞庫量延遲；沒有 data/base.dict 時略過。有 data/reranker.bin 時含重排。
 #[test]
 fn key_round_trip_latency_with_real_dict() {
     let dict = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/base.dict");
@@ -400,7 +462,36 @@ fn key_round_trip_latency_with_real_dict() {
     let sentences: Vec<&str> = owned.iter().map(String::as_str).collect();
     measure(&mut c, &sentences, 20);
     let (p50, p99) = measure(&mut c, &sentences, 200);
-    println!("Seam B 按鍵來回（真實詞庫）：p50 {p50:?}，p99 {p99:?}");
+    let reranked = dict.with_file_name("reranker.bin").exists();
+    println!("Seam B 按鍵來回（真實詞庫，重排 {reranked}）：p50 {p50:?}，p99 {p99:?}");
+
+    // 常駐記憶體上限 150 MB，含神經模型（ADR 0013）。詞庫是映射進來的檔案，算在工作集裡。
+    let (peak, private) = memory(&engine.child);
+    println!(
+        "引擎記憶體（真實詞庫，重排 {reranked}）：工作集最高 {:.1} MB，私有 {:.1} MB",
+        peak as f64 / 1e6,
+        private as f64 / 1e6
+    );
+    assert!(peak <= 150_000_000, "工作集最高 {peak} bytes");
+}
+
+/// 程序的工作集最高值與私有記憶體（bytes）。
+fn memory(child: &Child) -> (usize, usize) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    // SAFETY: 全零是合法的計數結構；控制代碼在 `child` 存活期間有效，大小與結構一致。
+    unsafe {
+        let mut counters: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+        let ok = GetProcessMemoryInfo(
+            child.as_raw_handle(),
+            (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        );
+        assert_ne!(ok, 0, "GetProcessMemoryInfo 失敗");
+        (counters.PeakWorkingSetSize, counters.PrivateUsage)
+    }
 }
 
 #[test]

@@ -12,6 +12,7 @@ rust-version = "1.85"
 ime-core = { path = "crates/core" }
 ime-learn = { path = "crates/learn" }
 ime-options = { path = "crates/options" }
+ime-neural = { path = "crates/neural" }
 ime-protocol = { path = "crates/protocol" }
 
 [workspace.lints.rust]

@@ -1,12 +1,14 @@
 //! 常駐引擎程序（ADR 0003）：每個使用者工作階段一個，經 named pipe 服務所有 TSF 薄殼。
 //!
-//! 用法：`ime-engine [--dict PATH] [--symbols PATH] [--user-dict PATH] [--packs-dir PATH] [--pipe NAME] [--options-key KEY] [--trace]`。
+//! 用法：`ime-engine [--dict PATH] [--symbols PATH] [--user-dict PATH] [--packs-dir PATH] [--reranker PATH] [--pipe NAME] [--options-key KEY] [--trace]`。
 //! 預設詞庫是執行檔旁的 `base.dict`；使用者詞庫、學習紀錄與主題詞庫的位置見 [`ime_learn::UserFiles`]，
 //! 使用者選的資料夾從 `--options-key`（預設 [`ime_options::KEY`]）的選項讀取；
+//! 重排模型預設是詞庫旁的 `reranker.bin`，沒有時只用 n-gram 選字；
 //! 預設 pipe 是 [`ime_protocol::client::pipe_name`]。同一個 pipe 已經有引擎在跑時直接結束。
 //! `--trace` 把每個請求與回應寫到 stderr，只給宿主冒煙測試（Seam C）除錯用：裡面有打的字，
 //! 薄殼啟動引擎時不會帶這個旗標。周邊文字只記字數。
 
+mod rerank;
 mod session;
 
 #[cfg(windows)]
@@ -41,6 +43,8 @@ struct Args {
     symbols: PathBuf,
     user_dict: PathBuf,
     packs_dir: PathBuf,
+    /// 沒有模型檔時是 `None`。
+    reranker: Option<PathBuf>,
     pipe: String,
     trace: bool,
 }
@@ -51,6 +55,7 @@ fn parse_args() -> Result<Args, String> {
     let mut symbols = None;
     let mut user_dict = None;
     let mut packs_dir = None;
+    let mut reranker = None;
     let mut pipe = None;
     let mut options = ime_options::Options::default();
     let mut trace = false;
@@ -62,6 +67,7 @@ fn parse_args() -> Result<Args, String> {
             "--symbols" => symbols = Some(PathBuf::from(value()?)),
             "--user-dict" => user_dict = Some(PathBuf::from(value()?)),
             "--packs-dir" => packs_dir = Some(PathBuf::from(value()?)),
+            "--reranker" => reranker = Some(PathBuf::from(value()?)),
             "--pipe" => pipe = Some(value()?),
             "--options-key" => options = ime_options::Options::at(value()?),
             "--trace" => trace = true,
@@ -76,6 +82,9 @@ fn parse_args() -> Result<Args, String> {
         }
     };
     let symbols = symbols.unwrap_or_else(|| dict.with_file_name("symbols.txt"));
+    // 沒裝模型是正常情況，不算錯誤；指定了卻讀不到才會留下訊息。
+    let reranker =
+        reranker.or_else(|| Some(dict.with_file_name("reranker.bin")).filter(|p| p.exists()));
     let files = UserFiles::locate(user_dict, options.user_folder())
         .or_else(|| UserFiles::locate(Some(dict.with_file_name("user_dict.txt")), None))
         .expect("an explicit path is always enough");
@@ -86,6 +95,7 @@ fn parse_args() -> Result<Args, String> {
         symbols,
         user_dict: files.user_dict,
         packs_dir,
+        reranker,
         pipe,
         trace,
     })
@@ -115,6 +125,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let packs = Arc::new(session::Packs::new(ime_learn::PackStore::open(
         &args.packs_dir,
     )));
+    let reranker: Arc<dyn ime_core::Reranker> = match args.reranker {
+        Some(path) => Arc::new(rerank::BackgroundReranker::load(path)),
+        None => Arc::new(ime_core::NoopReranker),
+    };
 
     loop {
         match server.accept() {
@@ -122,8 +136,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let symbols = Arc::clone(&symbols);
                 let user_dict = Arc::clone(&user_dict);
                 let packs = Arc::clone(&packs);
+                let reranker = Arc::clone(&reranker);
                 std::thread::spawn(move || {
-                    serve(conn, dict, symbols, user_dict, packs, args.trace)
+                    serve(conn, dict, symbols, user_dict, packs, reranker, args.trace)
                 });
             }
             Err(e) => {
@@ -175,14 +190,13 @@ fn serve(
     symbols: std::sync::Arc<ime_core::SymbolTable>,
     user_dict: std::sync::Arc<dyn ime_core::UserDict>,
     packs: std::sync::Arc<session::Packs>,
+    reranker: std::sync::Arc<dyn ime_core::Reranker>,
     trace: bool,
 ) {
     use ime_protocol::{Response, recv_request, send_response};
     use session::{Flow, Session};
     use std::io::ErrorKind;
 
-    // 神經重排器之後才接上；目前首選就是 n-gram 首選。
-    let reranker = std::sync::Arc::new(ime_core::NoopReranker);
     let mut session = Session::with_resources(dict, symbols, user_dict, packs, reranker);
     loop {
         let (resp, flow) = match recv_request(&mut conn) {

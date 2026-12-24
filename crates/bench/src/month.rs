@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use ime_core::gold::Sentence;
 use ime_core::{
-    CandidateList, Composer, Dictionary, Effect, Key, Learned, MemoryUserDict, Preedit, UserDict,
+    CandidateList, Composer, Dictionary, Effect, Key, Learned, MemoryUserDict, Preedit, Reranker,
+    UserDict,
 };
 
 use crate::run::Tones;
@@ -65,10 +66,18 @@ pub struct Month {
     pub sent_wrong: usize,
 }
 
-/// 打完整份使用紀錄，一天過完就讓時間往前一天。
-pub fn live<D: Dictionary + Copy>(dict: D, diary: &Diary<'_>) -> Month {
+/// 打完整份使用紀錄，一天過完就讓時間往前一天。`reranker` 是這個月一直開著的重排器：
+/// 使用者是看著重排後的首選決定要不要選字的。
+pub fn live<D: Dictionary + Copy>(
+    dict: D,
+    diary: &Diary<'_>,
+    reranker: Option<Arc<dyn Reranker>>,
+) -> Month {
     let user = Arc::new(MemoryUserDict::new());
     let mut composer = Composer::new(dict).with_user_dict(Arc::clone(&user) as Arc<dyn UserDict>);
+    if let Some(reranker) = reranker {
+        composer = composer.with_reranker(reranker);
+    }
     let mut month = Month::default();
     let mut wrong = 0;
     for (day, sentences) in diary.iter().enumerate() {
@@ -238,7 +247,7 @@ mod tests {
         let bytes = dict_bytes();
         let dict = BaseDict::from_bytes(&bytes).unwrap();
         let name = sentence("p", "坂本你好", "ㄅㄢˇ ㄅㄣˇ ㄋㄧˇ ㄏㄠˇ");
-        let month = live(dict, &vec![vec![&name]; 30]);
+        let month = live(dict, &vec![vec![&name]; 30], None);
         assert_eq!((month.sentences, month.first_try), (30, 29));
         assert_eq!((month.choices, month.sent_wrong), (1, 0));
         assert_eq!(month.learned.today(), 29);
@@ -250,7 +259,7 @@ mod tests {
         let bytes = dict_bytes();
         let dict = BaseDict::from_bytes(&bytes).unwrap();
         let unknown = sentence("p", "阪本", "ㄅㄢˇ ㄅㄣˇ");
-        let month = live(dict, &vec![vec![&unknown]]);
+        let month = live(dict, &vec![vec![&unknown]], None);
         assert_eq!((month.choices, month.sent_wrong), (0, 1));
         assert!(month.learned.is_empty());
     }

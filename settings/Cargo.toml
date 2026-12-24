@@ -20,10 +20,19 @@ ime-options = { path = "../crates/options" }
 ime-protocol = { path = "../crates/protocol" }
 ime-tools = { path = "../crates/tools" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tauri = "2.11"
 tauri-plugin-dialog = "2.9"
 tauri-plugin-opener = "2.7"
 tauri-plugin-single-instance = "2.5"
+# 和 Tauri 用同一版，視窗代碼的型別才相同。
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [features]
 # 一律把 web/ 打包進執行檔，不使用開發伺服器。

@@ -1591,11 +1591,13 @@ dependencies = [
  "ime-protocol",
  "ime-tools",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
+ "windows",
 ]
 
 [[package]]

@@ -50,7 +50,7 @@ export async function aboutPage(content: HTMLElement) {
         h(
           "div",
           { class: "head status" },
-          h("span", { class: "logo", "aria-hidden": "true" }, "ㄅ"),
+          h("img", { class: "logo", src: "logo.svg", alt: "" }),
           h(
             "div",
             { class: "tx" },

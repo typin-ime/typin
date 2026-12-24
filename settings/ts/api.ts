@@ -68,6 +68,8 @@ export type Target =
   | { kind: "dataFolder" | "userDict" | "source" | "issues" }
   | { kind: "pack"; id: string };
 
+export type CaptionButton = "minimize" | "maximize" | "close";
+
 declare global {
   interface Window {
     __TAURI__: {
@@ -88,6 +90,10 @@ export const api = {
   setFuzzySounds: (on: boolean) => invoke<void>("set_fuzzy_sounds", { on }),
   setFuzzyPairs: (on: boolean[]) => invoke<void>("set_fuzzy_pairs", { on }),
   open: (target: Target) => invoke<void>("open", { target }),
+  /** 位置是實體像素；回傳視窗是否已放到最大。 */
+  placeCaptionButtons: (area: { x: number; y: number; width: number; height: number }) =>
+    invoke<boolean>("place_caption_buttons", area),
+  pressCaptionButton: (button: CaptionButton) => invoke<void>("press_caption_button", { button }),
   about: () => invoke<About>("about"),
   notice: (subject: Subject) => invoke<{ file: string; text: string }>("notice", { subject }),
   packs: () => invoke<Pack[]>("packs"),

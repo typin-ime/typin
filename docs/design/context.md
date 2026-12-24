@@ -39,4 +39,4 @@ product：面向一般使用者，開源發布。
 - 重新轉換（組字區＋候選窗，見 M2/M3 mockup 1）：關鍵時刻 2
 - 「別再這樣選」的回饋（候選窗，見 M2/M3 mockup 2）：關鍵時刻 2
 - 小功能的候選與表情層（候選窗，見 M2/M3 mockup 4）：關鍵時刻 1、3
-- 設定介面（Tauri，現在三頁：輸入、詞庫、關於；功能做好後再加候選窗、學習紀錄、更新，見 D17 與 M2/M3 mockup 3；標題列、側邊欄與搜尋見 D20–D23 與 [settings-shell mockup](mockups/2026-12-settings-shell.html)，尚未實作）：不在打字的關鍵路徑上
+- 設定介面（Tauri，現在三頁：輸入、詞庫、關於；功能做好後再加候選窗、學習紀錄、更新，見 D17 與 M2/M3 mockup 3；標題列、側邊欄與搜尋見 D20–D23 與 [settings-shell mockup](mockups/2026-12-settings-shell.html)）：不在打字的關鍵路徑上

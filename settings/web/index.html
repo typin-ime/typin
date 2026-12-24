@@ -9,12 +9,28 @@
 <script type="module" src="js/main.js"></script>
 </head>
 <body>
-<button type="button" class="btn icon menu" popovertarget="nav" aria-label="開啟導覽"><span class="i" aria-hidden="true">&#xE700;</span></button>
-<nav id="nav" popover aria-label="設定頁面">
-  <div class="search">
-    <input id="search" class="input" type="search" placeholder="尋找設定" aria-label="尋找設定" autocomplete="off" spellcheck="false">
-    <span class="i" aria-hidden="true">&#xE721;</span>
+<header class="bar">
+  <div class="app">
+    <button type="button" class="btn icon menu" popovertarget="nav" aria-label="開啟導覽"><span class="i" aria-hidden="true">&#xE700;</span></button>
+    <img class="name" src="logo.svg" alt="Typin 設定" draggable="false">
   </div>
+  <div class="search">
+    <input id="search" class="input" type="search" placeholder="尋找設定" aria-label="尋找設定" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="found-list">
+    <span class="i" aria-hidden="true">&#xE721;</span>
+    <div class="flyout" id="found" hidden>
+      <ul id="found-list" role="listbox" aria-label="搜尋結果"></ul>
+      <p id="found-none"></p>
+    </div>
+    <span class="hidden-text" id="found-status" role="status"></span>
+  </div>
+  <!-- 和系統標題列一樣不在 Tab 順序裡；鍵盤用 Alt＋空白鍵或 Alt＋F4。 -->
+  <div class="caption" id="caption">
+    <button type="button" id="minimize" tabindex="-1" aria-label="最小化">&#xE921;</button>
+    <button type="button" id="maximize" tabindex="-1" aria-label="最大化">&#xE922;</button>
+    <button type="button" id="close" tabindex="-1" aria-label="關閉">&#xE8BB;</button>
+  </div>
+</header>
+<nav id="nav" popover aria-label="設定頁面">
   <ul id="pages"></ul>
 </nav>
 <main id="content"></main>

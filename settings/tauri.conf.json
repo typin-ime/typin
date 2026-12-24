@@ -9,11 +9,12 @@
       {
         "label": "main",
         "title": "Typin 設定",
-        "width": 1100,
+        "width": 1000,
         "height": 700,
         "minWidth": 360,
         "minHeight": 400,
         "center": true,
+        "decorations": false,
         "visible": false,
         "dragDropEnabled": false,
         "scrollBarStyle": "fluentOverlay"

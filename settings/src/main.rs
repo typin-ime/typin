@@ -6,6 +6,7 @@
 #![windows_subsystem = "windows"]
 
 mod about;
+mod caption;
 mod import;
 mod packs;
 
@@ -281,6 +282,8 @@ fn main() {
             set_fuzzy_sounds,
             set_fuzzy_pairs,
             open,
+            caption::place_caption_buttons,
+            caption::press_caption_button,
             about::about,
             about::notice,
             packs::packs,

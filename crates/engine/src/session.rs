@@ -170,6 +170,9 @@ impl<D: Dictionary + Copy> Session<D> {
                         c.composer.set_phrase_packs(packs.clone());
                         c.generation = generation;
                     }
+                    if c.composer.is_empty() {
+                        self.special.apply_glyphs(&mut c.composer);
+                    }
                     if event.key == proto::Key::Down {
                         c.refresh_special_input(&self.special);
                     }
@@ -205,6 +208,9 @@ impl<D: Dictionary + Copy> Session<D> {
                 Some(c) => {
                     c.composer.set_reading_lookup(lookup);
                     c.refresh_special_input(&self.special);
+                    if c.composer.is_empty() {
+                        self.special.apply_glyphs(&mut c.composer);
+                    }
                     let result = if selected.is_empty() {
                         Ok(c.composer.reconvert(&before))
                     } else {
@@ -378,6 +384,7 @@ fn no_special_input() -> Arc<SpecialInput> {
     Arc::new(SpecialInput::new(
         ime_core::EmojiTable::default(),
         ime_learn::QuickPhraseFile::open("no-quick-phrases-in-tests"),
+        ime_learn::GlyphFile::open("no-glyphs-in-tests"),
         Default::default,
     ))
 }

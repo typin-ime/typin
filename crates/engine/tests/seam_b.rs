@@ -1012,6 +1012,27 @@ fn emoji_and_quick_phrases_follow_the_file_and_the_switches_at_once() {
 }
 
 #[test]
+fn glyph_preferences_follow_the_file_from_the_next_composition() {
+    let dir = std::env::temp_dir().join(unique("glyphs"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = test_dict();
+    let pipe = format!(r"\\.\pipe\{}", unique("engine"));
+    let child = command(&dict, &dir.join("user_dict.txt"), &pipe)
+        .spawn()
+        .unwrap();
+    let engine = Engine { child, pipe };
+    let mut c = engine.session();
+    assert_eq!(type_sentence(&mut c, "su3cl3"), "你好");
+    // 手動編輯檔案，下一次開始組字就生效。
+    std::fs::write(dir.join("glyphs.txt"), "你 妳\n").unwrap();
+    assert_eq!(type_sentence(&mut c, "su3cl3"), "妳好");
+
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn numbers_and_dates_follow_their_switches_at_once() {
     let dir = std::env::temp_dir().join(unique("numbers"));
     std::fs::create_dir_all(&dir).unwrap();

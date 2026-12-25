@@ -112,7 +112,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     use std::sync::Arc;
 
     use ime_core::BaseDict;
-    use ime_learn::{QuickPhraseFile, quick_phrases_path_beside};
+    use ime_learn::{GlyphFile, QuickPhraseFile, glyphs_path_beside, quick_phrases_path_beside};
     use special_input::{SpecialInput, Switches};
 
     let args = parse_args()?;
@@ -142,6 +142,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let special = Arc::new(SpecialInput::new(
         special_input::load_emoji(&args.dict),
         QuickPhraseFile::open(quick_phrases_path_beside(&args.user_dict)),
+        GlyphFile::open(glyphs_path_beside(&args.user_dict)),
         move || Switches {
             emoji: options.emoji(),
             quick_phrases: options.quick_phrases(),

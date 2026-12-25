@@ -1,11 +1,11 @@
-//! 特殊輸入（Seam A）：表情符號與顏文字、快速片語、數字與日期。餵按鍵、看效果。
+//! 特殊輸入（Seam A）：表情符號與顏文字、快速片語、數字與日期、字形偏好。餵按鍵、看效果。
 
 use std::sync::Arc;
 
 use ime_core::{
     BaseDict, CandidateLayout, CandidateList, CannotReconvert, Composer, Date, DictBuilder, Effect,
-    EmojiTable, Key, KeyEvent, MemoryUserDict, Preedit, QuickPhrases, Reranker, Syllable,
-    SymbolTable, Variant,
+    EmojiTable, GlyphTable, Key, KeyEvent, MemoryUserDict, Notice, Preedit, QuickPhrases, Reranker,
+    Syllable, SymbolTable, Variant,
 };
 
 const EMOJI: &str = "\
@@ -659,4 +659,214 @@ fn numbers_and_dates_can_be_turned_off_separately() {
         ["今天", "金天", "天"],
         "no dates"
     );
+}
+
+/// 詞庫兩種寫法都有的字（台／臺、床／牀），只有一種的字，以及讀音不同就不能換的「著」。
+fn glyph_dict() -> Vec<u8> {
+    let mut b = DictBuilder::new();
+    for (text, zhuyin, score) in [
+        ("台", "ㄊㄞˊ", -2.5),
+        ("臺", "ㄊㄞˊ", -3.0),
+        ("抬", "ㄊㄞˊ", -3.4),
+        ("台北", "ㄊㄞˊ ㄅㄟˇ", -3.0),
+        ("臺北", "ㄊㄞˊ ㄅㄟˇ", -3.5),
+        ("抬北", "ㄊㄞˊ ㄅㄟˇ", -4.5),
+        ("北", "ㄅㄟˇ", -2.8),
+        ("看", "ㄎㄢˋ", -2.5),
+        ("著", "ㄓㄜ˙", -2.0),
+        ("著", "ㄓㄨˋ", -3.5),
+        ("看著", "ㄎㄢˋ ㄓㄜ˙", -3.0),
+        ("著作", "ㄓㄨˋ ㄗㄨㄛˋ", -4.0),
+    ] {
+        let reading: Vec<Syllable> = zhuyin
+            .split_whitespace()
+            .map(|s| s.parse().unwrap())
+            .collect();
+        b.add_phrase(text, &reading, score, Variant::Primary);
+    }
+    b.build()
+}
+
+const TAIBEI: &str = "w961o3";
+
+fn glyphs(rules: &str) -> Arc<GlyphTable> {
+    Arc::new(GlyphTable::parse(rules))
+}
+
+fn with_glyphs<'a>(bytes: &'a [u8], rules: &str) -> Composer<BaseDict<'a>> {
+    let mut c = composer(bytes).with_user_dict(Arc::new(MemoryUserDict::new()));
+    c.set_glyphs(glyphs(rules));
+    c
+}
+
+#[test]
+fn the_preferred_glyph_is_shown_and_sent() {
+    let bytes = glyph_dict();
+    let mut c = with_glyphs(&bytes, "台 臺\n著 着 ㄓㄜ˙\n");
+    assert_eq!(preedit(&press(&mut c, TAIBEI)).text(), "臺北");
+    // 換了之後一樣的詞只列一次。
+    assert_eq!(
+        texts(list(&c.key(Key::Down))),
+        ["臺北", "抬北", "北"],
+        "both spellings are one candidate"
+    );
+    c.key(Key::Char('1'));
+    assert_eq!(committed(&c.key(Key::Enter)), "臺北");
+
+    // 沒有偏好時照詞庫，兩種都列。
+    c.set_glyphs(glyphs(""));
+    press(&mut c, TAIBEI);
+    assert_eq!(
+        texts(list(&c.key(Key::Down))),
+        ["台北", "臺北", "抬北", "北"]
+    );
+    c.key(Key::Esc);
+    assert_eq!(committed(&c.key(Key::Enter)), "台北");
+}
+
+#[test]
+fn a_glyph_limited_to_a_reading_leaves_the_others_alone() {
+    let bytes = glyph_dict();
+    let mut c = with_glyphs(&bytes, "著 着 ㄓㄜ˙\n");
+    press(&mut c, "d045k7");
+    assert_eq!(committed(&c.key(Key::Enter)), "看着");
+    press(&mut c, "5j4yji4");
+    assert_eq!(committed(&c.key(Key::Enter)), "著作");
+}
+
+#[test]
+fn reconversion_keeps_the_text_and_offers_the_preferred_glyph() {
+    let bytes = glyph_dict();
+    let mut c = with_glyphs(&bytes, "台 臺\n");
+    press(&mut c, TAIBEI);
+    c.key(Key::Enter);
+    let effects = c.reconvert("臺北");
+    assert_eq!(effects[0], Effect::Reclaim("臺北".into()));
+    assert_eq!(texts(list(&effects))[..2], ["臺北", "抬北"]);
+    c.key(Key::Esc);
+    assert_eq!(committed(&c.key(Key::Esc)), "臺北");
+
+    // 別人寫的「台」不會自己變；偏好的寫法排第二個。
+    for selected in ["台北", "台"] {
+        let effects = c.reconvert_selection("在", selected, "").unwrap();
+        assert_eq!(preedit(&effects).text(), selected);
+        let preferred = selected.replace('台', "臺");
+        assert_eq!(texts(list(&effects))[..2], [selected, &preferred]);
+        c.key(Key::Char('2'));
+        assert_eq!(committed(&c.key(Key::Enter)), preferred);
+    }
+
+    // 送出之後才改偏好，已經送出的字也不變；選其中一個字也一樣。
+    press(&mut c, TAIBEI);
+    c.key(Key::Enter);
+    c.set_glyphs(glyphs("臺 台\n"));
+    assert_eq!(preedit(&c.reconvert("臺北")).text(), "臺北");
+    c.key(Key::Esc);
+    c.key(Key::Esc);
+    let effects = c.reconvert_selection("", "臺", "北").unwrap();
+    assert_eq!(texts(list(&effects)), ["臺", "台", "抬"]);
+}
+
+#[test]
+fn words_the_user_added_stay_as_written() {
+    let bytes = glyph_dict();
+    let mut c = with_glyphs(&bytes, "台 臺\n");
+    // 畫面上是什麼就存成什麼。
+    press(&mut c, TAIBEI);
+    c.key(KeyEvent {
+        ctrl: true,
+        ..KeyEvent::plain(Key::Char('2'))
+    });
+    assert_eq!(committed(&c.key(Key::Enter)), "臺北");
+    c.set_glyphs(glyphs("臺 台\n"));
+    press(&mut c, TAIBEI);
+    assert_eq!(committed(&c.key(Key::Enter)), "臺北");
+}
+
+#[test]
+fn rejecting_a_word_rejects_both_spellings() {
+    let bytes = glyph_dict();
+    let mut c = with_glyphs(&bytes, "台 臺\n");
+    let reject = KeyEvent {
+        shift: true,
+        ..KeyEvent::plain(Key::Delete)
+    };
+    press(&mut c, TAIBEI);
+    c.key(Key::Down);
+    let effects = c.key(reject);
+    assert_eq!(preedit(&effects).text(), "抬北");
+    let notice = effects.iter().find_map(|e| match e {
+        Effect::Notice(Notice::Rejected(word) | Notice::RejectedHere(word)) => Some(word.as_str()),
+        _ => None,
+    });
+    assert_eq!(notice, Some("臺北"));
+    // 移回去再按一次，兩種寫法都復原。
+    c.key(Key::Left);
+    let effects = c.key(reject);
+    assert_eq!(preedit(&effects).text(), "臺北");
+    assert!(effects.contains(&Effect::Notice(Notice::Restored("臺北".into()))));
+    c.key(Key::Esc);
+    c.key(Key::Esc);
+    c.set_glyphs(glyphs(""));
+    assert_eq!(preedit(&press(&mut c, TAIBEI)).text(), "台北");
+}
+
+#[test]
+fn tab_skips_sentences_that_look_the_same() {
+    let bytes = glyph_dict();
+    let mut c = with_glyphs(&bytes, "台 臺\n");
+    press(&mut c, TAIBEI);
+    let mut seen = vec!["臺北".to_owned()];
+    for _ in 0..8 {
+        let text = preedit(&c.key(Key::Tab)).text();
+        assert_ne!(Some(&text), seen.last(), "every Tab changes something");
+        seen.push(text);
+    }
+}
+
+#[test]
+fn quick_phrases_and_emoji_match_either_spelling() {
+    let bytes = glyph_dict();
+    for keyword in ["台北", "臺北"] {
+        let mut c = with_glyphs(&bytes, "台 臺\n");
+        c.set_quick_phrases(Arc::new(QuickPhrases::parse(&format!(
+            "{keyword} 台北市\n"
+        ))));
+        c.set_emoji(Arc::new(
+            EmojiTable::parse("", &format!("{keyword}\t🏙️\n")).unwrap(),
+        ));
+        press(&mut c, TAIBEI);
+        // 內容照使用者寫的，不套用偏好。
+        assert_eq!(texts(list(&c.key(Key::Down)))[..2], ["臺北", "台北市"]);
+        let effects = c.key(Key::Char('`'));
+        assert_eq!(
+            list(&effects).layout,
+            CandidateLayout::EmojiGrid {
+                title: "「臺北」的表情".into()
+            }
+        );
+        c.key(Key::Esc);
+        c.key(Key::Char('2'));
+        assert_eq!(committed(&c.key(Key::Enter)), "台北市");
+    }
+}
+
+#[test]
+fn learning_does_not_depend_on_the_preferred_glyph() {
+    let bytes = glyph_dict();
+    let mut c = with_glyphs(&bytes, "台 臺\n");
+    press(&mut c, TAIBEI);
+    c.key(Key::Down);
+    c.key(Key::Char('2'));
+    assert_eq!(committed(&c.key(Key::Enter)), "抬北");
+    // 選回「臺北」，記住的是詞，不是當時的寫法。
+    for _ in 0..2 {
+        press(&mut c, TAIBEI);
+        let effects = c.key(Key::Down);
+        let at = texts(list(&effects)).iter().position(|t| *t == "臺北");
+        c.key(Key::Char(char::from(b'1' + at.unwrap() as u8)));
+        c.key(Key::Enter);
+    }
+    c.set_glyphs(glyphs("臺 台\n"));
+    assert_eq!(preedit(&press(&mut c, TAIBEI)).text(), "台北");
 }

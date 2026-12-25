@@ -305,14 +305,14 @@ const tolerance = (fuzzy) => "<h2>容錯</h2>" +
 const mixed = "<h2>中英文</h2>" + card('<span class="i pair"><span>ㄅ</span><span>A</span></span>', tip("中英混打"), "在中文狀態打英文時不必切換", sw(false));
 const phrases = panel(`<ul class="phrases">${[["地址", "110 臺北市信義區市府路 1 號 5 樓"], ["簽名", "王小明 敬上（兩行）"]]
   .map(([k, v]) => `<li><span class="wd">${k}</span><span class="content">${v}</span>${btn("", { icon: "e74d", cls: "icon" })}</li>`).join("")}</ul><div class="actions">${btn("新增快速片語", { icon: "e710" })}${btn("開啟檔案")}</div>`);
-const segs = panel(`<div class="actions">${[["台", "臺", 0], ["裡", "裏", 2], ["著", "着", 0], ["峰", "峯", 0]].map(([a, b, on], n) =>
-  `<span class="chips" style="margin-right:1rem">${[a, b, "不統一"].map((t, i) => `<label class="chip"><input type="radio" name="glyph${n}" ${i === on ? "checked" : ""}><span>${t}</span></label>`).join("")}</span>`).join("")}</div>`);
+const glyphs = panel(`<ul class="glyphs">${[["台", "臺", "{}灣、{}北", 1], ["裡", "裏", "這{}、心{}", 2], ["著", "着", "看{}、沿{}", 0], ["峰", "峯", "高{}、山{}", 2], ["床", "牀", "起{}、{}單", 2], ["群", "羣", "{}組、人{}", 2]].map(([a, b, eg, on], n) =>
+  `<li><span class="eg ${on === 2 ? "off" : ""}">${eg.replaceAll("{}", on === 1 ? b : a)}</span><div class="segmented">${[a, b, "不統一"].map((t, i) => `<label><input type="radio" name="glyph${n}" ${i === on ? "checked" : ""}><span>${t}</span></label>`).join("")}</div></li>`).join("")}</ul><div class="actions">${btn("開啟檔案")}</div>`);
 const special = (full) => "<h2>特殊輸入</h2>" +
   (full ? card("e8ef", "數字轉國字大寫", "選取 1234 按重新轉換　壹仟貳佰參拾肆", sw(true)) + card("e787", "日期與民國年", "打「今天」　2026/12/25　民國115年12月25日", sw(true)) : "") +
   card("e76e", "表情符號與顏文字", "候選窗開著時按 `　打「笑」找到 😂 (≧▽≦)", sw(true)) +
   card("e82d", "讀音查詢", "選取一個字按重新轉換，候選窗多一列讀音　重 ㄓㄨㄥˋ 重要　ㄔㄨㄥˊ 重新", sw(false)) +
   card("e8c8", "快速片語", "打出關鍵詞時，候選裡會出現你設定的長文字", sw(true) + chev(full), full ? phrases : "") +
-  (full ? card("e8d2", "字形偏好", "送出時統一用字", chev(true), segs) : "");
+  (full ? card("e8d2", "字形偏好", "同一個字有兩種寫法時，統一用其中一種", chev(true), glyphs) : "");
 const key = (...k) => `<button class="btn keys">${k.map((x) => `<kbd>${x}</kbd>`).join("")}</button>`;
 const shortcuts = (recording) => "<h2>快捷鍵</h2>" +
   card("e72c", "重新轉換", "把剛送出的字放回組字區重新選字", recording ? btn("", { icon: "e7a7", cls: "icon restore" }) + key("Ctrl", "Alt", "R") : key("Win", "/")) +
@@ -421,7 +421,7 @@ settings("set", "3c", "忘記全部：確認", "唯一不能復原的動作，�
 settings("set", "3d", "詞庫", "每一包直接看得到五個詞。「官方提供」這一區尚未實作，現在只有自訂詞與匯入。", { page: "詞庫", h: 880 }, lexicon);
 settings("set", "3e", "匯入：確認注音", "只列出需要看的詞，而且都選好最可能的讀音，不看也能直接匯入。", { page: "詞庫" }, confirmPage);
 settings("set", "3f", "從其他輸入法匯入", "自動找出電腦裡的詞庫，列出幾個詞與數量。讀音有疑問的詞接著到 3e 確認。", { page: "學習紀錄", todo: true, after: migrate }, learned(false));
-settings("set", "3g", "特殊輸入", "捲到這一區，展開快速片語。「字形偏好」尚未實作。", { h: 860 }, `<h1>輸入</h1>${special(true)}`);
+settings("set", "3g", "特殊輸入", "捲到這一區，展開快速片語與字形偏好。", { h: 1110 }, `<h1>輸入</h1>${special(true)}`);
 settings("set", "3h", "更新", "預設關閉。第一張卡片回答「它會不會連網」。", { page: "更新", h: 420, todo: true, updater: true }, updates);
 settings("set", "3i", "不再優先　深色", "列尾的兩個按鈕是「復原」與「完全不出現」。底部是忘記一筆之後的提示。", { page: "學習紀錄", dark: true, after: toastBar }, learned(true));
 settings("set", "3j", "改快捷鍵", "按一下目前的鍵，再按新的鍵就換好了。改過的那一列多一個「還原預設」。", { h: 460 }, `<h1>輸入</h1>${shortcuts(true)}`);

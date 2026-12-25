@@ -9,6 +9,7 @@ pub mod decoder;
 pub mod dict;
 mod emoji;
 mod english;
+mod glyphs;
 pub mod gold;
 pub mod keyboard;
 pub mod learned;
@@ -30,6 +31,7 @@ pub use composer::{
 pub use dates::Date;
 pub use dict::{BaseDict, Choice, DictBuilder, DictError, Dictionary, Phrase, Variant, WordId};
 pub use emoji::{EmojiTable, Expression};
+pub use glyphs::{GlyphPair, GlyphRule, GlyphTable};
 pub use keyboard::{KeyResult, Splits, SyllableEditor, daqian_keys, neighbouring_keys};
 pub use learned::{Learned, Observation};
 pub use lookup::{Lookup, Reading};

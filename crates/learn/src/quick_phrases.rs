@@ -1,20 +1,13 @@
 //! 使用者的快速片語檔（格式見 [`ime_core::QuickPhrase`]）。
-//!
-//! 使用者會手改這個檔案：增刪只動那一行，註解、順序、換行方式與看不懂的列都照原樣留著，
-//! 也不會把檔案改名隔離。
 
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ime_core::{MAX_PHRASES_PER_KEYWORD, QuickPhrase, QuickPhrases};
 
-use crate::{FileStamp, read_stamp, write_atomic};
-
-/// 舊版記事本會寫在檔案開頭。
-const BOM: char = '\u{FEFF}';
+use crate::text_file::TextFile;
 
 const FILE_HEADER: &str = "\
 # Typin 注音快速片語（UTF-8 純文字，可直接編輯與備份）
@@ -59,53 +52,40 @@ impl From<io::Error> for AddPhraseError {
 
 /// 對應到磁碟文字檔的快速片語；檔案不存在就是一個都沒有。
 #[derive(Debug)]
-pub struct QuickPhraseFile {
-    path: PathBuf,
-    loaded: Mutex<(Option<FileStamp>, Arc<QuickPhrases>)>,
-}
+pub struct QuickPhraseFile(TextFile<QuickPhrases>);
 
 impl QuickPhraseFile {
     pub fn open(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            loaded: Mutex::default(),
-        }
+        Self(TextFile::open(
+            path.into(),
+            FILE_HEADER,
+            QuickPhrases::parse,
+        ))
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        self.0.path()
     }
 
-    /// 現在的內容；檔案改過就重新載入，手動編輯後立即生效。暫時讀不到時沿用上次的。
+    /// 現在的內容；檔案改過就重新載入。暫時讀不到時沿用上次的。
     pub fn snapshot(&self) -> Arc<QuickPhrases> {
-        let mut loaded = self.loaded.lock().expect("quick phrase file lock");
-        let stamp = read_stamp(&self.path);
-        if stamp != loaded.0 {
-            match self.load() {
-                Ok(phrases) => *loaded = (stamp, Arc::new(phrases)),
-                Err(e) => eprintln!("ime-learn: {}: {e}", self.path.display()),
-            }
-        }
-        Arc::clone(&loaded.1)
+        self.0.snapshot()
     }
 
     /// 直接讀一次檔案；讀不到或不是 UTF-8 時說明原因。
     pub fn load(&self) -> io::Result<QuickPhrases> {
-        Ok(QuickPhrases::parse(&self.read()?))
+        self.0.load()
     }
 
-    /// 檔案內容；不存在時是空的。
-    fn read(&self) -> io::Result<String> {
-        match fs::read_to_string(&self.path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-            text => text,
-        }
+    /// 還沒有檔案時建立一個只有說明的，讓使用者打開來編輯。
+    pub fn create_if_missing(&self) -> io::Result<()> {
+        self.0.create_if_missing()
     }
 
     /// 加一個。`line` 是把剛刪掉的放回第幾行（0 起算），這時不檢查重複與上限，否則手改過的檔案
     /// 會救不回來；`None` 是新增，放在最後。
     pub fn add(&self, phrase: &QuickPhrase, line: Option<usize>) -> Result<(), AddPhraseError> {
-        let text = self.read()?;
+        let text = self.0.read()?;
         let phrases = QuickPhrases::parse(&text);
         if line.is_none() && phrases.iter().any(|p| p == phrase) {
             return Err(AddPhraseError::Exists);
@@ -113,62 +93,30 @@ impl QuickPhraseFile {
         if line.is_none() && phrases.find(&phrase.keyword).count() >= MAX_PHRASES_PER_KEYWORD {
             return Err(AddPhraseError::TooMany);
         }
-        let text = if text.is_empty() { FILE_HEADER } else { &text };
-        let mut lines = lines(text);
-        let added = phrase.to_line();
-        lines.insert(line.unwrap_or(lines.len()).min(lines.len()), &added);
-        Ok(self.write(text, &lines)?)
+        Ok(self.0.edit(&text, |lines| {
+            let at = line.unwrap_or(lines.len()).min(lines.len());
+            lines.insert(at, phrase.to_line());
+        })?)
     }
 
     /// 刪掉一個，回傳它原本在第幾行（給 [`add`](Self::add) 放回去）；本來就沒有時是 `None`。
     pub fn remove(&self, phrase: &QuickPhrase) -> io::Result<Option<usize>> {
-        let text = self.read()?;
-        let mut lines = lines(&text);
-        let same = |line: &&str| QuickPhrase::parse_line(line).as_ref() == Some(phrase);
-        let Some(at) = lines.iter().position(same) else {
+        let text = self.0.read()?;
+        let same = |line: &str| QuickPhrase::parse_line(line).as_ref() == Some(phrase);
+        let body = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
+        let Some(at) = body.lines().position(same) else {
             return Ok(None);
         };
-        lines.remove(at);
-        self.write(&text, &lines)?;
+        self.0.edit(&text, |lines| lines.remove(at))?;
         Ok(Some(at))
     }
-
-    /// 還沒有檔案時建立一個只有說明的，讓使用者打開來編輯。
-    pub fn create_if_missing(&self) -> io::Result<()> {
-        if self.path.exists() {
-            return Ok(());
-        }
-        write_atomic(&self.path, FILE_HEADER)
-    }
-
-    /// 寫回去；檔案開頭的 BOM 與換行方式照 `original`。
-    fn write(&self, original: &str, lines: &[&str]) -> io::Result<()> {
-        let mut text = String::new();
-        if original.starts_with(BOM) {
-            text.push(BOM);
-        }
-        let line_break = if original.contains("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        for line in lines {
-            text.push_str(line);
-            text.push_str(line_break);
-        }
-        write_atomic(&self.path, &text)
-    }
-}
-
-/// 檔案的每一行，不含 BOM 與行尾。
-fn lines(text: &str) -> Vec<&str> {
-    text.strip_prefix(BOM).unwrap_or(text).lines().collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::temp_dir;
+    use std::fs;
 
     fn phrase(keyword: &str, content: &str) -> QuickPhrase {
         QuickPhrase::new(keyword, content).unwrap()

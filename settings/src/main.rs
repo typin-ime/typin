@@ -7,6 +7,7 @@
 
 mod about;
 mod caption;
+mod glyphs;
 mod import;
 mod learned;
 mod packs;
@@ -19,7 +20,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use ime_core::{BaseDict, FuzzySounds};
-use ime_learn::{PackStore, QuickPhraseFile, UserFiles, quick_phrases_path_beside};
+use ime_learn::{
+    GlyphFile, PackStore, QuickPhraseFile, UserFiles, glyphs_path_beside, quick_phrases_path_beside,
+};
 use ime_options::taskbar_icon::TaskbarIcon;
 use ime_options::{CandidateOrientation, Options};
 use ime_protocol::client::{Client, Handshake};
@@ -38,12 +41,13 @@ struct App {
     options: Options,
     store: PackStore,
     quick_phrases: QuickPhraseFile,
+    glyphs: GlyphFile,
     g2p: OnceLock<G2p>,
     /// 正在確認注音的匯入。
     draft: Mutex<Option<import::Draft>>,
     /// 學習紀錄頁最近一次單筆操作的復原資料。
     learned_undo: Mutex<Option<learned::Undo>>,
-    /// 改主題詞庫、學習紀錄（含通知引擎）、快速片語或快捷鍵，一次只做一件；指令在不同執行緒上跑，同時改會互相蓋掉。
+    /// 改主題詞庫、學習紀錄（含通知引擎）、快速片語、字形偏好或快捷鍵，一次只做一件；指令在不同執行緒上跑，同時改會互相蓋掉。
     changing: Mutex<()>,
     /// 換工作列圖示也一次只做一件：會寫同一個檔案，還會切換輸入法。
     changing_icon: Mutex<()>,
@@ -71,6 +75,7 @@ impl App {
             .ok_or("找不到 %APPDATA%，請用 --user-dict 指定使用者詞庫")?;
         let store = PackStore::open(&files.packs_dir);
         let quick_phrases = QuickPhraseFile::open(quick_phrases_path_beside(&files.user_dict));
+        let glyphs = GlyphFile::open(glyphs_path_beside(&files.user_dict));
         Ok(Self {
             dict,
             user_dict: files.user_dict,
@@ -80,6 +85,7 @@ impl App {
             options,
             store,
             quick_phrases,
+            glyphs,
             g2p: OnceLock::new(),
             draft: Mutex::default(),
             learned_undo: Mutex::default(),
@@ -304,6 +310,23 @@ fn not_saved(e: &dyn std::fmt::Display) -> String {
     format!("沒有存成功：{e}")
 }
 
+/// 讀寫使用者會手改的檔案失敗；`name` 是裡面放什麼。
+fn file_error(
+    name: &str,
+    e: &std::io::Error,
+    other: impl Fn(&dyn std::fmt::Display) -> String,
+) -> String {
+    if e.kind() == std::io::ErrorKind::InvalidData {
+        format!("{name}的檔案不是 UTF-8，讀不懂；用記事本打開，另存成 UTF-8 就能繼續用")
+    } else {
+        other(e)
+    }
+}
+
+fn unreadable(name: &str, e: &std::io::Error) -> String {
+    file_error(name, e, |e| format!("讀不到{name}的檔案：{e}"))
+}
+
 /// 可以用系統預設程式打開的東西。畫面只能從這裡挑，不能給任意路徑或網址。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
@@ -312,6 +335,7 @@ enum Target {
     DataFolder,
     UserDict,
     QuickPhrases,
+    Glyphs,
     Pack {
         id: String,
     },
@@ -341,6 +365,11 @@ fn open(app: State<App>, target: Target) -> Result<(), String> {
         }
         Target::QuickPhrases => {
             let file = &app.quick_phrases;
+            file.create_if_missing().map_err(|e| not_saved(&e))?;
+            path(file.path())
+        }
+        Target::Glyphs => {
+            let file = &app.glyphs;
             file.create_if_missing().map_err(|e| not_saved(&e))?;
             path(file.path())
         }
@@ -409,6 +438,8 @@ fn main() {
             quick_phrases::quick_phrases,
             quick_phrases::add_quick_phrase,
             quick_phrases::remove_quick_phrase,
+            glyphs::glyph_pairs,
+            glyphs::prefer_glyph,
             learned::learned,
             learned::forget_learned,
             learned::restore_rejected,

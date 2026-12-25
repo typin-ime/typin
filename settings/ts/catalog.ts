@@ -4,6 +4,7 @@
 // 白話的解釋寫在說明（D16）；之後要加的功能，名稱已經在 D16 定好。
 
 import { api, type Layout, type Options } from "./api.js";
+import { glyphsControl } from "./glyphs.js";
 import { quickPhrasesControl } from "./phrases.js";
 import { addPhraseControl, shortcutControl } from "./shortcuts.js";
 import { attempt, expander, h, message, toast, toggle, type Icon } from "./ui.js";
@@ -307,6 +308,13 @@ export const pages: Page[] = [
             title: "快速片語",
             description: "打出關鍵詞時，候選裡會出現你設定的長文字",
             control: quickPhrasesControl,
+          },
+          {
+            id: "glyphs",
+            icon: 0xe8d2,
+            title: "字形偏好",
+            description: "同一個字有兩種寫法時，統一用其中一種",
+            control: glyphsControl,
           },
         ],
       },

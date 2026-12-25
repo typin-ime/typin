@@ -37,6 +37,14 @@ export interface QuickPhrase {
   content: string;
 }
 
+export interface GlyphPair {
+  glyphs: [string, string];
+  /** 例詞，`{}` 是這個字。 */
+  examples: string;
+  /** 統一用哪個字；不統一是 `null`。 */
+  preferred: string | null;
+}
+
 export interface Pack {
   id: string;
   name: string;
@@ -112,7 +120,7 @@ export interface LearnedChanged extends LearnedView {
 export type Subject = "program" | "dict" | "symbols" | "emoji";
 
 export type Target =
-  | { kind: "dataFolder" | "userDict" | "quickPhrases" | "source" | "issues" }
+  | { kind: "dataFolder" | "userDict" | "quickPhrases" | "glyphs" | "source" | "issues" }
   | { kind: "pack"; id: string };
 
 export type CaptionButton = "minimize" | "maximize" | "close";
@@ -151,6 +159,9 @@ export const api = {
     invoke<QuickPhrase[]>("add_quick_phrase", { keyword, content, line }),
   removeQuickPhrase: (keyword: string, content: string) =>
     invoke<{ phrases: QuickPhrase[]; line: number | null }>("remove_quick_phrase", { keyword, content }),
+  glyphPairs: () => invoke<GlyphPair[]>("glyph_pairs"),
+  preferGlyph: (glyphs: [string, string], preferred: string | null) =>
+    invoke<void>("prefer_glyph", { glyphs, preferred }),
   /** `key` 是 `null` 時還原預設；不能用時失敗，錯誤是原因。 */
   setShortcut: (name: ShortcutName, key: string | null) => invoke<Shortcuts>("set_shortcut", { name, key }),
   open: (target: Target) => invoke<void>("open", { target }),

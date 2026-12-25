@@ -130,7 +130,7 @@ impl Options {
         Ok(key.set_u32(TONE_GUESSING, on.into())?)
     }
 
-    /// 字串值 `UserFolder`：使用者層（自訂詞、學習紀錄與快速片語）放在哪個資料夾，例如同步資料夾。
+    /// 字串值 `UserFolder`：使用者層（自訂詞、學習紀錄、快速片語與字形偏好）放在哪個資料夾，例如同步資料夾。
     /// 必須是完整路徑；`None` 是預設位置。引擎啟動時讀取。
     pub fn user_folder(&self) -> Option<PathBuf> {
         let folder = CURRENT_USER

@@ -1,10 +1,10 @@
-//! 特殊輸入：所有連線共用的表情資料與快速片語、今天的日期，以及使用者有沒有打開它們。
+//! 特殊輸入：所有連線共用的表情資料與快速片語、字形偏好、今天的日期，以及使用者有沒有打開它們。
 
 use std::path::Path;
 use std::sync::Arc;
 
 use ime_core::{Composer, Date, Dictionary, EmojiTable};
-use ime_learn::QuickPhraseFile;
+use ime_learn::{GlyphFile, QuickPhraseFile};
 
 /// 使用者打開了哪些。
 #[derive(Debug, Clone, Copy, Default)]
@@ -19,6 +19,7 @@ pub struct Switches {
 pub struct SpecialInput {
     emoji: Arc<EmojiTable>,
     quick_phrases: QuickPhraseFile,
+    glyphs: GlyphFile,
     switches: Box<dyn Fn() -> Switches + Send + Sync>,
 }
 
@@ -27,11 +28,13 @@ impl SpecialInput {
     pub fn new(
         emoji: EmojiTable,
         quick_phrases: QuickPhraseFile,
+        glyphs: GlyphFile,
         switches: impl Fn() -> Switches + Send + Sync + 'static,
     ) -> Self {
         Self {
             emoji: Arc::new(emoji),
             quick_phrases,
+            glyphs,
             switches: Box::new(switches),
         }
     }
@@ -45,6 +48,11 @@ impl SpecialInput {
         composer.set_quick_phrases(phrases.unwrap_or_default());
         composer.set_numerals(on.numerals);
         composer.set_today(on.today);
+    }
+
+    /// 替還沒開始組字的 `composer` 換上現在的字形偏好；手動改了檔案，下一次組字就生效。
+    pub fn apply_glyphs<D: Dictionary>(&self, composer: &mut Composer<D>) {
+        composer.set_glyphs(self.glyphs.snapshot());
     }
 }
 

@@ -17,6 +17,7 @@ Typin is a free, open-source Zhuyin (Bopomofo) input method for Windows, made fo
 - **Quick phrases**: type a short word to insert a long text, such as your address.
 - **Numbers and dates**: select 1234 and turn it into 壹仟貳佰參拾肆, type 今天 to get the date, and convert between Western and Minguo years.
 - **Learning you can inspect**: Typin remembers the characters you choose. You can see everything it learned, and delete any of it.
+- **Preferred character forms**: choose 臺 or 台 once, and Typin writes it that way every time.
 - **Neighbouring keys**: a slip onto the key next door is corrected when the sentence makes no sense otherwise.
 - **Reconversion**: select text you already sent, press <kbd>Win</kbd>+<kbd>/</kbd>, and choose again.
 - **Optional extras**, off by default: English without switching modes, tone marks you left out, similar sounds such as ㄣ and ㄥ, and a list of a character's readings.

@@ -9,8 +9,8 @@ use ime_core::composer::MAX_SYLLABLES;
 use ime_core::decoder::Hypothesis;
 use ime_core::{
     BaseDict, CandidateList, Chord, Composer, Date, DictBuilder, Effect, EmojiTable, FuzzySounds,
-    Key, KeyEvent, MemoryUserDict, Modifiers, Notice, Preedit, QuickPhrases, Reranker, Shortcuts,
-    Syllable, SymbolTable, UserDictData, Variant,
+    GlyphTable, Key, KeyEvent, MemoryUserDict, Modifiers, Notice, Preedit, QuickPhrases, Reranker,
+    Shortcuts, Syllable, SymbolTable, UserDictData, Variant,
 };
 
 pub fn composer(data: &[u8]) {
@@ -32,14 +32,18 @@ pub fn composer(data: &[u8]) {
         composer.set_quick_phrases(Arc::new(QuickPhrases::parse(QUICK_PHRASES)));
         composer.set_numerals(true);
         composer.set_today(Date::new(2026, 12, 31));
+        composer.set_glyphs(glyphs(0));
     }
+    let mut resets = 0;
+    // 宿主裡送出的字。
+    let mut document = String::new();
     while let Some(step) = input.step(&settings) {
         match step {
-            Step::Key(event) => press(&mut composer, event),
+            Step::Key(event) => press(&mut composer, event, &mut document),
             Step::Syllables(count) => {
                 for c in SYLLABLES.iter().cycle().take(count).flat_map(|s| s.chars()) {
                     let key = if c == ' ' { Key::Space } else { Key::Char(c) };
-                    press(&mut composer, settings.event(key, 0));
+                    press(&mut composer, settings.event(key, 0), &mut document);
                 }
             }
             Step::ModeChanged => {
@@ -49,6 +53,11 @@ pub fn composer(data: &[u8]) {
             Step::Reset => {
                 composer.reset();
                 assert!(composer.is_empty());
+                // 使用者可以在兩次組字之間改偏好；剛送出的字仍要放得回來。
+                resets += 1;
+                if settings.special_input {
+                    composer.set_glyphs(glyphs(resets));
+                }
             }
             Step::Surrounding(text) => composer.set_surrounding_text(&text),
             Step::Reconvert([before, selected, after]) => {
@@ -63,8 +72,24 @@ pub fn composer(data: &[u8]) {
                         };
                         assert_eq!(p.text(), selected);
                         check(&composer, &effects);
+                        document = before;
                     }
                     Err(_) => assert_eq!(composer.is_empty(), was_empty),
+                }
+            }
+            Step::ReconvertSent => {
+                let effects = composer.reconvert(&document);
+                if let Some(Effect::Reclaim(sent)) = effects.first() {
+                    let Effect::Preedit(p) = &effects[1] else {
+                        panic!("收回之後要有組字區：{effects:?}");
+                    };
+                    // 快速片語的換行在組字區是別的符號。
+                    if !sent.contains('\n') {
+                        assert_eq!(p.text(), *sent);
+                    }
+                    let rest = document.strip_suffix(sent.as_str());
+                    document = rest.expect("只能收回游標前的字").to_owned();
+                    check(&composer, &effects);
                 }
             }
             Step::PassDays(days) => user_dict.pass_days(days),
@@ -73,7 +98,7 @@ pub fn composer(data: &[u8]) {
 }
 
 /// 送一個按鍵。薄殼先問 `accepts` 再送；兩邊不一致，宿主就會掉字或重複打字。
-fn press(composer: &mut Composer<BaseDict<'_>>, event: KeyEvent) {
+fn press(composer: &mut Composer<BaseDict<'_>>, event: KeyEvent, document: &mut String) {
     let accepted = composer.accepts(event);
     let effects = composer.key(event);
     assert_eq!(
@@ -82,6 +107,11 @@ fn press(composer: &mut Composer<BaseDict<'_>>, event: KeyEvent) {
         "{event:?} -> {effects:?}"
     );
     check(composer, &effects);
+    for effect in effects {
+        if let Effect::Commit(text) = effect {
+            document.push_str(&text);
+        }
+    }
 }
 
 /// 每次回傳的效果都要是薄殼畫得出來的狀態。
@@ -230,6 +260,8 @@ enum Step {
     Surrounding(String),
     /// 重新轉換選取的文字：前文、選取的文字、後文。
     Reconvert([String; 3]),
+    /// 重新轉換剛送出的那一段。
+    ReconvertSent,
     PassDays(u32),
 }
 
@@ -305,6 +337,7 @@ impl Input<'_> {
     /// - `0xC5 n`：連續打 n 個音節（一次執行合計最多比 [`MAX_SYLLABLES`] 多一點）。
     /// - `0xC6 b s a`：重新轉換 [`WRITTEN`] 中間的一段，前文、選取、後文各有 b、s、a 個字。
     /// - `0xC7 n`：重新轉換 [`NUMBERS`] 的第 n 個。
+    /// - `0xC8`：重新轉換剛送出的那一段。
     /// - 其他：略過。
     fn step(&mut self, settings: &Settings) -> Option<Step> {
         loop {
@@ -313,6 +346,7 @@ impl Input<'_> {
                 0x80..=0xBF => (Self::plain_key(self.byte()?), byte & 0x3F),
                 0xC0 => return Some(Step::ModeChanged),
                 0xC1 => return Some(Step::Reset),
+                0xC8 => return Some(Step::ReconvertSent),
                 0xC2 => return Some(Step::PassDays(self.byte()?.into())),
                 0xC3 => {
                     let len = usize::from(self.byte()?).min(self.bytes.len());
@@ -457,6 +491,12 @@ const QUICK_PHRASES: &str = "\
 市場 市場街 1 號
 abc 縮寫
 ";
+
+/// 第 `n` 次換上的字形偏好：換成 UTF-8 長度不同的字、只換一種讀音、反過來，以及沒有偏好。
+fn glyphs(n: usize) -> Arc<GlyphTable> {
+    const TABLES: [&str; 3] = ["事 𠀀\n市 是\n一 壹 ㄧˋ\n好 郝\n", "是 市\n郝 好\n", ""];
+    Arc::new(GlyphTable::parse(TABLES[n % TABLES.len()]))
+}
 
 fn emoji() -> Arc<EmojiTable> {
     static TABLE: OnceLock<Arc<EmojiTable>> = OnceLock::new();

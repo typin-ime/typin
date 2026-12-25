@@ -6,7 +6,9 @@ use ime_learn::AddPhraseError;
 use serde::Serialize;
 use tauri::State;
 
-use crate::{App, not_saved};
+use crate::{App, file_error, not_saved, unreadable};
+
+const NAME: &str = "快速片語";
 
 #[derive(Serialize)]
 pub struct Phrase {
@@ -42,7 +44,7 @@ pub fn add_quick_phrase(
             "「{}」已經有 {MAX_PHRASES_PER_KEYWORD} 個快速片語；先刪掉一個，再新增",
             phrase.keyword
         ),
-        AddPhraseError::Io(e) => file_error(&e, not_saved),
+        AddPhraseError::Io(e) => file_error(NAME, &e, not_saved),
     })?;
     list(&app)
 }
@@ -56,7 +58,7 @@ pub fn remove_quick_phrase(
     let phrase = QuickPhrase::new(keyword, content).map_err(invalid)?;
     let _turn = app.changing.lock().unwrap_or_else(|e| e.into_inner());
     let removed = app.quick_phrases.remove(&phrase);
-    let line = removed.map_err(|e| file_error(&e, not_saved))?;
+    let line = removed.map_err(|e| file_error(NAME, &e, not_saved))?;
     Ok(Removed {
         phrases: list(&app)?,
         line,
@@ -64,9 +66,8 @@ pub fn remove_quick_phrase(
 }
 
 fn list(app: &App) -> Result<Vec<Phrase>, String> {
-    let unreadable = |e: &dyn std::fmt::Display| format!("讀不到快速片語的檔案：{e}");
     let phrases = app.quick_phrases.load();
-    let phrases = phrases.map_err(|e| file_error(&e, unreadable))?;
+    let phrases = phrases.map_err(|e| unreadable(NAME, &e))?;
     Ok(phrases
         .iter()
         .map(|p| Phrase {
@@ -74,14 +75,6 @@ fn list(app: &App) -> Result<Vec<Phrase>, String> {
             content: p.content.clone(),
         })
         .collect())
-}
-
-fn file_error(e: &std::io::Error, other: fn(&dyn std::fmt::Display) -> String) -> String {
-    if e.kind() == std::io::ErrorKind::InvalidData {
-        "快速片語的檔案不是 UTF-8，讀不懂；用記事本打開，另存成 UTF-8 就能繼續用".into()
-    } else {
-        other(e)
-    }
 }
 
 fn invalid(reason: InvalidPhrase) -> String {

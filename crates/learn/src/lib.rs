@@ -13,9 +13,11 @@
 //! -坂本 ㄅㄢˇ ㄅㄣˇ
 //! ```
 
+mod glyphs;
 mod learned;
 mod pack;
 mod quick_phrases;
+mod text_file;
 
 use std::fmt;
 use std::fs;
@@ -26,6 +28,7 @@ use std::time::SystemTime;
 use ime_core::decoder::MAX_WORD_SYLLABLES;
 use ime_core::{Syllable, UserDict, UserDictData};
 
+pub use glyphs::{GlyphFile, glyphs_path_beside};
 pub use learned::{
     LearnedFile, UserLayer, format_learned, learned_path_beside, load_learned, parse_learned,
     today, write_learned,
@@ -168,7 +171,8 @@ pub fn default_user_dict_path() -> Option<PathBuf> {
 /// 使用者層的檔案位置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserFiles {
-    /// 使用者詞庫；學習紀錄在 [`learned_path_beside`]，快速片語在 [`quick_phrases_path_beside`]。
+    /// 使用者詞庫；學習紀錄在 [`learned_path_beside`]，快速片語在 [`quick_phrases_path_beside`]，
+    /// 字形偏好在 [`glyphs_path_beside`]。
     pub user_dict: PathBuf,
     /// 主題詞庫的資料夾。
     pub packs_dir: PathBuf,

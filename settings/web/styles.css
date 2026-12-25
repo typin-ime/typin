@@ -18,6 +18,7 @@
   --input-bg: light-dark(#ffffff, #2d2d2d);
   --danger: light-dark(#c42b1c, #ff99a4);
   --chip-bg: light-dark(#f0f0f0, #363636);
+  --segment-sel: light-dark(#ffffff, #4a4a4a);
   --chip-sel-bg: light-dark(#dbeaf7, #1f3a4f);
   /* 快進慢出 */
   --ease: cubic-bezier(.05, .7, .1, 1);
@@ -142,6 +143,20 @@ main h3 { font-size: 0.8125rem; font-weight: 400; color: var(--text-2); margin: 
 .phrase-form .error:empty { display: none; }
 .phrase-form .error, .phrase-form .actions { grid-column: 2; }
 /* 看面板而不是視窗的寬度：文字放大時視窗沒有變窄，欄位卻放不下了 */
+/* 字形偏好（mockup set-3g）：一組字一列，右邊選要用哪個字。 */
+.glyphs { flex: 1 1 100%; min-width: 0; }
+.glyphs li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1rem; min-height: 3rem; padding: 0.375rem 0; }
+.glyphs li + li { border-top: 1px solid var(--card-stroke); }
+.glyphs .eg { flex: 1 1 7rem; font-size: 1.0625rem; }
+.glyphs .eg.off { color: var(--text-2); }
+.segmented { display: grid; grid-template-columns: 3.25rem 3.25rem 4.5rem; padding: 3px; border-radius: 6px; background: var(--chip-bg); }
+.segmented label { position: relative; display: grid; place-items: center; min-height: 1.875rem; border-radius: 4px; color: var(--text-2); }
+.segmented label:nth-child(-n + 2) { font-size: 1.0625rem; }
+.segmented input { position: absolute; inset: 0; margin: 0; opacity: 0; }
+.segmented label:hover { color: var(--text); }
+.segmented label:has(:checked) { background: var(--segment-sel); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--stroke), 0 1px 2px rgb(0 0 0 / .16); }
+.segmented label:has(:focus-visible) { outline: 2px solid var(--text); outline-offset: 1px; }
+
 .panel:has(> .phrases) { container-type: inline-size; }
 @container (width < 28rem) {
   .phrases li { grid-template-columns: minmax(0, 1fr) 2rem; }
@@ -395,6 +410,10 @@ pre {
   .checks .eg { color: inherit; }
   .chip:has(:checked) { outline: 2px solid Highlight; }
   .chip:has(:focus-visible) { outline: 3px solid ButtonText; }
+  .segmented { border: 1px solid ButtonText; }
+  .segmented label:has(:checked) { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .segmented label:has(:focus-visible) { outline: 3px solid ButtonText; }
+  .glyphs .eg.off { color: inherit; }
   .hl { text-decoration: underline 2px; text-underline-offset: 3px; }
   .t2, .where, main h3 { color: CanvasText; }
   option:checked { outline: 2px solid Highlight; outline-offset: -2px; }

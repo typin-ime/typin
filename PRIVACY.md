@@ -25,11 +25,12 @@ These are text files in `%APPDATA%\Typin`. You can open, edit, back up and delet
 | `user_dict.txt` | Words you added, and words you hid |
 | `user_dict.learned.txt` | What Typin learned from the characters you chose: the word, its reading, the word before it, how often, and the date |
 | `quick_phrases.txt` | Your quick phrases |
+| `glyphs.txt` | The character forms you prefer, such as 臺 or 台 |
 | `packs\` | Phrase packs, including lists you imported. A pack you remove is kept until you next open the settings, so that you can undo it |
 | `*.corrupt.*` | A copy of a file that could not be read |
 | `taskbar.ico` | The taskbar icon you chose |
 
-Each learned record holds a word and the one before it, not whole sentences. Records are written only around characters you chose by hand. If you moved these files with the `UserFolder` option, the first three are in that folder.
+Each learned record holds a word and the one before it, not whole sentences. Records are written only around characters you chose by hand. If you moved these files with the `UserFolder` option, the first four are in that folder.
 
 Your options are in the registry, under `HKEY_CURRENT_USER\Software\Typin`.
 

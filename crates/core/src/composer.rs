@@ -42,6 +42,7 @@
 //! 組字區；它不寫入任何檔案，跟著這個輸入情境一起消失。
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::annotate::{Piece, annotate, is_han};
@@ -50,6 +51,7 @@ use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Pin, Segment, Unit, Word, phra
 use crate::dict::Dictionary;
 use crate::emoji::EmojiTable;
 use crate::english::{self, End, Judge, Reading};
+use crate::glyphs::GlyphTable;
 use crate::keyboard::{self, KeyResult, Splits, SyllableEditor};
 use crate::learned::{Context, Learned, Observation};
 use crate::lookup::Lookup;
@@ -346,25 +348,16 @@ pub enum Notice {
     Removed(String),
 }
 
-impl Notice {
-    fn word(&self) -> &str {
-        match self {
-            Self::Rejected(word)
-            | Self::RejectedHere(word)
-            | Self::Restored(word)
-            | Self::Removed(word) => word,
-        }
-    }
-}
-
 /// 在這次打開的候選窗裡壓低的詞，以及壓低時的前文（復原要用同一組）。
 #[derive(Debug, Clone)]
 struct Rejected {
     start: usize,
     text: String,
+    /// 一起壓低的詞與讀音：`text` 本身，以及套用字形偏好後看起來一樣的詞。
+    words: Vec<(Vec<Syllable>, String)>,
     contexts: Vec<Context>,
-    /// 壓低之前是使用者固定的段落；復原時要固定回去。
-    pinned: bool,
+    /// 壓低之前使用者固定在這裡的詞；復原時要固定回去。
+    pinned: Option<String>,
 }
 
 /// 候選窗目前打開的內容：一般選字、符號分類層、符號層。
@@ -431,6 +424,9 @@ fn keeps(segments: &[Segment], taught: &[(usize, usize, String)]) -> bool {
 struct Sent {
     lattice: Lattice,
     segments: Vec<Segment>,
+    /// 每一段送出的文字；和 `segments` 的差別是換上的文字與字形偏好。
+    outputs: Vec<String>,
+    /// `outputs` 接起來。
     text: String,
     /// 送出時緊鄰在前面的字；沒有或宿主沒提供時是 `None`。用來分辨別處同樣的字。
     before: Option<char>,
@@ -523,6 +519,8 @@ pub struct Composer<D> {
     symbols: Arc<SymbolTable>,
     emoji: Arc<EmojiTable>,
     quick_phrases: Arc<QuickPhrases>,
+    /// 字形偏好。只在顯示與送出時套用：網格、選字、學習與重排用的都是詞庫裡的寫法。
+    glyphs: Arc<GlyphTable>,
     /// 重新轉換數字時列出國字大寫等寫法。
     numerals: bool,
     /// 今天的日期；`None` 是「日期與民國年」關著。
@@ -582,6 +580,7 @@ impl<D: Dictionary> Composer<D> {
             symbols,
             emoji: Arc::default(),
             quick_phrases: Arc::default(),
+            glyphs: Arc::default(),
             numerals: false,
             today: None,
             packs: Vec::new(),
@@ -642,6 +641,55 @@ impl<D: Dictionary> Composer<D> {
     /// 換掉快速片語；空的就是關閉。隨時可以換，下一次打開候選窗起生效。
     pub fn set_quick_phrases(&mut self, phrases: Arc<QuickPhrases>) {
         self.quick_phrases = phrases;
+    }
+
+    /// 換掉字形偏好；空的（預設）就是照詞庫的寫法。組字區有字時不該呼叫：畫面上的字會跟著變。
+    pub fn set_glyphs(&mut self, glyphs: Arc<GlyphTable>) {
+        debug_assert!(self.is_empty());
+        self.glyphs = glyphs;
+    }
+
+    /// 詞 `text` 套用字形偏好後的寫法。使用者自己加的詞照他寫的。
+    fn written(&self, text: &str, reading: &[Syllable]) -> String {
+        let written = self.glyphs.apply(text, reading);
+        if written != text && self.user_dict.snapshot().contains_added(reading, text) {
+            return text.to_owned();
+        }
+        written
+    }
+
+    /// 一段顯示與送出的文字。
+    fn shown(&self, segment: &Segment) -> String {
+        // 原樣字元與查不到的注音不是詞；換上的文字照使用者設定的。
+        if segment.replacement.is_some() || segment.word.is_none() {
+            segment.output().to_owned()
+        } else {
+            self.written(&segment.text, &segment.reading)
+        }
+    }
+
+    /// 目前的整句，詞庫裡的寫法換成畫面上的；換上的文字（表情、快速片語）仍是原本的詞。
+    fn spelled_segments(&self) -> Vec<Segment> {
+        let mut segments = self.segments.clone();
+        for s in &mut segments {
+            if s.word.is_some() {
+                s.text = self.written(&s.text, &s.reading);
+            }
+        }
+        segments
+    }
+
+    fn shown_text(&self, segments: &[Segment]) -> String {
+        segments.iter().map(|s| self.shown(s)).collect()
+    }
+
+    /// 一般候選顯示的文字。
+    fn shown_candidate(&self, c: &Candidate) -> String {
+        if c.replaces.is_some() || c.reading.is_empty() {
+            c.text.clone()
+        } else {
+            self.written(&c.text, &c.reading)
+        }
     }
 
     /// 重新轉換數字時，要不要列出國字大寫等其他寫法；預設不要。下一次重新轉換起生效。
@@ -718,6 +766,7 @@ impl<D: Dictionary> Composer<D> {
         let dict = LayeredDict::stacked(&self.dict, self.layers());
         let mut lattice = sent.lattice.clone();
         lattice.repin(&dict, words);
+        self.keep_written(&mut lattice, &sent.text);
         self.restore(lattice, &sent.text, earlier)
     }
 
@@ -816,9 +865,9 @@ impl<D: Dictionary> Composer<D> {
             units.extend_from_slice(typed);
         };
         let (mut byte, mut unit) = (0, 0);
-        for s in &sent.segments {
+        for (s, output) in sent.segments.iter().zip(&sent.outputs) {
             let typed = &typed[unit..unit + s.syllables];
-            let (start, end) = (byte, byte + s.output().len());
+            let (start, end) = (byte, byte + output.len());
             (byte, unit) = (end, unit + s.syllables);
             if end <= from || start >= to {
                 continue;
@@ -831,16 +880,18 @@ impl<D: Dictionary> Composer<D> {
             if s.replacement.is_some() || s.text.chars().count() != s.syllables {
                 return None;
             }
-            for ((i, c), typed) in s.text.char_indices().zip(typed) {
+            // 字形偏好一個字換一個字，但位元組數可能不同：位置照送出的算。
+            for (((i, _), c), typed) in output.char_indices().zip(s.text.chars()).zip(typed) {
                 if (from..to).contains(&(start + i)) {
                     pin(&[*typed], c.encode_utf8(&mut [0; 4]), None);
                 }
             }
         }
         let dict = LayeredDict::stacked(&self.dict, self.layers());
-        let lattice = Lattice::from_units(&dict, units, pins, sent.lattice.tolerance());
+        let mut lattice = Lattice::from_units(&dict, units, pins, sent.lattice.tolerance());
+        self.keep_written(&mut lattice, selected);
         // 單字不一定能照詞裡的讀音打出來，詞庫也可能在送出之後改過。
-        (output_text(&lattice.best()) == selected).then_some(lattice)
+        (self.shown_text(&lattice.best()) == selected).then_some(lattice)
     }
 
     /// 依上下文替選取的文字標音（[`annotate`]）組成的網格。
@@ -861,7 +912,34 @@ impl<D: Dictionary> Composer<D> {
                 Piece::Literal(c) => units.push(Unit::Literal(c)),
             }
         }
-        Lattice::from_units(&dict, units, pins, self.lattice.tolerance())
+        let mut lattice = Lattice::from_units(&dict, units, pins, self.lattice.tolerance());
+        self.keep_written(&mut lattice, selected);
+        lattice
+    }
+
+    /// 重新轉換的字一個都不能變：`text` 裡和字形偏好不同的詞，固定成 `text` 的寫法。
+    fn keep_written(&self, lattice: &mut Lattice, text: &str) {
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
+        let (mut rest, mut start) = (text, 0);
+        for s in lattice.best() {
+            let shown = self.shown(&s);
+            // 字形偏好一個字換一個字，所以原本的寫法也是這麼多個字。
+            let end = rest.char_indices().nth(shown.chars().count());
+            let (original, after) = rest.split_at(end.map_or(rest.len(), |(i, _)| i));
+            if original != shown && s.word.is_some() && s.replacement.is_none() {
+                let pin = Pin {
+                    start,
+                    syllables: s.syllables,
+                    text: s.text,
+                    replacement: Some(original.to_owned()),
+                };
+                if lattice.pins().iter().any(|p| same_word(p, &pin)) {
+                    lattice.replace(&dict, pin);
+                }
+            }
+            rest = after;
+            start += s.syllables;
+        }
     }
 
     /// 把每個詞都固定好的 `lattice` 放進組字區，取代宿主裡的 `text`；`earlier` 是它前面的文字。
@@ -872,7 +950,8 @@ impl<D: Dictionary> Composer<D> {
         self.lattice = lattice;
         self.set_surrounding_text(earlier);
         self.refresh();
-        if output_text(&self.segments) != text {
+        let outputs: Vec<String> = self.segments.iter().map(|s| self.shown(s)).collect();
+        if outputs.concat() != text {
             // 詞庫在送出之後改過，拼不回原來的字：不動使用者的文字。
             self.clear();
             return Vec::new();
@@ -880,6 +959,7 @@ impl<D: Dictionary> Composer<D> {
         let sent = Sent {
             lattice: self.lattice.clone(),
             segments: self.segments.clone(),
+            outputs,
             text: text.to_owned(),
             before: self.surrounding.chars().next_back(),
         };
@@ -892,8 +972,13 @@ impl<D: Dictionary> Composer<D> {
                 self.cursor = word.start;
             }
             let mut items = self.candidate_items();
+            let shown = self.written(
+                &word.text,
+                &self.shown_reading()[word.start..word.start + word.syllables],
+            );
             let original = items.iter().position(|c| {
-                (c.start, c.syllables) == (word.start, word.syllables) && c.text == word.text
+                (c.start, c.syllables) == (word.start, word.syllables)
+                    && self.shown_candidate(c) == shown
             });
             if let Some(at) = original {
                 items[..=at].rotate_right(1);
@@ -945,10 +1030,12 @@ impl<D: Dictionary> Composer<D> {
             let Some(sent) = self.sent.take() else { return };
             sent
         } else {
+            let outputs: Vec<String> = self.segments.iter().map(|s| self.shown(s)).collect();
             Sent {
                 lattice: self.lattice.clone(),
                 segments: self.segments.clone(),
-                text: output_text(&self.segments),
+                text: outputs.concat(),
+                outputs,
                 before: self.surrounding.chars().next_back(),
             }
         };
@@ -963,6 +1050,7 @@ impl<D: Dictionary> Composer<D> {
                 reading: vec![Syllable::default()],
                 replacement: None,
             });
+            sent.outputs.push(c.to_string());
             sent.text.push(c);
         }
         // 整整一個組字區再加一個標點仍然放得回來。
@@ -1479,7 +1567,8 @@ impl<D: Dictionary> Composer<D> {
         if self.lattice.has_literal(start, end) || self.lattice.replaced(replaced).is_some() {
             return None;
         }
-        let text = slice_segments_text(&self.segments, start, end)?;
+        // 存成畫面上的樣子。
+        let text = slice_segments_text(&self.spelled_segments(), start, end)?;
         let syllables = self.shown_reading()[start..end].to_vec();
         // 查不到詞的音節沒有聲調，不能存進使用者詞庫。
         (syllables.iter().all(|s| s.tone.is_some())).then_some((syllables, text))
@@ -1514,16 +1603,19 @@ impl<D: Dictionary> Composer<D> {
             .iter()
             .position(|r| r.start == c.start && r.text == c.text);
         let own = self.user_dict.snapshot();
-        let mut repin = false;
+        let word = self.shown_candidate(&c);
+        let mut repin = None;
         let notice = if let Some(at) = at {
             let r = rejected.remove(at);
             repin = r.pinned;
-            self.user_dict.restore(&c.reading, &c.text, &r.contexts);
-            Arc::make_mut(&mut self.rejected).restore(&c.reading, &c.text, &r.contexts);
-            Notice::Restored(c.text)
+            for (reading, text) in &r.words {
+                self.user_dict.restore(reading, text, &r.contexts);
+                Arc::make_mut(&mut self.rejected).restore(reading, text, &r.contexts);
+            }
+            Notice::Restored(word)
         } else if own.phrases(&c.reading).contains(&c.text) {
             self.user_dict.remove_phrase(&c.reading, &c.text);
-            Notice::Removed(c.text)
+            Notice::Removed(word)
         } else {
             let mut contexts = vec![Context::Anywhere];
             contexts.extend(self.context_at(c.start));
@@ -1531,31 +1623,41 @@ impl<D: Dictionary> Composer<D> {
                 .user_dict
                 .learned()
                 .prefers(&c.reading, &c.text, &contexts);
-            self.user_dict.reject(&c.reading, &c.text, &contexts);
+            let words = self.words_shown_as(&c, &word);
+            for (reading, text) in &words {
+                self.user_dict.reject(reading, text, &contexts);
+            }
             let lasts = boosted
                 || self
                     .user_dict
                     .learned()
                     .rejects(&c.reading, &c.text, &contexts);
-            Arc::make_mut(&mut self.rejected).reject(&c.reading, &c.text, &contexts);
+            for (reading, text) in &words {
+                Arc::make_mut(&mut self.rejected).reject(reading, text, &contexts);
+            }
             let dict = LayeredDict::stacked(&self.dict, self.layers());
-            let pinned = self.lattice.unpin(&dict, c.start, &c.text);
+            let texts = words.iter().map(|(_, text)| text);
+            let pinned = texts
+                .filter(|text| self.lattice.unpin(&dict, c.start, text))
+                .last()
+                .cloned();
             rejected.push(Rejected {
                 start: c.start,
                 text: c.text.clone(),
+                words,
                 contexts,
                 pinned,
             });
             if lasts {
-                Notice::Rejected(c.text)
+                Notice::Rejected(word)
             } else {
-                Notice::RejectedHere(c.text)
+                Notice::RejectedHere(word)
             }
         };
         let dict = LayeredDict::stacked(&self.dict, self.layers());
         self.lattice.rebuild(&dict);
-        if repin {
-            self.lattice.pin(&dict, c.start, c.syllables, notice.word());
+        if let Some(text) = repin {
+            self.lattice.pin(&dict, c.start, c.syllables, &text);
         }
         self.refresh();
         if matches!(notice, Notice::Removed(_)) {
@@ -1580,6 +1682,24 @@ impl<D: Dictionary> Composer<D> {
             list.lookup = lookup;
         }
         Some(notice)
+    }
+
+    /// 候選 `c` 的詞與讀音，再加上同一個位置、套用字形偏好後也顯示成 `shown` 的詞：候選窗只列其中
+    /// 一個，不一起壓低的話，另一個會以同樣的樣子回來。
+    fn words_shown_as(&self, c: &Candidate, shown: &str) -> Vec<(Vec<Syllable>, String)> {
+        let mut words = vec![(c.reading.clone(), c.text.clone())];
+        if !self.glyphs.is_empty() {
+            let dict = LayeredDict::stacked(&self.dict, self.layers());
+            let end = c.start + c.syllables;
+            let same = self
+                .lattice
+                .candidates(&dict, c.start, end, &self.shown_reading());
+            let same = same.into_iter().filter(|w| {
+                w.phrase.text != c.text && self.written(w.phrase.text, &w.reading) == shown
+            });
+            words.extend(same.map(|w| (w.reading, w.phrase.text.to_owned())));
+        }
+        words
     }
 
     /// 第 `start` 格的前文：前一個詞，或是最前面。`start` 落在一個詞中間時沒有前文可記。
@@ -1704,14 +1824,19 @@ impl<D: Dictionary> Composer<D> {
         let whole = |&(start, end): &(usize, usize)| {
             boundaries.contains(&start) && boundaries.contains(&end)
         };
+        let spelled = self.spelled_segments();
         let offered = self
             .candidate_spans()
             .filter(whole)
             .find_map(|(start, end)| {
                 let word = slice_segments_text(&self.segments, start, end)?;
-                let mut texts: Vec<String> = self
-                    .quick_phrases
-                    .find(&word)
+                // 關鍵詞可以是畫面上的寫法，也可以是詞庫裡的。
+                let shown = slice_segments_text(&spelled, start, end)?;
+                let keywords = [&shown, &word];
+                let keywords = &keywords[..if shown == word { 1 } else { 2 }];
+                let mut texts: Vec<String> = keywords
+                    .iter()
+                    .flat_map(|word| self.quick_phrases.find(word))
                     .map(|p| p.content.clone())
                     .collect();
                 if let Some(today) = self.today {
@@ -1740,19 +1865,25 @@ impl<D: Dictionary> Composer<D> {
         let Some(Picker::Words { list, .. }) = &self.picker else {
             return false;
         };
+        let spelled = self.spelled_segments();
         let on_screen = |c: &&Candidate| {
-            let shown = slice_segments_text(&self.segments, c.start, c.start + c.syllables);
-            shown.is_some_and(|shown| shown == c.text)
+            let shown = slice_segments_text(&spelled, c.start, c.start + c.syllables);
+            shown.is_some_and(|shown| shown == self.shown_candidate(c))
         };
         let selected = list.items.get(list.selected);
         let words = selected
             .into_iter()
             .chain(list.items.iter().filter(on_screen));
         let found = words.filter(|c| c.replaces.is_none()).find_map(|word| {
-            let found = self.emoji.find(&word.text);
-            (!found.is_empty()).then_some((word, found))
+            // 兩種寫法只有一種有表情時，也找得到。
+            let shown = self.shown_candidate(word);
+            let mut found = self.emoji.find(&shown);
+            if found.is_empty() && shown != word.text {
+                found = self.emoji.find(&word.text);
+            }
+            (!found.is_empty()).then_some((word, shown, found))
         });
-        let Some((word, found)) = found else {
+        let Some((word, shown, found)) = found else {
             return false;
         };
         let items = found.into_iter().map(|e| Candidate {
@@ -1769,7 +1900,7 @@ impl<D: Dictionary> Composer<D> {
             selected: 0,
             page_size: PAGE_SIZE,
             layout: CandidateLayout::EmojiGrid {
-                title: format!("「{}」的表情", word.text),
+                title: format!("「{shown}」的表情"),
             },
             lookup: None,
         };
@@ -1842,6 +1973,11 @@ impl<D: Dictionary> Composer<D> {
             }));
             items.extend(zhuyin);
         }
+        if !self.glyphs.is_empty() {
+            // 套用字形偏好後一樣的詞只列一次。
+            let mut listed = HashSet::new();
+            items.retain(|c| listed.insert((c.start, c.syllables, self.shown_candidate(c))));
+        }
         items
     }
 
@@ -1857,14 +1993,16 @@ impl<D: Dictionary> Composer<D> {
             self.first_choice = self.segments.clone();
         }
         let best = self.first_choice.clone();
-        let best_text = segments_text(&best);
+        let mut texts = vec![self.shown_text(&best)];
         let mut alternatives = vec![best];
         let dict = LayeredDict::stacked(&self.dict, self.layers());
         for h in self.lattice.n_best(&dict, MAX_ALTERNATIVES) {
             if alternatives.len() == MAX_ALTERNATIVES {
                 break;
             }
-            if h.text() != best_text {
+            let text = self.shown_text(&h.segments);
+            if !texts.contains(&text) {
+                texts.push(text);
                 alternatives.push(h.segments);
             }
         }
@@ -2278,7 +2416,7 @@ impl<D: Dictionary> Composer<D> {
     fn commit_all(&mut self) -> Vec<Effect> {
         self.learn(self.segments.len());
         self.remember(None);
-        let text = output_text(&self.segments);
+        let text = self.shown_text(&self.segments);
         self.clear();
         let mut effects = Vec::new();
         if !text.is_empty() {
@@ -2291,7 +2429,7 @@ impl<D: Dictionary> Composer<D> {
     fn commit_with(&mut self, tail: char) -> Vec<Effect> {
         self.learn(self.segments.len());
         self.remember(Some(tail));
-        let mut text = output_text(&self.segments);
+        let mut text = self.shown_text(&self.segments);
         text.push(tail);
         self.clear();
         let mut effects = vec![Effect::Commit(text)];
@@ -2306,8 +2444,9 @@ impl<D: Dictionary> Composer<D> {
             restored.undoable = false;
         }
         let first = self.segments.remove(0);
+        let text = self.shown(&first);
         // 送出的這段現在就在組字區前面，接著的重排要看得到它。
-        let before = std::mem::take(&mut self.surrounding) + first.output();
+        let before = std::mem::take(&mut self.surrounding) + &text;
         self.set_surrounding_text(&before);
         // 這次按過「別再這樣選」、前文正是送出的這段：之後它在最前面，照樣算數。
         Arc::make_mut(&mut self.rejected).drop_before(&first.text);
@@ -2320,7 +2459,7 @@ impl<D: Dictionary> Composer<D> {
             None => self.run = Run::default(),
         }
         self.refresh();
-        Effect::Commit(first.output().to_owned())
+        Effect::Commit(text)
     }
 
     /// 組字區被逐格刪空也算組字結束。
@@ -2413,7 +2552,14 @@ impl<D: Dictionary> Composer<D> {
 
     fn picker_list(&self) -> Option<CandidateList> {
         match self.picker.as_ref()? {
-            Picker::Words { list, .. } | Picker::Emoji { list, .. } => Some(list.clone()),
+            Picker::Words { list, .. } => {
+                let mut list = list.clone();
+                for c in &mut list.items {
+                    c.text = self.shown_candidate(c);
+                }
+                Some(list)
+            }
+            Picker::Emoji { list, .. } => Some(list.clone()),
             Picker::SymbolCategories { selected } => Some(CandidateList {
                 items: self
                     .symbols
@@ -2474,7 +2620,7 @@ impl<D: Dictionary> Composer<D> {
                     .any(|p| p.start == start && p.syllables == s.syllables);
                 start += s.syllables;
                 PreeditSegment {
-                    text: s.output().replace('\n', LINE_BREAK),
+                    text: self.shown(s).replace('\n', LINE_BREAK),
                     syllables: s.syllables,
                     pinned,
                 }
@@ -2556,9 +2702,9 @@ fn segments_text(segments: &[Segment]) -> String {
     segments.iter().map(|s| s.text.as_str()).collect()
 }
 
-/// 顯示與送出的文字。
-fn output_text(segments: &[Segment]) -> String {
-    segments.iter().map(Segment::output).collect()
+/// 兩個固定是同一個位置的同一個詞。
+fn same_word(a: &Pin, b: &Pin) -> bool {
+    (a.start, a.syllables, &a.text) == (b.start, b.syllables, &b.text)
 }
 
 /// Ctrl+A：選取整個組字區。

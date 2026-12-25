@@ -14,6 +14,7 @@ These will be in 0.1.0 Beta, the first public release.
 - Quick phrases that insert a long text.
 - Numbers in Chinese numerals, such as 壹仟貳佰參拾肆, from a selected number.
 - Dates for 今天, 明天 and 昨天, and conversion between Western and Minguo years.
+- Preferred character forms, such as 臺 or 台, used everywhere you type.
 - Learning from the characters you choose, with a page that shows and deletes what was learned.
 - Correction of slips onto a neighbouring key.
 - Choosing again for text that was already sent.

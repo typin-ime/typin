@@ -9,7 +9,7 @@
 fn main() -> windows_core::Result<()> {
     let dir = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "docs/design/compare/issue-46-a11y".into());
+        .unwrap_or_else(|| "target/a11y-preview".into());
     preview::run(&dir)
 }
 

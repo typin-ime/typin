@@ -26,7 +26,7 @@ GitHub 每次分到的機器快慢不同：2026-12-24 的 CI 裡，快的機器 
 
 ## 在本機跑
 
-先照 [README](../README.md#詞庫) 建好 `data/base.dict`，然後：
+先照 [開發說明](development.md#詞庫) 建好 `data/base.dict`，然後：
 
 ```powershell
 cargo test --release -p ime-engine --test resources -- --ignored --nocapture

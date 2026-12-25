@@ -11,7 +11,7 @@ cargo run --release -p ime-tools -- import-pack --input 我的動漫清單.txt
 cargo run --release -p ime-tools -- import-pack --input 名單.csv --column 名字 --name 同事
 ```
 
-- 需要先建好 `data/base.dict`（見 [README](../README.md#詞庫)），或用 `--dict` 指定。
+- 需要先建好 `data/base.dict`（見 [開發說明](development.md#詞庫)），或用 `--dict` 指定。
 - **文字檔**：以空白、換行與標點分隔成詞。**CSV／TSV**：取 `--column` 指定的欄（欄名或第幾欄），省略時是第一欄；用欄名指定時標題列不匯入，沒指定時也會略過「名稱」「姓名」這類常見標題。
 - 編碼要是 UTF-8 或記事本的「Unicode」（UTF-16）。Big5 檔案請先另存成 UTF-8。
 - 只收 2–10 個漢字的詞；其他的（單字、夾雜英數字的詞）會列出來。

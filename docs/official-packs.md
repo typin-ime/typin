@@ -9,7 +9,7 @@
 ./scripts/build-official-pack.ps1 -Refresh   # 重新抓最新的資料
 ```
 
-需要先建好 `data/base.dict`（見 [README](../README.md#詞庫)）和 Python 3。抓資料要幾十分鐘，大多在等維基百科的流量限制；中斷後重跑會接著抓。
+需要先建好 `data/base.dict`（見 [開發說明](development.md#詞庫)）和 Python 3。抓資料要幾十分鐘，大多在等維基百科的流量限制；中斷後重跑會接著抓。
 
 分成兩步，所以改規則時不必重新下載：
 

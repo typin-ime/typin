@@ -1,0 +1,39 @@
+# 文件目錄
+
+這裡的文件以繁體中文撰寫。An English introduction is in the [README](../README.md), and the rules for contributing are in [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## 從這裡開始
+
+- [開發說明](development.md)：建置、試打、測試、改畫面
+- [願景與里程碑](vision.md)：想做到什麼、先做什麼
+- [GLOSSARY](../GLOSSARY.md)：專案用語
+- [關鍵決策（ADR）](adr/)：為什麼這樣做。推翻決定時補充在原本那一則，不刪掉舊內容
+
+## 使用與資料格式
+
+- [自訂詞、學習紀錄與快速片語](user-dict.md)
+- [主題詞庫格式與操作](phrase-packs.md)
+- [官方主題詞庫的產生方式](official-packs.md)
+- [隱私說明](../PRIVACY.zh-TW.md)
+
+## 品質
+
+- [評測句與指標](../gold/README.md)
+- [宿主冒煙測試](smoke-tests.md)
+- [Fuzzing](fuzzing.md)
+- [資源閘門](resource-gates.md)
+
+## 設計
+
+- [設計背景](design/context.md)：給誰用、平台限制、顏色與字級
+- [決定與理由](design/decisions.md)
+- [品牌規範](design/brand.md)
+- [Mockup](design/mockups/README.md)
+
+## 歷史紀錄
+
+這些文件記錄當時的規劃與量測，不會跟著程式更新。現在的工作在 [GitHub Issues](https://github.com/typin-ime/typin/issues)。
+
+- [M1 規格](specs/m1.md)（2026-12-20 完成）
+- [M2 與 M3 規格](specs/m2-m3.md)（M2 於 2026-12-24 完成）
+- [實驗紀錄](experiments/)：量測方法、結果與結論，檔名開頭是日期

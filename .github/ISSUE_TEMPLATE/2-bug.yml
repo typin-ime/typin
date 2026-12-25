@@ -1,0 +1,44 @@
+name: 其他問題 / Bug
+description: 當掉、沒反應、畫面不對、在某個程式裡不能用
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: issue 是公開的，截圖前請確認沒有私人內容。Issues are public; check screenshots for private text.
+  - type: textarea
+    id: what
+    attributes:
+      label: 發生什麼事 / What happened
+      description: 也請說明你預期的結果。可以附截圖或錄影。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 怎麼重現 / Steps to reproduce
+      placeholder: |
+        1. 打開…
+        2. 按…
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: 在哪個程式裡 / Program
+      placeholder: Word、Chrome、LINE…
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Typin 版本 / Version
+      description: 在「Typin 設定」的「關於」。
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 版本 / Windows version
+      description: 按 Win+R，輸入 winver。
+    validations:
+      required: true

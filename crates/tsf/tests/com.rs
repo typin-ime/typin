@@ -1,5 +1,5 @@
 //! 不需註冊的 COM 冒煙測試：直接向 DLL 的進入點要類別工廠，建立文字服務，確認介面與生命週期。
-//! 真正在宿主裡打字要先安裝（scripts/tsf-install.ps1），見 crates/tsf/README.md。
+//! 真正在宿主裡打字要先安裝（scripts/tsf-install.ps1），見 docs/development.md。
 #![cfg(windows)]
 
 use std::ffi::c_void;

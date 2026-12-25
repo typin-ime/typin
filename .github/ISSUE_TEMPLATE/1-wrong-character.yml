@@ -1,0 +1,38 @@
+name: 選錯字 / Wrong characters
+description: 打出來的不是你要的字
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: issue 是公開的，請把姓名、地址等私人內容換成編的。Issues are public; please replace private text.
+  - type: input
+    id: expected
+    attributes:
+      label: 想打的整句話 / Expected
+      placeholder: 我們明天再見
+    validations:
+      required: true
+  - type: input
+    id: actual
+    attributes:
+      label: 實際打出來的 / Actual
+      placeholder: 我們明天在見
+    validations:
+      required: true
+  - type: input
+    id: before
+    attributes:
+      label: 這句話前面的文字 / Text before it
+      description: Typin 會看前面的文字來選字，有的話請附上。
+  - type: textarea
+    id: notes
+    attributes:
+      label: 補充 / Notes
+      description: 例如開了哪些主題詞庫或選項、是不是每次都這樣。
+  - type: input
+    id: version
+    attributes:
+      label: Typin 版本 / Version
+      description: 在「Typin 設定」的「關於」。
+    validations:
+      required: true

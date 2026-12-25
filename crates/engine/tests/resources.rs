@@ -211,7 +211,7 @@ impl Setup {
         let dict = data.join("base.dict");
         assert!(
             dict.exists(),
-            "沒有 {}，先照 README 的「詞庫」建好",
+            "沒有 {}，先照 docs/development.md 的「詞庫」建好",
             dict.display()
         );
         let dir = std::env::temp_dir().join(unique("resources"));

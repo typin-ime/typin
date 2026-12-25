@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全性問題 / Security
+    url: https://github.com/typin-ime/typin/security/advisories/new
+    about: 請私下回報，不要開 issue。Please report privately.
+  - name: 官方主題詞庫的錯字或譯名 / Phrase pack entries
+    url: https://github.com/typin-ime/typin-data/issues/new/choose
+    about: 主題詞庫的資料放在另一個 repo。Pack data lives in another repository.

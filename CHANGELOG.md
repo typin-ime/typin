@@ -1,0 +1,23 @@
+# Changelog
+
+Changes that users will notice. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+These will be in 0.1.0 Beta, the first public release.
+
+### Added
+
+- Whole-sentence Zhuyin input with the Daqian layout. A small model on your computer chooses the characters, using the sentence and the text before it.
+- Phrase packs that can be turned on and off, and import of your own word lists (text or CSV).
+- Emoji and kaomoji from a Chinese word, and a symbol table.
+- Quick phrases that insert a long text.
+- Learning from the characters you choose, with a page that shows and deletes what was learned.
+- Correction of slips onto a neighbouring key.
+- Choosing again for text that was already sent.
+- Your own words, added while typing or in the settings.
+- Optional: English typed without switching modes, missing tone marks, similar sounds, half-width punctuation, punctuation with <kbd>Ctrl</kbd>, and a list of a character's readings.
+- Horizontal and vertical candidate windows that follow the light, dark and high contrast themes of Windows.
+- Customizable shortcuts and a choice of taskbar icons.
+
+[Unreleased]: https://github.com/typin-ime/typin/commits/main

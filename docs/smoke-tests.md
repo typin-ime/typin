@@ -4,7 +4,7 @@
 
 ## 執行
 
-先建好 `data/base.dict`（見 [README](../README.md)），關掉要測的宿主程式，然後：
+先建好 `data/base.dict`（見 [開發說明](development.md#詞庫)），關掉要測的宿主程式，然後：
 
 ```powershell
 pwsh scripts/smoke.ps1

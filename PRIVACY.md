@@ -1,0 +1,61 @@
+# Privacy
+
+[繁體中文](PRIVACY.zh-TW.md)
+
+What you type stays on your computer. Typin has no accounts, no telemetry and no advertising, and we receive nothing from you.
+
+## What it reads
+
+| What | Why | Kept? |
+|---|---|---|
+| The keys you press while Typin is on | To compose the sentence | In memory, until sent or cleared |
+| Up to 128 characters before the cursor | To choose characters that fit | In memory only |
+| Text you select or have just sent, and the text around it | To choose again, with <kbd>Win</kbd>+<kbd>/</kbd> | In memory only |
+
+In password fields Typin does not read the text around the cursor, and it types letters and numbers only. Some programs turn the input method off there themselves.
+
+Characters are chosen by a separate program on the same computer, `ime-engine.exe`. It refuses connections from other computers.
+
+## What it saves
+
+These are text files in `%APPDATA%\Typin`. You can open, edit, back up and delete them.
+
+| File | What is in it |
+|---|---|
+| `user_dict.txt` | Words you added, and words you hid |
+| `user_dict.learned.txt` | What Typin learned from the characters you chose: the word, its reading, the word before it, how often, and the date |
+| `quick_phrases.txt` | Your quick phrases |
+| `packs\` | Phrase packs, including lists you imported. A pack you remove is kept until you next open the settings, so that you can undo it |
+| `*.corrupt.*` | A copy of a file that could not be read |
+| `taskbar.ico` | The taskbar icon you chose |
+
+Each learned record holds a word and the one before it, not whole sentences. Records are written only around characters you chose by hand. If you moved these files with the `UserFolder` option, the first three are in that folder.
+
+Your options are in the registry, under `HKEY_CURRENT_USER\Software\Typin`.
+
+The settings window is displayed by Microsoft Edge WebView2, a part of Windows. It keeps its own working files in `%LOCALAPPDATA%\io.github.typin-ime.settings`.
+
+None of these files are encrypted. Programs that run under your Windows account can read them.
+
+## When it connects to the internet
+
+**The input method and the engine: never.** They contain no networking code, and every change to the engine is checked for it automatically.
+
+**The settings window:** Typin's own code does not connect either. Two things can:
+
+- WebView2 is made by Microsoft and updates its own components while the settings window is open. That window shows your words, but its page is not allowed to make network requests. Microsoft describes it in its [privacy statement](https://privacy.microsoft.com/privacystatement).
+- 「原始碼」 and 「回報問題」 open GitHub in your browser when you click them.
+
+There is no automatic update. If one is added, it will be off until you turn it on, and it will only download, never upload.
+
+## How to delete it
+
+- **Learned records**: 「Typin 設定」 › 「學習紀錄」, one at a time or all at once.
+- **Your words and phrase packs**: 「Typin 設定」 › 「詞庫」.
+- **Everything**: remove Typin, then delete `%APPDATA%\Typin`, `%LOCALAPPDATA%\io.github.typin-ime.settings` and the registry key above. Removing Typin alone keeps them, so that you can install it again without losing your words.
+
+## When you report a problem
+
+Issues on GitHub are public. Do not attach the files above, and replace private text with something made up.
+
+If a program crashes, Windows itself may send a crash report to Microsoft, depending on your Windows settings.

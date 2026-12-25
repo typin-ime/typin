@@ -362,6 +362,7 @@ fn text_written_by_someone_else_can_be_reconverted() {
 
     for (selected, reason) in [
         ("hello", CannotReconvert::NoChinese),
+        ("12.5", CannotReconvert::NoChinese),
         ("你好\n市場", CannotReconvert::MultipleLines),
         (&"市場".repeat(21), CannotReconvert::TooLong),
     ] {
@@ -1007,5 +1008,44 @@ fn emoji_and_quick_phrases_follow_the_file_and_the_switches_at_once() {
     assert_eq!(open(), (with_phrase, None));
 
     drop(engine);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn numbers_and_dates_follow_their_switches_at_once() {
+    let dir = std::env::temp_dir().join(unique("numbers"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = test_dict();
+    let key_name = OptionsKey(format!(r"Software\{}", unique("options")));
+    let options = ime_options::Options::at(&key_name.0);
+    let pipe = format!(r"\\.\pipe\{}", unique("engine"));
+    let child = command(&dict, &dir.join("user_dict.txt"), &pipe)
+        .args(["--options-key", &key_name.0])
+        .spawn()
+        .unwrap();
+    let engine = Engine { child, pipe };
+    let mut c = engine.session();
+    // 選取的文字的第二個候選；不能重新轉換時是 `None`。
+    let mut second = |selected: &str| {
+        c.call(&Request::Reset { context: CONTEXT }).unwrap();
+        let effects = reconvert_selection(&mut c, "", selected, "").ok()?;
+        effects.into_iter().find_map(|e| match e {
+            Effect::Candidates(list) => list.items.into_iter().nth(1).map(|c| c.text),
+            _ => None,
+        })
+    };
+    // 沒有設定過就是開著。
+    assert_eq!(second("1234").as_deref(), Some("壹仟貳佰參拾肆"));
+    assert_eq!(second("2026/12/25").as_deref(), Some("民國115年12月25日"));
+    options.set_numerals(false).unwrap();
+    assert_eq!(second("1234"), None);
+    assert_eq!(second("2026/12/25").as_deref(), Some("民國115年12月25日"));
+    options.set_numerals(true).unwrap();
+    options.set_dates(false).unwrap();
+    assert_eq!(second("1234").as_deref(), Some("壹仟貳佰參拾肆"));
+    assert_eq!(second("2026/12/25"), None);
+
+    drop(engine);
+    let _ = std::fs::remove_file(dict);
     let _ = std::fs::remove_dir_all(dir);
 }

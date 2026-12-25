@@ -4,6 +4,7 @@
 
 mod annotate;
 pub mod composer;
+mod dates;
 pub mod decoder;
 pub mod dict;
 mod emoji;
@@ -12,6 +13,7 @@ pub mod gold;
 pub mod keyboard;
 pub mod learned;
 mod lookup;
+mod numerals;
 mod quick_phrases;
 pub mod rerank;
 mod shortcuts;
@@ -25,6 +27,7 @@ pub use composer::{
     Candidate, CandidateLayout, CandidateList, CannotReconvert, Composer, Effect, Key, KeyEvent,
     Notice, Preedit, PreeditSegment,
 };
+pub use dates::Date;
 pub use dict::{BaseDict, Choice, DictBuilder, DictError, Dictionary, Phrase, Variant, WordId};
 pub use emoji::{EmojiTable, Expression};
 pub use keyboard::{KeyResult, Splits, SyllableEditor, daqian_keys, neighbouring_keys};

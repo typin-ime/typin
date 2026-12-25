@@ -258,6 +258,28 @@ export const pages: Page[] = [
         title: "特殊輸入",
         rows: [
           {
+            id: "numerals",
+            icon: 0xe8ef,
+            title: "數字轉國字大寫",
+            description: "選取 1234 按重新轉換　壹仟貳佰參拾肆",
+            control: (options) =>
+              toggle("數字轉國字大寫", options.numerals, async (on) => {
+                await api.setNumerals(on);
+                options.numerals = on;
+              }),
+          },
+          {
+            id: "dates",
+            icon: 0xe787,
+            title: "日期與民國年",
+            description: "打「今天」　2026/12/25　民國115年12月25日",
+            control: (options) =>
+              toggle("日期與民國年", options.dates, async (on) => {
+                await api.setDates(on);
+                options.dates = on;
+              }),
+          },
+          {
             id: "emoji",
             icon: 0xe76e,
             title: "表情符號與顏文字",

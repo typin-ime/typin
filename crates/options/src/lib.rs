@@ -29,6 +29,8 @@ const MIXED_ENGLISH: &str = "MixedEnglish";
 const READING_LOOKUP: &str = "ReadingLookup";
 const EMOJI: &str = "Emoji";
 const QUICK_PHRASES: &str = "QuickPhrases";
+const NUMERALS: &str = "Numerals";
+const DATES: &str = "Dates";
 const TASKBAR_ICON: &str = "TaskbarIcon";
 
 /// 每個可以自訂的快捷鍵存在哪個字串值。
@@ -255,6 +257,32 @@ impl Options {
         Ok(key.set_u32(QUICK_PHRASES, on.into())?)
     }
 
+    /// DWORD 值 `Numerals`（數字轉國字大寫）：預設開啟，零才是關閉。
+    pub fn numerals(&self) -> bool {
+        !CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_u32(NUMERALS))
+            .is_ok_and(|v| v == 0)
+    }
+
+    pub fn set_numerals(&self, on: bool) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_u32(NUMERALS, on.into())?)
+    }
+
+    /// DWORD 值 `Dates`（日期與民國年）：預設開啟，零才是關閉。
+    pub fn dates(&self) -> bool {
+        !CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_u32(DATES))
+            .is_ok_and(|v| v == 0)
+    }
+
+    pub fn set_dates(&self, on: bool) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_u32(DATES, on.into())?)
+    }
+
     /// 字串值 `TaskbarIcon`：工作列圖示的款式，見 [`TaskbarIcon::id`]。圖示檔另外寫。
     pub fn taskbar_icon(&self) -> TaskbarIcon {
         CURRENT_USER
@@ -385,6 +413,14 @@ mod tests {
         options.set_quick_phrases(false).unwrap();
         assert!(shell.emoji() && !shell.quick_phrases());
         assert_eq!(raw.get_u32("QuickPhrases").unwrap(), 0);
+        assert!(shell.numerals() && shell.dates());
+        options.set_numerals(false).unwrap();
+        assert!(!shell.numerals() && shell.dates());
+        assert_eq!(raw.get_u32("Numerals").unwrap(), 0);
+        options.set_numerals(true).unwrap();
+        options.set_dates(false).unwrap();
+        assert!(shell.numerals() && !shell.dates());
+        assert_eq!(raw.get_u32("Dates").unwrap(), 0);
 
         assert_eq!(shell.taskbar_icon(), TaskbarIcon::Zhuyin);
         options.set_taskbar_icon(TaskbarIcon::ToneFace).unwrap();

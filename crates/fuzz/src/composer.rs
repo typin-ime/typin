@@ -8,8 +8,8 @@ use std::sync::{Arc, OnceLock};
 use ime_core::composer::MAX_SYLLABLES;
 use ime_core::decoder::Hypothesis;
 use ime_core::{
-    BaseDict, CandidateList, Chord, Composer, DictBuilder, Effect, EmojiTable, FuzzySounds, Key,
-    KeyEvent, MemoryUserDict, Modifiers, Notice, Preedit, QuickPhrases, Reranker, Shortcuts,
+    BaseDict, CandidateList, Chord, Composer, Date, DictBuilder, Effect, EmojiTable, FuzzySounds,
+    Key, KeyEvent, MemoryUserDict, Modifiers, Notice, Preedit, QuickPhrases, Reranker, Shortcuts,
     Syllable, SymbolTable, UserDictData, Variant,
 };
 
@@ -30,6 +30,8 @@ pub fn composer(data: &[u8]) {
     if settings.special_input {
         composer.set_emoji(emoji());
         composer.set_quick_phrases(Arc::new(QuickPhrases::parse(QUICK_PHRASES)));
+        composer.set_numerals(true);
+        composer.set_today(Date::new(2026, 12, 31));
     }
     while let Some(step) = input.step(&settings) {
         match step {
@@ -239,6 +241,20 @@ const SYLLABLES: [&str; 4] = ["wu0 ", "rup ", "g4", "t;3"];
 const WRITTEN: &str = "今天天氣你好，西安的市場有一𠀀魚ＯＫ啦！適場事實他得龘abc郝橋";
 const WRITTEN_CHARS: usize = 32;
 
+/// 整個會當成數字或日期的選取，以及很像但不是的。
+const NUMBERS: [&str; 10] = [
+    "1234",
+    " 1,234 ",
+    "０９１２",
+    "7",
+    "1234567890123456789012345678901234567890",
+    "2026年",
+    "民國115年12月25日",
+    "2026/12/25",
+    "12.5",
+    "2026年2月30日",
+];
+
 const NAMED_KEYS: [Key; 16] = [
     Key::Space,
     Key::Enter,
@@ -288,6 +304,7 @@ impl Input<'_> {
     /// - `0xC4 a b c`：碼點是 `abc`（大端序）的字元鍵，薄殼不會送、但協定允許。
     /// - `0xC5 n`：連續打 n 個音節（一次執行合計最多比 [`MAX_SYLLABLES`] 多一點）。
     /// - `0xC6 b s a`：重新轉換 [`WRITTEN`] 中間的一段，前文、選取、後文各有 b、s、a 個字。
+    /// - `0xC7 n`：重新轉換 [`NUMBERS`] 的第 n 個。
     /// - 其他：略過。
     fn step(&mut self, settings: &Settings) -> Option<Step> {
         loop {
@@ -320,6 +337,10 @@ impl Input<'_> {
                     };
                     let parts = [part(WRITTEN_CHARS)?, part(MAX_SYLLABLES + 2)?, part(8)?];
                     return Some(Step::Reconvert(parts));
+                }
+                0xC7 => {
+                    let text = NUMBERS[usize::from(self.byte()?) % NUMBERS.len()];
+                    return Some(Step::Reconvert([String::new(), text.into(), String::new()]));
                 }
                 _ => (Self::plain_key(byte), 0),
             };

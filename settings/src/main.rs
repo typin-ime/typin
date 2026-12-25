@@ -146,6 +146,8 @@ struct OptionValues {
     fuzzy_pairs: Vec<FuzzyPair>,
     mixed_english: bool,
     reading_lookup: bool,
+    numerals: bool,
+    dates: bool,
     emoji: bool,
     quick_phrases: bool,
     shortcuts: shortcuts::AllShown,
@@ -184,6 +186,8 @@ fn options(app: State<App>) -> OptionValues {
         },
         mixed_english: app.options.mixed_english(),
         reading_lookup: app.options.reading_lookup(),
+        numerals: app.options.numerals(),
+        dates: app.options.dates(),
         emoji: app.options.emoji(),
         quick_phrases: app.options.quick_phrases(),
     }
@@ -244,6 +248,16 @@ fn set_mixed_english(app: State<App>, on: bool) -> Result<(), String> {
 fn set_reading_lookup(app: State<App>, on: bool) -> Result<(), String> {
     let saved = app.options.set_reading_lookup(on);
     saved.map_err(|e| not_saved(&e))
+}
+
+#[tauri::command(async)]
+fn set_numerals(app: State<App>, on: bool) -> Result<(), String> {
+    app.options.set_numerals(on).map_err(|e| not_saved(&e))
+}
+
+#[tauri::command(async)]
+fn set_dates(app: State<App>, on: bool) -> Result<(), String> {
+    app.options.set_dates(on).map_err(|e| not_saved(&e))
 }
 
 #[tauri::command(async)]
@@ -378,6 +392,8 @@ fn main() {
             set_fuzzy_pairs,
             set_mixed_english,
             set_reading_lookup,
+            set_numerals,
+            set_dates,
             set_emoji,
             set_quick_phrases,
             set_shortcut,

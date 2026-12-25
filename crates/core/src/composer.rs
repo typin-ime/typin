@@ -45,6 +45,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::annotate::{Piece, annotate, is_han};
+use crate::dates::{self, Date};
 use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Pin, Segment, Unit, Word, phrase_score};
 use crate::dict::Dictionary;
 use crate::emoji::EmojiTable;
@@ -52,6 +53,7 @@ use crate::english::{self, End, Judge, Reading};
 use crate::keyboard::{self, KeyResult, Splits, SyllableEditor};
 use crate::learned::{Context, Learned, Observation};
 use crate::lookup::Lookup;
+use crate::numerals;
 use crate::quick_phrases::QuickPhrases;
 use crate::rerank::{self, NoopReranker, Reranker};
 use crate::shortcuts::Shortcuts;
@@ -521,6 +523,10 @@ pub struct Composer<D> {
     symbols: Arc<SymbolTable>,
     emoji: Arc<EmojiTable>,
     quick_phrases: Arc<QuickPhrases>,
+    /// 重新轉換數字時列出國字大寫等寫法。
+    numerals: bool,
+    /// 今天的日期；`None` 是「日期與民國年」關著。
+    today: Option<Date>,
     /// 主題詞庫層，由下而上疊在基礎模型之上（ADR 0012）。
     packs: Vec<Arc<UserDictData>>,
     /// 使用者層，疊在所有主題詞庫之上（ADR 0006）。
@@ -576,6 +582,8 @@ impl<D: Dictionary> Composer<D> {
             symbols,
             emoji: Arc::default(),
             quick_phrases: Arc::default(),
+            numerals: false,
+            today: None,
             packs: Vec::new(),
             user_dict,
             reranker: Arc::new(NoopReranker),
@@ -634,6 +642,17 @@ impl<D: Dictionary> Composer<D> {
     /// 換掉快速片語；空的就是關閉。隨時可以換，下一次打開候選窗起生效。
     pub fn set_quick_phrases(&mut self, phrases: Arc<QuickPhrases>) {
         self.quick_phrases = phrases;
+    }
+
+    /// 重新轉換數字時，要不要列出國字大寫等其他寫法；預設不要。下一次重新轉換起生效。
+    pub fn set_numerals(&mut self, on: bool) {
+        self.numerals = on;
+    }
+
+    /// 告訴它今天是哪一天：「今天」的候選裡有日期，西元年與民國年可以互換。`None`（預設）是都不要。
+    /// 隨時可以換，下一次打開候選窗起生效。
+    pub fn set_today(&mut self, today: Option<Date>) {
+        self.today = today;
     }
 
     /// 這一刻要疊在基礎模型上的各層（主題詞庫與使用者層快照），供 [`LayeredDict::stacked`] 使用。
@@ -715,7 +734,8 @@ impl<D: Dictionary> Composer<D> {
         if !self.is_empty() || self.picker.is_some() || selected.is_empty() {
             return Err(CannotReconvert::Nothing);
         }
-        if !selected.contains(is_han) {
+        let number_or_date = !self.other_forms(selected.trim()).is_empty();
+        if !number_or_date && !selected.contains(is_han) {
             return Err(CannotReconvert::NoChinese);
         }
         if selected.chars().count() > MAX_SYLLABLES {
@@ -728,9 +748,12 @@ impl<D: Dictionary> Composer<D> {
             // 圖片之類的物件不是文字，放回來就不見了。
             return Err(CannotReconvert::Nothing);
         }
-        let lattice = self
-            .typed_lattice(before, selected, after)
-            .unwrap_or_else(|| self.annotated_lattice(before, selected, after));
+        let lattice = if number_or_date {
+            self.whole_lattice(selected)
+        } else {
+            self.typed_lattice(before, selected, after)
+                .unwrap_or_else(|| self.annotated_lattice(before, selected, after))
+        };
         if lattice.pins().is_empty() {
             return Err(CannotReconvert::Nothing);
         }
@@ -739,6 +762,32 @@ impl<D: Dictionary> Composer<D> {
             return Err(CannotReconvert::Nothing);
         }
         Ok(effects)
+    }
+
+    /// 數字或日期 `text` 的其他寫法；不是，或功能關著時是空的。
+    fn other_forms(&self, text: &str) -> Vec<String> {
+        let mut forms = Vec::new();
+        if self.today.is_some() {
+            forms = dates::forms(text);
+        }
+        if self.numerals && forms.is_empty() {
+            forms = numerals::forms(text);
+        }
+        forms
+    }
+
+    /// 選取的整個是一個數字或日期：不標音，前後的空白以外固定成一段，換上的文字就是原樣。
+    fn whole_lattice(&self, selected: &str) -> Lattice {
+        let text = selected.trim();
+        let pin = Pin {
+            start: selected.chars().take_while(|c| c.is_whitespace()).count(),
+            syllables: text.chars().count(),
+            text: text.to_owned(),
+            replacement: Some(text.to_owned()),
+        };
+        let units = selected.chars().map(Unit::Literal).collect();
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
+        Lattice::from_units(&dict, units, vec![pin], self.lattice.tolerance())
     }
 
     /// 選取的文字全在最近一次送出的那一段裡時，用當時打的音節組成的網格。
@@ -849,8 +898,11 @@ impl<D: Dictionary> Composer<D> {
             if let Some(at) = original {
                 items[..=at].rotate_right(1);
             }
-            self.offer_quick_phrases(&mut items);
-            if let Some(text) = word.replacement {
+            self.offer_replacements(&mut items);
+            let forms = self.form_items();
+            if !forms.is_empty() {
+                items = forms;
+            } else if let Some(text) = word.replacement {
                 // 畫面上的是換上的文字：它才是原本的，要能再換回字。
                 items.retain(|c| c.replaces.is_none() || c.text != text);
                 items.insert(
@@ -869,7 +921,7 @@ impl<D: Dictionary> Composer<D> {
             self.picker = words_picker(items, 0, Vec::new());
             let mut chars = text.chars();
             let lookup = match (chars.next(), chars.next()) {
-                (Some(c), None) if self.reading_lookup => {
+                (Some(c), None) if self.reading_lookup && is_han(c) => {
                     Some(Lookup::new(&self.dict, c, self.shown_reading()[word.start]))
                 }
                 _ => None,
@@ -1508,7 +1560,7 @@ impl<D: Dictionary> Composer<D> {
         self.refresh();
         if matches!(notice, Notice::Removed(_)) {
             items = self.candidate_items();
-            self.offer_quick_phrases(&mut items);
+            self.offer_replacements(&mut items);
         }
         for item in &mut items {
             item.demoted = rejected
@@ -1575,9 +1627,55 @@ impl<D: Dictionary> Composer<D> {
     }
 
     fn open_candidates(&mut self) {
-        let mut items = self.candidate_items();
-        self.offer_quick_phrases(&mut items);
+        let mut items = self.form_items();
+        if items.is_empty() {
+            items = self.candidate_items();
+            self.offer_replacements(&mut items);
+        }
         self.picker = words_picker(items, 0, Vec::new());
+    }
+
+    /// 游標處是重新轉換的數字或日期時，它的各種寫法：現在的排第一個，再來是原樣。不是時是空的。
+    fn form_items(&self) -> Vec<Candidate> {
+        let at_end = self.cursor >= self.lattice.len();
+        let mut end = 0;
+        let found = self.segments.iter().find_map(|s| {
+            let start = end;
+            end += s.syllables;
+            let here = if at_end {
+                end == self.lattice.len()
+            } else {
+                start == self.cursor
+            };
+            here.then_some((start, s))
+        });
+        let Some((start, segment)) = found else {
+            return Vec::new();
+        };
+        let Some(shown) = &segment.replacement else {
+            return Vec::new();
+        };
+        let mut texts = self.other_forms(&segment.text);
+        if texts.is_empty() {
+            return Vec::new();
+        }
+        texts.retain(|t| t != shown);
+        if *shown != segment.text {
+            texts.insert(0, segment.text.clone());
+        }
+        texts.insert(0, shown.clone());
+        let items = texts.into_iter();
+        items
+            .map(|text| Candidate {
+                text,
+                hint: String::new(),
+                start,
+                syllables: segment.syllables,
+                reading: Vec::new(),
+                demoted: false,
+                replaces: Some(segment.text.clone()),
+            })
+            .collect()
     }
 
     /// 候選作用的範圍，一種長度一個，長的在前：句中從游標開始，句尾在句尾結束。
@@ -1591,10 +1689,10 @@ impl<D: Dictionary> Composer<D> {
         })
     }
 
-    /// 畫面上的一段（或相連的幾段）是快速片語的關鍵詞時，把內容排在第二個候選起；第一個候選
-    /// 永遠不變。
-    fn offer_quick_phrases(&self, items: &mut Vec<Candidate>) {
-        if self.quick_phrases.is_empty() || items.is_empty() {
+    /// 畫面上的一段（或相連的幾段）是快速片語的關鍵詞、或「今天」這類詞時，把內容或日期排在第二個
+    /// 候選起；第一個候選永遠不變。同一個詞兩種都有時，使用者自己設定的在前。
+    fn offer_replacements(&self, items: &mut Vec<Candidate>) {
+        if (self.quick_phrases.is_empty() && self.today.is_none()) || items.is_empty() {
             return;
         }
         let mut at = 0;
@@ -1611,8 +1709,18 @@ impl<D: Dictionary> Composer<D> {
             .filter(whole)
             .find_map(|(start, end)| {
                 let word = slice_segments_text(&self.segments, start, end)?;
-                let phrases = self.quick_phrases.find(&word).map(|p| Candidate {
-                    text: p.content.clone(),
+                let mut texts: Vec<String> = self
+                    .quick_phrases
+                    .find(&word)
+                    .map(|p| p.content.clone())
+                    .collect();
+                if let Some(today) = self.today {
+                    let mut days = dates::named_day(&word, today);
+                    days.retain(|day| !texts.contains(day));
+                    texts.extend(days);
+                }
+                let offered = texts.into_iter().map(|text| Candidate {
+                    text,
                     hint: String::new(),
                     start,
                     syllables: end - start,
@@ -1620,8 +1728,8 @@ impl<D: Dictionary> Composer<D> {
                     demoted: false,
                     replaces: Some(word.clone()),
                 });
-                let phrases: Vec<Candidate> = phrases.collect();
-                (!phrases.is_empty()).then_some(phrases)
+                let offered: Vec<Candidate> = offered.collect();
+                (!offered.is_empty()).then_some(offered)
             });
         items.splice(1..1, offered.unwrap_or_default());
     }

@@ -25,6 +25,8 @@ export interface Options {
   fuzzyPairs: { sounds: [string, string]; on: boolean }[];
   mixedEnglish: boolean;
   readingLookup: boolean;
+  numerals: boolean;
+  dates: boolean;
   emoji: boolean;
   quickPhrases: boolean;
   shortcuts: Shortcuts;
@@ -139,6 +141,8 @@ export const api = {
   setFuzzyPairs: (on: boolean[]) => invoke<void>("set_fuzzy_pairs", { on }),
   setMixedEnglish: (on: boolean) => invoke<void>("set_mixed_english", { on }),
   setReadingLookup: (on: boolean) => invoke<void>("set_reading_lookup", { on }),
+  setNumerals: (on: boolean) => invoke<void>("set_numerals", { on }),
+  setDates: (on: boolean) => invoke<void>("set_dates", { on }),
   setEmoji: (on: boolean) => invoke<void>("set_emoji", { on }),
   setQuickPhrases: (on: boolean) => invoke<void>("set_quick_phrases", { on }),
   quickPhrases: () => invoke<QuickPhrase[]>("quick_phrases"),

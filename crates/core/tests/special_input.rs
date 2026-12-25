@@ -1,10 +1,11 @@
-//! 特殊輸入（Seam A）：表情符號與顏文字、快速片語。餵按鍵、看效果。
+//! 特殊輸入（Seam A）：表情符號與顏文字、快速片語、數字與日期。餵按鍵、看效果。
 
 use std::sync::Arc;
 
 use ime_core::{
-    BaseDict, CandidateLayout, CandidateList, Composer, DictBuilder, Effect, EmojiTable, Key,
-    KeyEvent, MemoryUserDict, Preedit, QuickPhrases, Reranker, Syllable, SymbolTable, Variant,
+    BaseDict, CandidateLayout, CandidateList, CannotReconvert, Composer, Date, DictBuilder, Effect,
+    EmojiTable, Key, KeyEvent, MemoryUserDict, Preedit, QuickPhrases, Reranker, Syllable,
+    SymbolTable, Variant,
 };
 
 const EMOJI: &str = "\
@@ -35,6 +36,12 @@ fn dict_bytes() -> Vec<u8> {
         ("地址", "ㄉㄧˋ ㄓˇ", -4.0),
         ("我", "ㄨㄛˇ", -2.0),
         ("家", "ㄐㄧㄚ", -2.5),
+        ("今天", "ㄐㄧㄣ ㄊㄧㄢ", -3.0),
+        ("金天", "ㄐㄧㄣ ㄊㄧㄢ", -6.0),
+        ("明天", "ㄇㄧㄥˊ ㄊㄧㄢ", -3.0),
+        ("昨天", "ㄗㄨㄛˊ ㄊㄧㄢ", -3.0),
+        ("天", "ㄊㄧㄢ", -2.8),
+        ("年", "ㄋㄧㄢˊ", -2.8),
     ] {
         let syllables: Vec<Syllable> = zhuyin
             .split_whitespace()
@@ -461,4 +468,195 @@ fn bundled_emoji_cover_everyday_words() {
     assert!(found.iter().all(|e| !e.name.is_empty()));
     let mut seen = std::collections::HashSet::new();
     assert!(found.iter().all(|e| seen.insert(&e.text)));
+}
+
+/// 數字與日期都開著，今天是 2026 年 12 月 25 日。
+fn with_dates(bytes: &[u8]) -> Composer<BaseDict<'_>> {
+    let mut c = composer(bytes);
+    c.set_numerals(true);
+    c.set_today(Date::new(2026, 12, 25));
+    c
+}
+
+const TODAY: &str = "rup wu0 ";
+
+#[test]
+fn a_selected_number_can_be_written_in_chinese() {
+    let bytes = dict_bytes();
+    let mut c = with_dates(&bytes);
+    let effects = c.reconvert_selection("金額：", "1234", "元").unwrap();
+    assert_eq!(effects[0], Effect::Reclaim("1234".into()));
+    assert_eq!(preedit(&effects).text(), "1234");
+    let found = list(&effects);
+    assert_eq!(
+        texts(found),
+        [
+            "1234",
+            "壹仟貳佰參拾肆",
+            "一千二百三十四",
+            "1,234",
+            "一二三四",
+            "１２３４"
+        ]
+    );
+    assert_eq!(found.lookup, None);
+    // 直接確定就是原樣；選了才會換。
+    assert_eq!(preedit(&c.key(Key::Enter)).text(), "1234");
+    assert_eq!(texts(list(&c.key(Key::Down)))[1], "壹仟貳佰參拾肆");
+    assert_eq!(preedit(&c.key(Key::Char('2'))).text(), "壹仟貳佰參拾肆");
+    assert_eq!(committed(&c.key(Key::Enter)), "壹仟貳佰參拾肆");
+
+    // 送出後拿回來，現在的排第一個，第二個是原樣。
+    let effects = c.reconvert("金額：壹仟貳佰參拾肆");
+    assert_eq!(
+        texts(list(&effects)),
+        [
+            "壹仟貳佰參拾肆",
+            "1234",
+            "一千二百三十四",
+            "1,234",
+            "一二三四",
+            "１２３４"
+        ]
+    );
+    // 不改了：放回原文。
+    c.key(Key::Esc);
+    assert_eq!(committed(&c.key(Key::Esc)), "壹仟貳佰參拾肆");
+}
+
+#[test]
+fn spaces_selected_with_a_number_are_kept() {
+    let bytes = dict_bytes();
+    let mut c = with_dates(&bytes);
+    // 在 Word 點兩下選數字，後面的空白也會選到。
+    let effects = c.reconvert_selection("", " 1234 ", "").unwrap();
+    assert_eq!(texts(list(&effects))[..2], ["1234", "壹仟貳佰參拾肆"]);
+    c.key(Key::Char('2'));
+    assert_eq!(committed(&c.key(Key::Enter)), " 壹仟貳佰參拾肆 ");
+}
+
+#[test]
+fn a_number_longer_than_a_word_is_one_segment() {
+    let bytes = dict_bytes();
+    let mut c = with_dates(&bytes);
+    let effects = c.reconvert_selection("", "9876543210123", "").unwrap();
+    assert_eq!(preedit(&effects).segments.len(), 1);
+    assert_eq!(
+        texts(list(&effects))[1],
+        "玖兆捌仟柒佰陸拾伍億肆仟參佰貳拾壹萬零壹佰貳拾參"
+    );
+    assert_eq!(preedit(&c.key(Key::Char('4'))).text(), "9,876,543,210,123");
+    // 一次刪掉整個。
+    assert!(preedit(&c.key(Key::Backspace)).is_empty());
+
+    let long = "1".repeat(41);
+    assert_eq!(
+        c.reconvert_selection("", &long, ""),
+        Err(CannotReconvert::TooLong)
+    );
+}
+
+#[test]
+fn a_digit_never_shows_readings() {
+    let bytes = dict_bytes();
+    let mut c = with_dates(&bytes);
+    c.set_reading_lookup(true);
+    let effects = c.reconvert_selection("", "7", "").unwrap();
+    assert_eq!(texts(list(&effects)), ["7", "柒", "七", "７"]);
+    assert_eq!(list(&effects).lookup, None);
+}
+
+#[test]
+fn years_and_dates_convert_between_calendars() {
+    let bytes = dict_bytes();
+    let mut c = with_dates(&bytes);
+    let effects = c.reconvert_selection("成立於", "2026年", "").unwrap();
+    assert_eq!(
+        texts(list(&effects)),
+        ["2026年", "民國115年", "二〇二六年", "貳零貳陸年"]
+    );
+    c.key(Key::Char('2'));
+    assert_eq!(committed(&c.key(Key::Enter)), "民國115年");
+
+    let effects = c.reconvert_selection("成立於", "民國115年", "").unwrap();
+    assert_eq!(texts(list(&effects))[1], "2026年");
+    c.key(Key::Char('2'));
+    assert_eq!(committed(&c.key(Key::Enter)), "2026年");
+
+    let effects = c.reconvert_selection("", "2026/12/25", "").unwrap();
+    assert_eq!(texts(list(&effects))[1], "民國115年12月25日");
+}
+
+#[test]
+fn named_days_offer_their_date_after_the_first_candidate() {
+    let bytes = dict_bytes();
+    let mut c = with_dates(&bytes);
+    press(&mut c, TODAY);
+    assert_eq!(
+        texts(list(&c.key(Key::Down))),
+        [
+            "今天",
+            "2026/12/25",
+            "民國115年12月25日",
+            "115/12/25",
+            "金天",
+            "天"
+        ]
+    );
+    c.key(Key::Char('3'));
+    assert_eq!(committed(&c.key(Key::Enter)), "民國115年12月25日");
+    // 拿回來可以換成別的寫法，也可以換回「今天」。
+    let effects = c.reconvert("民國115年12月25日");
+    assert_eq!(
+        texts(list(&effects))[..4],
+        ["民國115年12月25日", "今天", "2026/12/25", "115/12/25"]
+    );
+    c.key(Key::Esc);
+    c.key(Key::Esc);
+
+    for (keys, date) in [("au/6wu0 ", "2026/12/26"), ("yji6wu0 ", "2026/12/24")] {
+        press(&mut c, keys);
+        assert_eq!(texts(list(&c.key(Key::Down)))[1], date);
+        c.reset();
+    }
+}
+
+#[test]
+fn your_own_phrase_for_today_comes_before_the_dates() {
+    let bytes = dict_bytes();
+    let mut c = with_dates(&bytes);
+    c.set_quick_phrases(Arc::new(QuickPhrases::parse("今天 115/12/25\n")));
+    press(&mut c, TODAY);
+    assert_eq!(
+        texts(list(&c.key(Key::Down)))[..4],
+        ["今天", "115/12/25", "2026/12/25", "民國115年12月25日"]
+    );
+}
+
+#[test]
+fn numbers_and_dates_can_be_turned_off_separately() {
+    let bytes = dict_bytes();
+    let mut c = with_dates(&bytes);
+    c.set_numerals(false);
+    assert_eq!(
+        c.reconvert_selection("", "1234", ""),
+        Err(CannotReconvert::NoChinese)
+    );
+    assert!(c.reconvert_selection("", "2026年", "").is_ok());
+    c.reset();
+
+    c.set_numerals(true);
+    c.set_today(None);
+    assert!(c.reconvert_selection("", "1234", "").is_ok());
+    c.reset();
+    // 和以前一樣，只有「年」可以重新選字。
+    let effects = c.reconvert_selection("", "2026年", "").unwrap();
+    assert_eq!(texts(list(&effects)), ["年"]);
+    c.reset();
+    press(&mut c, TODAY);
+    assert_eq!(
+        texts(list(&c.key(Key::Down))),
+        ["今天", "金天", "天"],
+        "no dates"
+    );
 }

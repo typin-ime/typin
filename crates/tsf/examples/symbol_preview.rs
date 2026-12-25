@@ -1,16 +1,19 @@
 //! 用真的繪圖程式離屏畫出 mockup：符號表（sym-3a 分類層、sym-3b 符號層）與候選窗的
 //! 「別再這樣選」（dont-2a 按之前、2b 按之後、2c 刪除自己加的詞、2d 高對比）、讀音列（look-5a
-//! 一般、5c 翻到上方、5d 深色、5e 高對比、5f 文字 200%）、特殊輸入（feat-4d 表情、4e 快速片語），存成 PNG 給並排比較用（docs/design/mockups/README.md）。
+//! 一般、5c 翻到上方、5d 深色、5e 高對比、5f 文字 200%）、特殊輸入（feat-4a 日期、4b 國字大寫、4c 西元與
+//! 民國年、4d 表情、4e 快速片語），存成 PNG 給並排比較用（docs/design/mockups/README.md）。
 //!
 //! ```text
-//! cargo run -p ime-tsf --example symbol_preview -- <2a|2b|2c|2d|3a|3b|4d|4e|5a|5c|5d|5e|5f> <out.png>
+//! cargo run -p ime-tsf --example symbol_preview -- <2a|2b|2c|2d|3a|3b|4a|4b|4c|4d|4e|5a|5c|5d|5e|5f> <out.png>
 //! ```
 
 #[cfg(windows)]
 fn main() -> windows_core::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(id), Some(out)) = (args.first(), args.get(1)) else {
-        eprintln!("用法：symbol_preview <2a|2b|2c|2d|3a|3b|4d|4e|5a|5c|5d|5e|5f> <out.png>");
+        eprintln!(
+            "用法：symbol_preview <2a|2b|2c|2d|3a|3b|4a|4b|4c|4d|4e|5a|5c|5d|5e|5f> <out.png>"
+        );
         std::process::exit(2);
     };
     preview::run(id, out)
@@ -114,6 +117,66 @@ mod preview {
                     ..base
                 },
                 arrows_list(),
+            ),
+            "4a" => (
+                Board {
+                    size: (960.0, 170.0),
+                    text: ["日期：", "今天", ""],
+                    popup_left: 59.0,
+                    ..base
+                },
+                words_list(
+                    &[
+                        "今天",
+                        "2026/12/25",
+                        "民國115年12月25日",
+                        "115/12/25",
+                        "金天",
+                        "今",
+                        "金",
+                        "斤",
+                        "巾",
+                        "津",
+                        "筋",
+                    ],
+                    0,
+                    None,
+                ),
+            ),
+            "4b" => (
+                Board {
+                    size: (760.0, 170.0),
+                    label: "選取 1234 按 Win＋/",
+                    text: ["金額：", "1234", "元"],
+                    popup_left: 59.0,
+                    ..base
+                },
+                words_list(
+                    &[
+                        "1234",
+                        "壹仟貳佰參拾肆",
+                        "一千二百三十四",
+                        "1,234",
+                        "一二三四",
+                        "１２３４",
+                    ],
+                    0,
+                    None,
+                ),
+            ),
+            "4c" => (
+                Board {
+                    size: (560.0, 170.0),
+                    label: "選取 2026年 按 Win＋/",
+                    text: ["成立於", "2026年", ""],
+                    popup_left: 59.0,
+                    ..base
+                },
+                words_list(
+                    &["2026年", "民國115年", "二〇二六年", "貳零貳陸年"],
+                    0,
+                    None,
+                ),
             ),
             "4d" => (
                 Board {

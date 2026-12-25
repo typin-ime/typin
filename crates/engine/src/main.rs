@@ -145,6 +145,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         move || Switches {
             emoji: options.emoji(),
             quick_phrases: options.quick_phrases(),
+            numerals: options.numerals(),
+            today: options.dates().then(special_input::today).flatten(),
         },
     ));
     let reranker: Arc<dyn ime_core::Reranker> = match args.reranker {

@@ -55,11 +55,9 @@ struct Context<D> {
 }
 
 impl<D: Dictionary> Context<D> {
-    /// 換上現在的表情與快速片語。只在要打開候選窗時呼叫：要讀登錄檔，不必每個鍵都讀。
+    /// 換上現在的特殊輸入。只在要打開候選窗時呼叫：要讀登錄檔，不必每個鍵都讀。
     fn refresh_special_input(&mut self, special: &SpecialInput) {
-        let (emoji, phrases) = special.current();
-        self.composer.set_emoji(emoji);
-        self.composer.set_quick_phrases(phrases);
+        special.apply(&mut self.composer);
     }
 }
 
@@ -374,7 +372,7 @@ fn wire_effect(e: ime_core::Effect) -> proto::Effect {
     }
 }
 
-/// 沒有表情也沒有快速片語。
+/// 特殊輸入全部關著。
 #[cfg(test)]
 fn no_special_input() -> Arc<SpecialInput> {
     Arc::new(SpecialInput::new(

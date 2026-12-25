@@ -12,6 +12,8 @@ These will be in 0.1.0 Beta, the first public release.
 - Phrase packs that can be turned on and off, and import of your own word lists (text or CSV).
 - Emoji and kaomoji from a Chinese word, and a symbol table.
 - Quick phrases that insert a long text.
+- Numbers in Chinese numerals, such as 壹仟貳佰參拾肆, from a selected number.
+- Dates for 今天, 明天 and 昨天, and conversion between Western and Minguo years.
 - Learning from the characters you choose, with a page that shows and deletes what was learned.
 - Correction of slips onto a neighbouring key.
 - Choosing again for text that was already sent.

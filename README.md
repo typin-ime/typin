@@ -102,7 +102,7 @@ cargo run --manifest-path settings/Cargo.toml -- --dict data/base.dict
 
 ### 宿主冒煙測試
 
-`pwsh scripts/smoke.ps1` 安裝開發版、在記事本裡自動打字比對、再移除。參數、失敗時看什麼、怎麼新增宿主，見 [docs/smoke-tests.md](docs/smoke-tests.md)。
+`pwsh scripts/smoke.ps1` 安裝開發版、在 Office、瀏覽器、VS Code 等第一級宿主裡自動打字比對、再移除。參數、失敗時看什麼、怎麼新增宿主，見 [docs/smoke-tests.md](docs/smoke-tests.md)。
 
 ### Fuzzing 與資源閘門
 

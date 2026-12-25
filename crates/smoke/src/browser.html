@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MARKER</title>
+<textarea id="text" rows="4" cols="60" spellcheck="false" autofocus></textarea>
+<p><input id="password" type="password" autocomplete="off"></p>
+<script>
+  // 標題是交回結果的管道：標記、有焦點的欄位、內容（含組字區）。
+  const fields = [document.getElementById("text"), document.getElementById("password")];
+  const publish = () => {
+    const active = document.hasFocus() ? document.activeElement : null;
+    const value = active && "value" in active ? encodeURIComponent(active.value) : "";
+    document.title = `MARKER|${active ? active.id : ""}|${value}|`;
+  };
+  addEventListener("keydown", (e) => {
+    if (e.key !== "F2") return;
+    e.preventDefault();
+    fields.find((f) => f !== document.activeElement).focus();
+  });
+  fields[0].focus();
+  setInterval(publish, 20);
+</script>

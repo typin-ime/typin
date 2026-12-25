@@ -8,14 +8,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Accessibility::{UIA_DocumentControlTypeId, UIA_EditControlTypeId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_DELETE};
-use windows::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
+use crate::app::{exists, is_running, marker};
 use crate::driver::wait_until;
 use crate::host::{Host, Uia, find_window, is_foreground, title};
 use crate::input::{press, press_ctrl, settle};
@@ -40,7 +38,7 @@ pub fn check() -> Result<(), String> {
 }
 
 pub fn open() -> Result<Box<dyn Host>, String> {
-    let stem = format!("bc-smoke-{}", std::process::id());
+    let stem = marker();
     let file = std::env::temp_dir().join(format!("{stem}.txt"));
     std::fs::write(&file, "").map_err(|e| format!("{}: {e}", file.display()))?;
     let uia = Uia::new()?;
@@ -135,31 +133,5 @@ impl Host for Notepad {
             let _ = std::fs::remove_file(&self.file);
         }
         closed
-    }
-}
-
-fn exists(window: HWND) -> bool {
-    // SAFETY: 只查詢。
-    unsafe { IsWindow(Some(window)) }.as_bool()
-}
-
-fn is_running(exe: &str) -> Result<bool, String> {
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: 快照在這個函式裡關閉；結構大小正確。
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-            .map_err(|e| format!("列不出執行中的程式：{e}"))?;
-        let mut found = false;
-        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
-        while more && !found {
-            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
-            found = String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case(exe);
-            more = Process32NextW(snapshot, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(snapshot);
-        Ok(found)
     }
 }

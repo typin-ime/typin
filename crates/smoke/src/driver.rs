@@ -4,11 +4,12 @@ use std::time::{Duration, Instant};
 
 use ime_tsf::candidate::CLASS;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_A, VK_DELETE, VK_RIGHT};
 
-use crate::host::{Host, Uia, class, find_window, is_foreground, process_of};
+use crate::host::{Host, Probe, Uia, class, find_window, is_foreground, process_of};
 use crate::input::{
-    has_chinese, insert_text, press_shift, press_win_slash, settle, steal_foreground, type_keys,
+    has_chinese, insert_text, press, press_ctrl, press_shift, press_win_slash, settle,
+    steal_foreground, type_keys,
 };
 
 /// 等宿主反應的上限。
@@ -28,6 +29,18 @@ pub fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
         }
         settle(Duration::from_millis(30));
     }
+}
+
+/// 按 Ctrl+A、Delete 清空有焦點的欄位；每個鍵之前都用 `is_ready` 確認。
+pub fn delete_all(is_ready: impl Fn() -> bool) -> Result<(), String> {
+    for act in [|| press_ctrl(VK_A), || press(VK_DELETE)] {
+        if !is_ready() {
+            return Err("清空欄位時失去前景或焦點".into());
+        }
+        act();
+        settle(Duration::from_millis(50));
+    }
+    Ok(())
 }
 
 /// 候選窗裡選取中的候選：頁內第幾項、是什麼字。
@@ -59,7 +72,9 @@ impl<'a> Driver<'a> {
         if !ready {
             return Err("宿主拿不到前景".into());
         }
-        self.expect_text("")
+        self.expect_text("")?;
+        // 有的宿主清空時才把游標放好（Excel 要進入儲存格編輯）。
+        self.clear()
     }
 
     /// 打一個字再取消，確認輸入法在宿主裡真的接手了按鍵，後面的失敗才不會是還沒準備好。
@@ -110,13 +125,19 @@ impl<'a> Driver<'a> {
         self.host.text()
     }
 
-    /// 等宿主裡出現中文，回傳全文。按鍵沒被輸入法接手時會是英數，等不到。
+    /// 等宿主裡出現中文，回傳全文。按鍵沒被輸入法接手時會是英數，等不到。讀不到組字區的宿主
+    /// 只確認按鍵沒有漏進去，回傳空字串。
     pub fn composing(&self) -> Result<String, String> {
         self.composing_after("")
     }
 
     /// 同 [`Self::composing`]，但宿主裡已經有 `before` 了：只看、也只回傳它後面的文字。
     pub fn composing_after(&self, before: &str) -> Result<String, String> {
+        if !self.host.traits().shows_composition {
+            self.expect_text(before)
+                .map_err(|e| format!("按鍵沒有被輸入法接手：{e}"))?;
+            return Ok(String::new());
+        }
         let mut last = Ok(String::new());
         let ok = wait_until(TIMEOUT, || {
             last = self
@@ -130,6 +151,15 @@ impl<'a> Driver<'a> {
         } else {
             Err(format!("預期組字區有中文，實際是 {text:?}"))
         }
+    }
+
+    /// 組字區要是 `composition`，它前面沒有別的字。
+    pub fn expect_composition(&self, composition: &str) -> Result<(), String> {
+        self.expect_text(if self.host.traits().shows_composition {
+            composition
+        } else {
+            ""
+        })
     }
 
     /// 宿主裡的全文要變成 `expected`，而且不再改變。
@@ -149,17 +179,41 @@ impl<'a> Driver<'a> {
         Err(format!("預期 {expected:?}，實際 {:?}", last?))
     }
 
-    /// 按 Enter 送出，確認文字是 `expected`。接著按 Esc：沒真的送出的話，組字區會被清掉。
+    /// 按 Enter 送出，確認文字是 `expected`，而且真的不在組字了。
     pub fn commit(&self, expected: &str) -> Result<(), String> {
         self.keys("{enter}")?;
         self.expect_text(expected)?;
-        self.keys("{esc}")?;
-        self.expect_text(expected)
-            .map_err(|e| format!("按 Enter 之後仍在組字，Esc 把它清掉了：{e}"))
+        match self.host.traits().probe {
+            Probe::Esc => {
+                self.keys("{esc}")?;
+                self.expect_text(expected)
+                    .map_err(|e| format!("按 Enter 之後仍在組字，Esc 把它清掉了：{e}"))
+            }
+            Probe::Down => {
+                self.keys("{down}")?;
+                settle(QUIET);
+                if self.candidate_window().is_some() {
+                    return Err("按 Enter 之後仍在組字，↓ 打開了候選窗".into());
+                }
+                self.expect_text(expected)
+            }
+            Probe::Nothing => Ok(()),
+        }
+    }
+
+    pub fn focus_password(&self, on: bool) -> Result<(), String> {
+        self.host.focus_password(on)?;
+        settle(QUIET);
+        Ok(())
+    }
+
+    pub fn clear(&self) -> Result<(), String> {
+        self.host.clear()?;
+        self.expect_text("")
     }
 
     fn candidate_window(&self) -> Option<HWND> {
-        let pid = process_of(self.host.window());
+        let pid = self.host.process();
         // SAFETY: 以 NUL 結尾的常數字串。
         let candidate = unsafe { CLASS.to_string() }.unwrap_or_default();
         find_window(|w| process_of(w) == pid && class(w) == candidate)
@@ -193,9 +247,13 @@ impl<'a> Driver<'a> {
 
     /// 回到空白文件：關候選窗、清組字區、清空文字。
     pub fn reset(&self) -> Result<(), String> {
-        self.keys("{esc}{esc}")?;
-        self.host.clear()?;
-        self.expect_text("")
+        // 組字時全選只選組字區，兩輪才會連已經送出的一起清掉。
+        self.keys(if self.host.traits().probe == Probe::Esc {
+            "{esc}{esc}"
+        } else {
+            "{selectall}{back}{selectall}{back}"
+        })?;
+        self.clear()
     }
 }
 

@@ -1,8 +1,8 @@
 # 宿主冒煙測試（Seam C，ADR 0013）：安裝開發版輸入法，在真的宿主程式裡打字比對，再移除。
 #
-#   pwsh scripts/smoke.ps1                  # 建置、安裝、測全部宿主、移除（跳兩次 UAC）
+#   pwsh scripts/smoke.ps1                  # 建置、安裝、測全部宿主、移除（跳三次 UAC）
 #   pwsh scripts/smoke.ps1 -KeepInstalled   # 測完留著開發版輸入法
-#   pwsh scripts/smoke.ps1 -SkipInstall     # 直接測已安裝的版本，不安裝也不移除（不跳 UAC）
+#   pwsh scripts/smoke.ps1 -SkipInstall     # 直接測已安裝的版本，不安裝也不移除（只有 admin 宿主跳 UAC）
 #   pwsh scripts/smoke.ps1 -HostName notepad
 #
 # 執行期間會模擬按鍵，別操作電腦。說明與新增宿主的方法：docs/smoke-tests.md

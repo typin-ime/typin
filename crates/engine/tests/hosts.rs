@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ime_core::{DictBuilder, Syllable, Variant};
-use ime_tsf::{CLSID, DllGetClassObject};
+use ime_tsf::{CLSID, DllGetClassObject, mode};
 use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, GENERIC_ALL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IClassFactory,
@@ -26,15 +26,16 @@ use windows::Win32::System::StationsAndDesktops::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_2, VK_A, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN,
-    VK_SPACE,
+    VK_S, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_ThreadMgr, GUID_COMPARTMENT_TRANSITORYEXTENSION_PARENT, IEnumTfDocumentMgrs,
-    IEnumTfFunctionProviders, ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession,
-    ITfEditSession_Impl, ITfFnReconversion, ITfFunctionProvider, ITfKeyEventSink, ITfKeystrokeMgr,
-    ITfKeystrokeMgr_Impl, ITfRange, ITfSource, ITfSource_Impl, ITfTextInputProcessorEx,
-    ITfThreadMgr, ITfThreadMgr_Impl, TF_ANCHOR_END, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
-    TF_DEFAULT_SELECTION, TF_ES_READWRITE, TF_ES_SYNC, TF_PRESERVEDKEY, TF_SELECTION,
+    CLSID_TF_ThreadMgr, GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED,
+    GUID_COMPARTMENT_TRANSITORYEXTENSION_PARENT, IEnumTfDocumentMgrs, IEnumTfFunctionProviders,
+    ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl,
+    ITfFnReconversion, ITfFunctionProvider, ITfKeyEventSink, ITfKeystrokeMgr, ITfKeystrokeMgr_Impl,
+    ITfRange, ITfSource, ITfSource_Impl, ITfTextInputProcessorEx, ITfThreadMgr, ITfThreadMgr_Impl,
+    TF_ANCHOR_END, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION, TF_ES_READWRITE,
+    TF_ES_SYNC, TF_PRESERVEDKEY, TF_SELECTION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GetWindowTextW, MSG, PM_REMOVE, PeekMessageW,
@@ -473,6 +474,7 @@ fn the_composition_works_in_both_kinds_of_hosts() {
     ime_protocol::client::use_pipe_for_tests(engine.pipe.clone());
     on_hidden_desktop(rewrites_in_place);
     on_hidden_desktop(selects_only_the_composition);
+    on_hidden_desktop(stays_out_of_disabled_documents);
     on_hidden_desktop(moves_the_text_into_the_composition);
     drop(engine);
     let _ = std::fs::remove_file(dict);
@@ -531,6 +533,34 @@ fn moves_the_text_into_the_composition() {
     host.reconvert();
     assert!(!host.press(VK_ESCAPE), "不該開始組字");
     assert_eq!(host.text(), "他說你是場的ok");
+}
+
+/// 宿主要求停用輸入法的文件（Chrome 的密碼欄位只這樣表示，不報 InputScope）：按鍵與重新轉換都
+/// 不接手，解除後恢復。
+fn stays_out_of_disabled_documents() {
+    for guid in [
+        GUID_COMPARTMENT_KEYBOARD_DISABLED,
+        GUID_COMPARTMENT_EMPTYCONTEXT,
+    ] {
+        let host = Host::native("是");
+        let compartments: ITfCompartmentMgr = host.context().cast().unwrap();
+        // SAFETY: 介面指標有效；GUID 是常數。
+        let disabled = unsafe { compartments.GetCompartment(&guid) }.unwrap();
+        mode::write_i32(&disabled, host.client_id, 1);
+        assert!(!host.press(VK_S), "{guid:?}");
+        let mut shift = [0; 256];
+        shift[usize::from(VK_SHIFT.0)] = 0x80;
+        assert!(
+            !host.press_with(&shift, VK_SPACE),
+            "密碼裡的空格不能變成切換全半形：{guid:?}"
+        );
+        host.select(0, 1);
+        host.reconvert();
+        assert!(!host.press(VK_ESCAPE), "不該開始組字：{guid:?}");
+
+        mode::write_i32(&disabled, host.client_id, 0);
+        assert!(host.press(VK_S), "{guid:?}");
+    }
 }
 
 /// Ctrl+A 只選取組字區，不碰文件裡的其他文字；沒有組字時交給宿主。

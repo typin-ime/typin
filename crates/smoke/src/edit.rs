@@ -4,7 +4,7 @@
 //! 視窗標題交回來：組字中的文字不一定在 `EDIT` 裡，只有開視窗的那條執行緒問得到。
 
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -13,15 +13,16 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostMessageW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_PASSWORD, GetMessageW, MSG, PostMessageW,
     PostQuitMessage, RegisterClassW, SMTO_ABORTIFHUNG, SW_SHOW, SendMessageTimeoutW, SendMessageW,
-    SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_SETFOCUS, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE,
+    WM_DESTROY, WM_SETFOCUS, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows_core::{HSTRING, w};
 
+use crate::app::is_elevated;
 use crate::driver::wait_until;
-use crate::host::{Host, find_window, is_foreground, process_of, title};
+use crate::host::{Host, Traits, find_window, is_foreground, process_of, title};
 
 /// 開這個視窗的子命令。
 pub const COMMAND: &str = "edit-host";
@@ -29,6 +30,8 @@ pub const COMMAND: &str = "edit-host";
 const PUBLISH: u32 = WM_APP + 1;
 /// 要視窗清空欄位。
 const CLEAR: u32 = WM_APP + 2;
+/// 要視窗把焦點移到密碼欄位（WPARAM 是 1）或文字欄位（0）。
+const FOCUS: u32 = WM_APP + 3;
 const EM_GETSEL: u32 = 0xB0;
 
 struct Edit {
@@ -44,6 +47,14 @@ impl Drop for Process {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// 提權的版本：引擎與 `ime-smoke` 要是一般權限，才測得到跨權限連線。
+pub fn check_elevated() -> Result<(), String> {
+    if is_elevated()? {
+        return Err("要用一般權限的視窗執行，admin 宿主會自己跳 UAC。".into());
+    }
+    Ok(())
 }
 
 pub fn check() -> Result<(), String> {
@@ -65,13 +76,13 @@ pub fn open() -> Result<Box<dyn Host>, String> {
 }
 
 impl Edit {
-    fn ask(&self, message: u32) -> Result<(), String> {
+    fn ask(&self, message: u32, argument: usize) -> Result<(), String> {
         // SAFETY: 只送訊息給自己開的視窗。
         let answered = unsafe {
             SendMessageTimeoutW(
                 self.window,
                 message,
-                WPARAM(0),
+                WPARAM(argument),
                 LPARAM(0),
                 SMTO_ABORTIFHUNG,
                 2000,
@@ -96,12 +107,23 @@ impl Host for Edit {
     }
 
     fn text(&self) -> Result<String, String> {
-        self.ask(PUBLISH)?;
+        self.ask(PUBLISH, 0)?;
         Ok(title(self.window))
     }
 
     fn clear(&self) -> Result<(), String> {
-        self.ask(CLEAR)
+        self.ask(CLEAR, 0)
+    }
+
+    fn traits(&self) -> Traits {
+        Traits {
+            password: true,
+            ..Traits::default()
+        }
+    }
+
+    fn focus_password(&self, on: bool) -> Result<(), String> {
+        self.ask(FOCUS, on.into())
     }
 
     fn close(mut self: Box<Self>) -> Result<(), String> {
@@ -119,11 +141,13 @@ impl Host for Edit {
     }
 }
 
-/// 視窗裡的 `EDIT`。
-static FIELD: AtomicIsize = AtomicIsize::new(0);
+/// 視窗裡的兩個 `EDIT`：文字欄位、密碼欄位。
+static FIELDS: [AtomicIsize; 2] = [const { AtomicIsize::new(0) }; 2];
+/// 用的是 [`FIELDS`] 裡的哪一個。
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 fn field() -> HWND {
-    HWND(FIELD.load(Ordering::Relaxed) as *mut _)
+    HWND(FIELDS[ACTIVE.load(Ordering::Relaxed)].load(Ordering::Relaxed) as *mut _)
 }
 
 /// 子程序的本體：開視窗、處理訊息，直到視窗關掉。
@@ -151,22 +175,24 @@ pub fn serve() -> Result<(), String> {
             None,
         )
         .map_err(|e| e.to_string())?;
-        let field = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("EDIT"),
-            w!(""),
-            WS_CHILD | WS_VISIBLE | WS_BORDER,
-            10,
-            10,
-            860,
-            40,
-            Some(window),
-            None,
-            None,
-            None,
-        )
-        .map_err(|e| e.to_string())?;
-        FIELD.store(field.0 as isize, Ordering::Relaxed);
+        for (i, style) in [0, ES_PASSWORD as u32].into_iter().enumerate() {
+            let field = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("EDIT"),
+                w!(""),
+                WS_CHILD | WS_VISIBLE | WS_BORDER | WINDOW_STYLE(style),
+                10,
+                10 + 50 * i as i32,
+                860,
+                40,
+                Some(window),
+                None,
+                None,
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+            FIELDS[i].store(field.0 as isize, Ordering::Relaxed);
+        }
         // 欄位建好才顯示：測試一看到視窗就會開始用。
         let _ = ShowWindow(window, SW_SHOW);
         let mut msg = MSG::default();
@@ -190,6 +216,10 @@ extern "system" fn window_proc(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
             CLEAR => {
                 let _ = SetWindowTextW(field(), w!(""));
+            }
+            FOCUS => {
+                ACTIVE.store(w.0, Ordering::Relaxed);
+                let _ = SetFocus(Some(field()));
             }
             WM_DESTROY => PostQuitMessage(0),
             _ => return DefWindowProcW(window, msg, w, l),

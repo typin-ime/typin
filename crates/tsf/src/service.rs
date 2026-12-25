@@ -117,6 +117,9 @@ struct State {
     reading_lookup: bool,
     /// 焦點是否在密碼欄位（強制半形英文，離開後還原原本模式）。
     password: bool,
+    /// 宿主要求在有焦點的文件裡停用輸入法（見 [`mode::keyboard_disabled`]）：按鍵都不接手，
+    /// 但仍然可以切換模式。
+    keyboard_disabled: bool,
     /// 所有程式共用的模式 compartment 與它的變動通知訂閱。
     compartment: Option<CompartmentSlot>,
     /// 所有程式共用的全半形 compartment 與它的變動通知訂閱。
@@ -197,6 +200,7 @@ impl TextService {
                 shortcuts: UserShortcuts::default(),
                 reading_lookup: false,
                 password: false,
+                keyboard_disabled: false,
                 compartment: None,
                 fullwidth_compartment: None,
                 indicator: None,
@@ -493,18 +497,18 @@ impl ITfFunction_Impl for TextService_Impl {
 }
 
 impl ITfFnReconversion_Impl for TextService_Impl {
-    /// 密碼欄位以外都答應；有沒有字可以轉由 `Reconvert` 判斷，沒有時會告訴使用者。
+    /// 密碼欄位與停用輸入法的文件以外都答應；有沒有字可以轉由 `Reconvert` 判斷，沒有時會告訴使用者。
     fn QueryRange(
         &self,
         range: Ref<ITfRange>,
         new_range: OutRef<ITfRange>,
         convertable: *mut BOOL,
     ) -> Result<()> {
-        let password = with(&self.state, |s| s.password)?;
+        let blocked = with(&self.state, |s| s.password || s.keyboard_disabled)?;
         // SAFETY: TSF 給的指標；`convertable` 可以是空的。
         unsafe {
             if let Some(convertable) = convertable.as_mut() {
-                *convertable = (!password).into();
+                *convertable = (!blocked).into();
             }
             new_range.write(range.as_ref().map(|r| r.Clone()).transpose()?)
         }
@@ -748,6 +752,9 @@ impl TextService_Impl {
                 return KeyAction::PassThrough;
             }
             s.tap.key_down(vk, chorded(m));
+            if s.keyboard_disabled {
+                return KeyAction::PassThrough;
+            }
             if is_fullwidth_toggle(vk, m) {
                 return KeyAction::ToggleFullwidth;
             }
@@ -801,9 +808,11 @@ impl TextService_Impl {
     }
 
     /// 重新轉換：把選取的文字放回組字區，沒有選取時是游標前剛送出的那一段；不能轉就浮出小膠囊
-    /// 說明原因。`given` 是宿主指定的範圍。正在組字或在密碼欄位時不做事。
+    /// 說明原因。`given` 是宿主指定的範圍。正在組字、在密碼欄位或宿主停用了輸入法時不做事。
     fn reconvert(&self, context: Option<ITfContext>, given: Option<ITfRange>) {
-        let Ok((client_id, false)) = with(&self.state, |s| (s.client_id, s.password)) else {
+        let Ok((client_id, false)) = with(&self.state, |s| {
+            (s.client_id, s.password || s.keyboard_disabled)
+        }) else {
             return;
         };
         if !with(&self.composition, |c| c.is_none()).unwrap_or(false) {
@@ -982,8 +991,10 @@ impl TextService_Impl {
         self.refresh_indicator();
     }
 
-    /// 更新密碼欄位狀態與工作列指示器。先查 Win32 視窗樣式，再視需要透過唯讀編輯工作階段查 InputScope。
+    /// 更新密碼欄位狀態、宿主是否停用輸入法與工作列指示器。先查 Win32 視窗樣式，再視需要透過唯讀編輯工作階段查 InputScope。
     fn check_password(&self, context: Option<ITfContext>, sync: bool) {
+        let disabled = context.as_ref().is_some_and(mode::keyboard_disabled);
+        let _ = with(&self.state, |s| s.keyboard_disabled = disabled);
         if password::from_focused_hwnd() {
             self.set_password(true);
             return;

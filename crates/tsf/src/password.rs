@@ -1,10 +1,12 @@
 //! 偵測焦點是否在密碼欄位。
 //!
 //! 兩種來源互補：
-//! - 現代程式（瀏覽器、Electron、UWP、WPF、Office）透過 TSF 的 `GUID_PROP_INPUTSCOPE`
+//! - 現代程式（Firefox、UWP、WPF、Office）透過 TSF 的 `GUID_PROP_INPUTSCOPE`
 //!   宣告 `IS_PASSWORD` 或 PIN 類別。
 //! - 傳統 Win32 Edit / RichEdit 密碼欄位不一定帶 InputScope，改查視窗樣式 `ES_PASSWORD`
 //!   與 `EM_GETPASSWORDCHAR`。
+//!
+//! Chrome 與 Electron 的密碼欄位兩種都沒有，只要求停用輸入法，見 `mode::keyboard_disabled`。
 
 use std::mem::ManuallyDrop;
 

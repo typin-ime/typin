@@ -8,8 +8,9 @@
 
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::TextServices::{
+    GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED,
     GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-    ITfCompartment, ITfCompartmentMgr, ITfThreadMgr, TF_CONVERSIONMODE_ALPHANUMERIC,
+    ITfCompartment, ITfCompartmentMgr, ITfContext, ITfThreadMgr, TF_CONVERSIONMODE_ALPHANUMERIC,
     TF_CONVERSIONMODE_FULLSHAPE, TF_CONVERSIONMODE_NATIVE, TF_CONVERSIONMODE_SYMBOL,
 };
 use windows_core::{GUID, Interface};
@@ -37,6 +38,21 @@ pub fn thread_compartment(thread_mgr: &ITfThreadMgr, guid: &GUID) -> Option<ITfC
     let mgr: ITfCompartmentMgr = thread_mgr.cast().ok()?;
     // SAFETY: 介面指標有效；GUID 是常數。
     unsafe { mgr.GetCompartment(guid).ok() }
+}
+
+/// 宿主要求輸入法在 `context` 裡停用。Chrome 與 Electron 的密碼欄位只這樣表示，沒有
+/// InputScope；沒有文字欄位取得焦點時也是這樣，所以不能當成一定是密碼欄位。
+pub fn keyboard_disabled(context: &ITfContext) -> bool {
+    let Ok(mgr) = context.cast::<ITfCompartmentMgr>() else {
+        return false;
+    };
+    [
+        GUID_COMPARTMENT_KEYBOARD_DISABLED,
+        GUID_COMPARTMENT_EMPTYCONTEXT,
+    ]
+    .iter()
+    // SAFETY: 介面指標有效；GUID 是常數。
+    .any(|guid| unsafe { mgr.GetCompartment(guid) }.is_ok_and(|c| read(&c)))
 }
 
 /// 讀出 VT_I4 整數值；未設定（VT_EMPTY）或讀取失敗回傳 `None`。

@@ -10,6 +10,12 @@
 //! 執行期間會模擬按鍵，別操作電腦；測試視窗一失去前景就停止按鍵。
 
 #[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod browser;
+#[cfg(windows)]
+mod console;
+#[cfg(windows)]
 mod driver;
 #[cfg(windows)]
 mod edit;
@@ -25,12 +31,18 @@ mod input;
 #[cfg(windows)]
 mod notepad;
 #[cfg(windows)]
+mod office;
+#[cfg(windows)]
 mod scenarios;
 #[cfg(windows)]
 mod screenshot;
 #[cfg(windows)]
+mod shell;
+#[cfg(windows)]
 #[path = "../../tsf/examples/support/engine.rs"]
 mod stop_engine;
+#[cfg(windows)]
+mod vscode;
 
 #[cfg(not(windows))]
 fn main() {
@@ -42,9 +54,15 @@ fn main() {
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
 
-    // `edit` 宿主的視窗程序，由我們自己啟動。
-    if std::env::args().nth(1).as_deref() == Some(edit::COMMAND) {
-        return match edit::serve() {
+    // `edit` 與 `terminal` 宿主裡的程序，由我們自己啟動。
+    let mut args = std::env::args().skip(1);
+    let served = match args.next().as_deref() {
+        Some(edit::COMMAND) => Some(edit::serve()),
+        Some(console::COMMAND) => Some(console::serve(&args.next().unwrap_or_default())),
+        _ => None,
+    };
+    if let Some(result) = served {
+        return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("ime-smoke: {e}");
@@ -72,6 +90,7 @@ mod cli {
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
     };
 
+    use crate::app::is_elevated;
     use crate::driver::Driver;
     use crate::engine::Engine;
     use crate::host::{HOSTS, Host, HostKind};
@@ -88,7 +107,17 @@ mod cli {
             engine: PathBuf,
             out: PathBuf,
         },
+        /// 以系統管理員身分執行的那一半，由 `run` 自己啟動：引擎已經開好，只跑情境。
+        Elevated {
+            hosts: Vec<&'static HostKind>,
+            out: PathBuf,
+        },
     }
+
+    /// 重新以系統管理員身分啟動自己時用的子命令。
+    const ELEVATED: &str = "elevated";
+    /// 提權的那一半全部通過時，報告的最後一行。只看結束碼的話，拿不到時會誤當成功。
+    const PASSED: &str = "passed";
 
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
         let command = args.next().unwrap_or_default();
@@ -112,6 +141,10 @@ mod cli {
                 engine: engine.ok_or("要用 --engine 指定 ime-engine.exe")?,
                 out: out.ok_or("要用 --out 指定輸出資料夾")?,
             }),
+            ELEVATED => Ok(Command::Elevated {
+                hosts,
+                out: out.ok_or("要用 --out 指定輸出資料夾")?,
+            }),
             _ => Err("用法：ime-smoke check|run，見 docs/smoke-tests.md".into()),
         }
     }
@@ -133,15 +166,44 @@ mod cli {
                 Ok(true)
             }
             Command::Run { hosts, engine, out } => run(&hosts, &engine, &out),
+            Command::Elevated { hosts, out } => {
+                prepare_process();
+                if !is_elevated()? {
+                    return Err("沒有取得系統管理員權限".into());
+                }
+                let mut passed = true;
+                for kind in hosts {
+                    let mut report = Report::new(kind, &out);
+                    open_and_run(kind, None, &mut report);
+                    passed &= report.failures == 0;
+                    if report.failures == 0 {
+                        report.lines.push(PASSED.into());
+                    }
+                    // 最後才寫：檔案不在就表示中途當掉了。
+                    std::fs::write(elevated_report(&out, kind), report.lines.join("\n"))
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(passed)
+            }
         }
     }
 
-    fn run(hosts: &[&HostKind], engine: &Path, out: &Path) -> Result<bool, String> {
+    fn elevated_report(out: &Path, kind: &HostKind) -> PathBuf {
+        out.join(format!("{}-report.txt", kind.name))
+    }
+
+    fn prepare_process() {
         // SAFETY: 沒有前置條件；在建立任何視窗之前呼叫。座標要是實際像素，截圖才對得準。
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
+    }
+
+    fn run(hosts: &[&HostKind], engine: &Path, out: &Path) -> Result<bool, String> {
+        prepare_process();
+        // 提權的程序工作目錄不同，路徑要是絕對的。
+        let out = &std::path::absolute(out).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
         let failures: usize = hosts.iter().map(|h| run_host(h, engine, out)).sum();
 
@@ -160,17 +222,33 @@ mod cli {
         host: &'static str,
         out: &'a Path,
         failures: usize,
+        /// 印過的每一行；提權的程序靠它把結果交回來。
+        lines: Vec<String>,
     }
 
-    impl Report<'_> {
+    impl<'a> Report<'a> {
+        fn new(kind: &HostKind, out: &'a Path) -> Self {
+            Self {
+                host: kind.name,
+                out,
+                failures: 0,
+                lines: Vec::new(),
+            }
+        }
+
+        fn say(&mut self, line: String) {
+            println!("{line}");
+            self.lines.push(line);
+        }
+
         /// 記錄並回傳是否成功。`window` 是要截圖的視窗，沒有就截整個螢幕。
         fn check(&mut self, step: &str, result: Result<(), String>, window: Option<HWND>) -> bool {
             let Err(error) = result else { return true };
             self.failures += 1;
-            println!("  ✗ {step}：{error}");
+            self.say(format!("  ✗ {step}：{error}"));
             let path = self.out.join(format!("{}-{step}.png", self.host));
             if let Err(e) = screenshot::save(window, &path) {
-                println!("    截圖失敗：{e}");
+                self.say(format!("    截圖失敗：{e}"));
             }
             false
         }
@@ -179,28 +257,74 @@ mod cli {
     /// 在一個宿主裡跑全部情境，回傳失敗數。
     fn run_host(kind: &HostKind, engine: &Path, out: &Path) -> usize {
         println!("{}", kind.name);
-        let mut report = Report {
-            host: kind.name,
-            out,
-            failures: 0,
-        };
-        let opened = (kind.check)()
-            .and_then(|()| Engine::start(engine, out, kind.name))
-            .and_then(|engine| Ok((engine, (kind.open)()?)));
-        let (mut engine, host) = match opened {
-            Ok(opened) => opened,
+        let mut report = Report::new(kind, out);
+        let started = (kind.check)().and_then(|()| Engine::start(engine, out, kind.name));
+        let mut engine = match started {
+            Ok(engine) => engine,
             Err(e) => {
                 report.check("開啟", Err(e), None);
                 return report.failures;
             }
         };
-        run_scenarios(host.as_ref(), &mut engine, &mut report);
-        report.check("關閉", host.close(), None);
+        if kind.elevated {
+            // 引擎留在一般權限，只有宿主與按鍵提權：這才是平常的樣子，也才測得到跨權限連線。
+            report.check("以系統管理員身分執行", run_elevated(kind, out), None);
+            report.check("引擎", engine.check(), None);
+        } else {
+            open_and_run(kind, Some(&mut engine), &mut report);
+        }
         report.failures
     }
 
+    /// 開宿主、跑全部情境、關掉。
+    fn open_and_run(kind: &HostKind, engine: Option<&mut Engine>, report: &mut Report) {
+        match (kind.open)() {
+            Ok(host) => {
+                run_scenarios(host.as_ref(), engine, report);
+                report.check("關閉", host.close(), None);
+            }
+            Err(e) => {
+                report.check("開啟", Err(e), None);
+            }
+        }
+    }
+
+    /// 跳 UAC，以系統管理員身分重新啟動自己來跑 `kind`。一般權限的程式不能對提權的視窗送按鍵。
+    fn run_elevated(kind: &HostKind, out: &Path) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        println!("  （要按 UAC 的「是」）");
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "$ErrorActionPreference = 'Stop'; \
+                 $p = Start-Process $env:SMOKE_EXE -Verb RunAs -WindowStyle Hidden -Wait -PassThru \
+                 -ArgumentList $env:SMOKE_ARGS; exit $p.ExitCode",
+            ])
+            .env("SMOKE_EXE", exe)
+            .env(
+                "SMOKE_ARGS",
+                format!(
+                    "{ELEVATED} --host {} --out \"{}\"",
+                    kind.name,
+                    out.display()
+                ),
+            )
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| e.to_string())?;
+        let lines = std::fs::read_to_string(elevated_report(out, kind))
+            .map_err(|_| "沒有結果：UAC 沒有按「是」，或程式中途當掉".to_string())?;
+        if let Some(lines) = lines.strip_suffix(PASSED) {
+            println!("{}", lines.trim_end());
+            return Ok(());
+        }
+        println!("{lines}");
+        Err("上面的情境有失敗".into())
+    }
+
     /// 返回時已還原使用者原本的輸入法。
-    fn run_scenarios(host: &dyn Host, engine: &mut Engine, report: &mut Report) {
+    fn run_scenarios(host: &dyn Host, mut engine: Option<&mut Engine>, report: &mut Report) {
         let window = Some(host.window());
         let driver = Driver::new(host);
         if !report.check("取得焦點", driver.focus(), window) {
@@ -217,10 +341,16 @@ mod cli {
             return;
         }
         for s in SCENARIOS {
-            if report.check(s.name, (s.run)(&driver), window) {
-                println!("  ✓ {}", s.name);
+            if !(s.applies)(host.traits()) {
+                report.say(format!("  - {}（這個宿主不適用）", s.name));
+                continue;
             }
-            let after = driver.reset().and_then(|()| engine.check());
+            if report.check(s.name, (s.run)(&driver), window) {
+                report.say(format!("  ✓ {}", s.name));
+            }
+            let after = driver
+                .reset()
+                .and_then(|()| engine.as_mut().map_or(Ok(()), |e| e.check()));
             if !report.check(&format!("{}之後", s.name), after, window) {
                 return;
             }

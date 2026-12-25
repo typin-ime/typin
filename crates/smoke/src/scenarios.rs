@@ -1,37 +1,51 @@
 //! 每個宿主都要通過的情境。預期文字依 `data/base.dict` 的首選，使用者詞庫是空的。
 
 use crate::driver::Driver;
+use crate::host::Traits;
 
 pub struct Scenario {
     /// 也用在截圖檔名。
     pub name: &'static str,
+    /// 這種宿主要不要測。
+    pub applies: fn(Traits) -> bool,
     pub run: fn(&Driver) -> Result<(), String>,
 }
 
 pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "整句送出",
+        applies: |_| true,
         run: commits_a_sentence,
     },
     Scenario {
         name: "候選窗選字",
+        applies: |_| true,
         run: picks_a_candidate,
     },
     Scenario {
         name: "Esc 不送出",
+        applies: |_| true,
         run: esc_discards,
     },
     Scenario {
         name: "空白與全選",
+        applies: |_| true,
         run: spaces_and_select_all,
     },
     Scenario {
         name: "重新轉換",
+        applies: |host| host.reconverts,
         run: reconverts_the_last_sent_text,
     },
     Scenario {
         name: "重新轉換選取的文字",
+        applies: |host| host.reconverts,
         run: reconverts_text_from_elsewhere,
+    },
+    Scenario {
+        name: "密碼欄位不組字",
+        applies: |host| host.password,
+        run: passwords_are_typed_as_is,
     },
 ];
 
@@ -43,9 +57,9 @@ fn commits_a_sentence(d: &Driver) -> Result<(), String> {
 /// 開候選窗、選第二個候選。哪個字排第二看詞庫，所以從候選窗讀，不寫死。
 fn picks_a_candidate(d: &Driver) -> Result<(), String> {
     d.keys("cl3")?;
-    let first = d.composing()?;
+    d.composing()?;
     d.keys("{down}")?;
-    d.selected(1)?;
+    let first = d.selected(1)?.text;
     d.keys("{right}")?;
     let second = d.selected(2)?.text;
     if second == first {
@@ -113,6 +127,19 @@ fn reconverts_text_from_elsewhere(d: &Driver) -> Result<(), String> {
     d.expect_text(&changed)
 }
 
+/// 密碼欄位拿到的是按鍵原本的字元；回到一般欄位又能打中文。
+fn passwords_are_typed_as_is(d: &Driver) -> Result<(), String> {
+    d.focus_password(true)?;
+    d.keys("su3cl3")?;
+    let typed = d.expect_text("su3cl3");
+    // 沒通過也要離開，下一個情境才不會打進密碼欄位。
+    let cleared = d.clear();
+    d.focus_password(false)?;
+    typed.and(cleared)?;
+    d.keys("su3cl3")?;
+    d.commit("你好")
+}
+
 fn esc_discards(d: &Driver) -> Result<(), String> {
     d.keys("su3cl3")?;
     d.composing()?;
@@ -123,9 +150,9 @@ fn esc_discards(d: &Driver) -> Result<(), String> {
 /// 組字中的空白鍵插入空格；Ctrl+A 之後打字取代、Backspace 全部刪掉，都不碰已經送出的字。
 fn spaces_and_select_all(d: &Driver) -> Result<(), String> {
     d.keys("su3cl3 su3cl3")?;
-    d.expect_text("你好 你好")?;
+    d.expect_composition("你好 你好")?;
     d.keys("{selectall}cl3")?;
-    d.expect_text("好")?;
+    d.expect_composition("好")?;
     d.commit("好")?;
     d.keys("su3cl3{selectall}{back}")?;
     d.expect_text("好")

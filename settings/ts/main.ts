@@ -31,11 +31,15 @@ function rowCard(row: Row, options: Options) {
 const sections = (page: Page, options: Options) =>
   page.sections.flatMap((s) => [s.title ? h("h2", {}, s.title) : null, ...s.rows.map((r) => rowCard(r, options))]);
 
+/** 目前的選項；搜尋結果的說明也要寫出現在的快捷鍵。 */
+let known: Options | undefined;
+
 async function draw(page: Page) {
   if (page.id === "lexicon") return packsPage(content);
   if (page.id === "learned") return learnedPage(content);
   if (page.id === "about") return aboutPage(content);
   const options = await api.options();
+  known = options;
   content.replaceChildren(h("section", {}, h("h1", {}, page.title), ...sections(page, options)));
   // 說明裡提到的快捷鍵改了，就跟著換。
   content.firstElementChild!.addEventListener(changedEvent, () => {
@@ -91,7 +95,7 @@ setUpSearch((page, row) => {
     pendingRow = row.id;
     location.hash = page.id;
   }
-});
+}, (row) => (known ? withKeys(row.description, known) : row.description));
 
 if (!location.hash) history.replaceState(null, "", `#${pages[0]!.id}`);
 void navigate();

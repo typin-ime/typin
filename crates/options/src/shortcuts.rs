@@ -28,6 +28,28 @@ impl Function {
         Self::AddPhrase,
         Self::Symbols,
     ];
+
+    /// 設定介面列出的選擇，第一個是預設。任意搭配都不會撞在一起。登錄值可以是其他能用的鍵。
+    pub fn choices(self) -> &'static [&'static str] {
+        match self {
+            Self::Reconvert => &[
+                "win+/",
+                "ctrl+alt+/",
+                "ctrl+alt+r",
+                "ctrl+alt+backspace",
+                "ctrl+shift+backspace",
+            ],
+            Self::Reject => &[
+                "shift+delete",
+                "ctrl+delete",
+                "shift+backspace",
+                "ctrl+backspace",
+                "f9",
+            ],
+            Self::AddPhrase => &["ctrl", "alt", "ctrl+shift", "ctrl+alt"],
+            Self::Symbols => &["`", "f8", "ctrl+alt+`", "ctrl+alt+s", "ctrl+alt+k"],
+        }
+    }
 }
 
 /// 按下的鍵，和登錄值、設定介面用同樣的寫法：`ctrl+shift+backspace`、`win+/`、`f8`。
@@ -76,8 +98,12 @@ pub enum Refusal {
 }
 
 /// 新增自訂詞可以選的修飾鍵。
-pub const ADD_PHRASE_CHOICES: [Modifiers; 3] =
-    [Modifiers::CTRL, Modifiers::CTRL_SHIFT, Modifiers::ALT];
+pub const ADD_PHRASE_CHOICES: [Modifiers; 4] = [
+    Modifiers::CTRL,
+    Modifiers::ALT,
+    Modifiers::CTRL_SHIFT,
+    Modifiers::CTRL_ALT,
+];
 
 const NAMED_KEYS: [(&str, Key); 14] = [
     ("space", Key::Space),
@@ -306,6 +332,28 @@ mod tests {
     }
 
     #[test]
+    fn every_combination_of_the_offered_choices_works() {
+        let count = Function::ALL.iter().map(|f| f.choices().len()).product();
+        for mut n in 0..count {
+            let picks = Function::ALL.map(|f| {
+                let choices = f.choices();
+                let pick = choices[n % choices.len()];
+                n /= choices.len();
+                (f, pick)
+            });
+            let s = UserShortcuts::read(|f| Some(picks[f as usize].1.to_owned()));
+            for (f, text) in picks {
+                assert_eq!(s.text(f), text);
+            }
+        }
+        let first = Function::ALL.map(|f| f.choices()[0].to_owned());
+        assert_eq!(
+            first,
+            Function::ALL.map(|f| UserShortcuts::default().text(f))
+        );
+    }
+
+    #[test]
     fn chosen_keys_are_written_the_way_they_are_read() {
         for (function, text) in [
             (Reconvert, "ctrl+shift+backspace"),
@@ -315,6 +363,7 @@ mod tests {
             (Reject, "ctrl+shift+d"),
             (AddPhrase, "ctrl+shift"),
             (AddPhrase, "alt"),
+            (AddPhrase, "ctrl+alt"),
             (Symbols, "ctrl+alt+shift+\\"),
             (Symbols, "alt+f8"),
         ] {
@@ -361,7 +410,7 @@ mod tests {
             Refusal::NeedsTwoModifiers
         );
         assert_eq!(refusal(Symbols, "shift+delete"), Refusal::NeedsTwoModifiers);
-        for text in ["", "shift", "ctrl+alt", "win", "ctrl+2"] {
+        for text in ["", "shift", "alt+shift", "win", "ctrl+2"] {
             assert_eq!(refusal(AddPhrase, text), Refusal::Unsupported, "{text}");
         }
     }

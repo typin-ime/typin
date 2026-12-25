@@ -3,13 +3,16 @@
 export type Layout = "horizontal" | "vertical";
 export type ShortcutName = "reconvert" | "reject" | "addPhrase" | "symbols";
 
-export interface Shortcut {
+export interface ShortcutChoice {
   /** 登錄值的寫法，例如 `ctrl+shift+backspace`。 */
   value: string;
   /** 鍵帽上的字。 */
   keys: string[];
-  /** 和預設不同。 */
-  changed: boolean;
+}
+
+/** 目前的鍵，以及可以選的（包含目前的）。 */
+export interface Shortcut extends ShortcutChoice {
+  choices: ShortcutChoice[];
 }
 
 export type Shortcuts = Record<ShortcutName, Shortcut>;
@@ -162,8 +165,8 @@ export const api = {
   glyphPairs: () => invoke<GlyphPair[]>("glyph_pairs"),
   preferGlyph: (glyphs: [string, string], preferred: string | null) =>
     invoke<void>("prefer_glyph", { glyphs, preferred }),
-  /** `key` 是 `null` 時還原預設；不能用時失敗，錯誤是原因。 */
-  setShortcut: (name: ShortcutName, key: string | null) => invoke<Shortcuts>("set_shortcut", { name, key }),
+  /** 不能用時失敗，錯誤是原因。 */
+  setShortcut: (name: ShortcutName, key: string) => invoke<Shortcuts>("set_shortcut", { name, key }),
   open: (target: Target) => invoke<void>("open", { target }),
   /** 位置是實體像素；回傳視窗是否已放到最大。 */
   placeCaptionButtons: (area: { x: number; y: number; width: number; height: number }) =>

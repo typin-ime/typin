@@ -297,7 +297,7 @@ fn set_fuzzy_pairs(app: State<App>, on: Vec<bool>) -> Result<(), String> {
 fn set_shortcut(
     app: State<App>,
     name: shortcuts::Row,
-    key: Option<&str>,
+    key: &str,
 ) -> Result<shortcuts::AllShown, String> {
     let _turn = app.changing.lock().unwrap_or_else(|e| e.into_inner());
     let changed = shortcuts::change(app.options.shortcuts(), name.into(), key)?;

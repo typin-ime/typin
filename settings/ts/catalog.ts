@@ -6,7 +6,7 @@
 import { api, type Layout, type Options } from "./api.js";
 import { glyphsControl } from "./glyphs.js";
 import { quickPhrasesControl } from "./phrases.js";
-import { addPhraseControl, shortcutControl } from "./shortcuts.js";
+import { fixedKeysControl, shortcutControl } from "./shortcuts.js";
 import { attempt, expander, h, message, toast, toggle, type Icon } from "./ui.js";
 
 export interface Row {
@@ -139,13 +139,13 @@ export const userDictRow: Row = {
   id: "user-dict",
   icon: 0xe8a5,
   title: "自訂詞",
-  description: "以文字檔儲存，可直接編輯和備份",
+  description: "你自己加的詞",
 };
 export const importRow: Row = {
   id: "import",
   icon: 0xe8b5,
   title: "匯入主題詞庫",
-  description: "任何文字檔或 CSV，一行一個詞；注音會自動標好，只請你確認破音字與罕用字",
+  description: "把自己的詞彙清單做成主題詞庫",
 };
 
 /** 學習紀錄頁最底下那一列；那一頁和搜尋都用這裡的字。 */
@@ -153,7 +153,7 @@ export const forgetAllRow: Row = {
   id: "learned-forget-all",
   icon: 0xe74d,
   title: "忘記全部",
-  description: "清除所有學到的偏好與「不再優先」，保留自訂詞",
+  description: "清除所有學習紀錄，自訂詞會保留",
 };
 
 export const pages: Page[] = [
@@ -175,14 +175,14 @@ export const pages: Page[] = [
             id: "taskbar-icon",
             icon: 0xe7f4,
             title: "工作列圖示",
-            description: "顯示在工作列右側，用來辨識輸入法",
+            description: "工作列右側顯示的圖示",
             control: taskbarIconSelect,
           },
           {
             id: "punctuation",
             icon: 0xe8d3,
             title: "半形標點",
-            description: "？！：；（）改用半形，其他標點維持全形",
+            description: "？！：；（）改用半形",
             control: (options) =>
               toggle("半形標點", options.halfwidthPunctuation, async (on) => {
                 await api.setHalfwidthPunctuation(on);
@@ -193,7 +193,7 @@ export const pages: Page[] = [
             id: "ctrl-punctuation",
             icon: 0xe92e,
             title: "Ctrl 標點",
-            description: "Ctrl 加逗號鍵或句號鍵也能打出標點，和 Shift 相同",
+            description: "按 Ctrl 加逗號或句號鍵，也能打出「，」「。」",
             caution: "中文模式下，程式收不到這兩個快捷鍵",
             control: (options) =>
               toggle("Ctrl 標點", options.ctrlPunctuation, async (on) => {
@@ -210,7 +210,7 @@ export const pages: Page[] = [
             id: "tones",
             icon: 0xe8d2,
             title: "自動補聲調",
-            description: "漏打聲調時，依整句判斷最可能的字",
+            description: "沒打聲調時，依整句選字",
             control: (options) =>
               toggle("自動補聲調", options.toneGuessing, async (on) => {
                 await api.setToneGuessing(on);
@@ -221,7 +221,7 @@ export const pages: Page[] = [
             id: "keys",
             icon: 0xe765,
             title: "鄰鍵容錯",
-            description: "只在原本的讀音明顯不合理時才介入",
+            description: "按到隔壁鍵、整句不通順時，自動修正",
             control: (options) =>
               toggle("鄰鍵容錯", options.neighbouringKeys, async (on) => {
                 await api.setNeighbouringKeys(on);
@@ -232,7 +232,7 @@ export const pages: Page[] = [
             id: "fuzzy",
             icon: 0xe8c1,
             title: "模糊音",
-            description: "把容易混淆的音當成同一個音，例如ㄣ與ㄥ",
+            description: "ㄣㄥ、ㄓㄗ 等容易混淆的音，打哪個都可以",
             caution: "可能降低選字準確度",
             control: fuzzyControl,
           },
@@ -245,7 +245,7 @@ export const pages: Page[] = [
             id: "mixed-english",
             icon: ["ㄅ", "A"],
             title: "中英混打",
-            description: "在中文狀態打英文時不必切換",
+            description: "不用切換，直接打英文",
             caution: "可能把注音誤判成英文",
             control: (options) =>
               toggle("中英混打", options.mixedEnglish, async (on) => {
@@ -262,7 +262,7 @@ export const pages: Page[] = [
             id: "numerals",
             icon: 0xe8ef,
             title: "數字轉國字大寫",
-            description: "選取 1234 按重新轉換　壹仟貳佰參拾肆",
+            description: "選取 1234 按 {reconvert}，換成壹仟貳佰參拾肆",
             control: (options) =>
               toggle("數字轉國字大寫", options.numerals, async (on) => {
                 await api.setNumerals(on);
@@ -273,7 +273,7 @@ export const pages: Page[] = [
             id: "dates",
             icon: 0xe787,
             title: "日期與民國年",
-            description: "打「今天」　2026/12/25　民國115年12月25日",
+            description: "打「今天」，選字時可以選日期",
             control: (options) =>
               toggle("日期與民國年", options.dates, async (on) => {
                 await api.setDates(on);
@@ -284,7 +284,7 @@ export const pages: Page[] = [
             id: "emoji",
             icon: 0xe76e,
             title: "表情符號與顏文字",
-            description: "候選窗開著時按 {symbols}　打「笑」找到 😂 (≧▽≦)",
+            description: "選字時按 {symbols}，例如「笑」可以換成 😂",
             control: (options) =>
               toggle("表情符號與顏文字", options.emoji, async (on) => {
                 await api.setEmoji(on);
@@ -295,7 +295,7 @@ export const pages: Page[] = [
             id: "reading-lookup",
             icon: 0xe82d,
             title: "讀音查詢",
-            description: "選取一個字按重新轉換，候選窗多一列讀音　重 ㄓㄨㄥˋ 重要　ㄔㄨㄥˊ 重新",
+            description: "選取一個字按 {reconvert}，列出所有讀音",
             control: (options) =>
               toggle("讀音查詢", options.readingLookup, async (on) => {
                 await api.setReadingLookup(on);
@@ -325,29 +325,36 @@ export const pages: Page[] = [
             id: "reconvert",
             icon: 0xe72c,
             title: "重新轉換",
-            description: "把剛送出的字放回組字區重新選字",
+            description: "重新選已經送出的字",
             control: (options) => shortcutControl(options, "reconvert", "重新轉換"),
           },
           {
             id: "demote",
             icon: 0xe74d,
             title: "別再這樣選",
-            description: "候選窗開著時，壓低選取中的候選；移回去再按一次復原",
+            description: "選字時，把不要的詞往後排；再按一次復原",
             control: (options) => shortcutControl(options, "reject", "別再這樣選"),
           },
           {
             id: "add",
             icon: 0xe710,
             title: "新增自訂詞",
-            description: "將游標前 2 到 9 個字存成自訂詞；數字是字數",
-            control: (options) => addPhraseControl(options, "新增自訂詞"),
+            description: "打字時，把游標前的 2 到 9 個字存成詞",
+            control: (options) => shortcutControl(options, "addPhrase", "新增自訂詞", " + 2～9"),
           },
           {
             id: "symbols",
             icon: 0xe76e,
             title: "符號表與表情",
-            description: "打開符號表；候選窗開著時找選取的詞的表情",
+            description: "打開符號表；選字時改為找表情",
             control: (options) => shortcutControl(options, "symbols", "符號表與表情"),
+          },
+          {
+            id: "fixed-keys",
+            icon: 0xe765,
+            title: "其他按鍵",
+            description: "固定的按鍵，不能更改",
+            control: () => fixedKeysControl("其他按鍵"),
           },
         ],
       },

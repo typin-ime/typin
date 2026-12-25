@@ -72,6 +72,11 @@ impl Modifiers {
         ctrl: true,
         alt: false,
     };
+    pub const CTRL_ALT: Self = Self {
+        shift: false,
+        ctrl: true,
+        alt: true,
+    };
 }
 
 /// 一個按鍵組合。

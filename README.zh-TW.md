@@ -41,6 +41,7 @@ Beta 沒有程式碼簽章，打開安裝檔時 Windows 會跳出警告。請只
 | <kbd>Enter</kbd> | 送出整句 |
 | <kbd>←</kbd> <kbd>→</kbd> | 移到想改的詞 |
 | <kbd>↓</kbd> | 打開候選窗，用 <kbd>1</kbd>–<kbd>0</kbd> 選字 |
+| <kbd>Tab</kbd> | 整句換另一種選字 |
 | <kbd>Shift</kbd> | 切換中英文 |
 | <kbd>`</kbd> | 符號表；候選窗開著時是表情 |
 | <kbd>Win</kbd>+<kbd>/</kbd> | 重選已經送出的字 |

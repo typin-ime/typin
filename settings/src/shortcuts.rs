@@ -1,9 +1,8 @@
-//! 自訂快捷鍵（mockup `set-3j`）：把畫面錄到的鍵存起來，不能用時說明原因。
+//! 快捷鍵（mockup `set-3j`）：每個功能列出幾個可以選的鍵。
 //!
-//! 哪些鍵可以用由 [`ime_options::shortcuts`] 決定，這裡只負責說人話。
+//! 有哪些選擇、哪些鍵可以用，由 [`ime_options::shortcuts`] 決定。
 
-use ime_core::keyboard::daqian_symbol;
-use ime_options::shortcuts::{Function, Pressed, Refusal, UserShortcuts};
+use ime_options::shortcuts::{Function, Refusal, UserShortcuts};
 use serde::{Deserialize, Serialize};
 
 /// 畫面上的四列。
@@ -27,15 +26,21 @@ impl From<Row> for Function {
     }
 }
 
-/// 一個功能現在的快捷鍵。
+/// 一個可以選的鍵。
 #[derive(Serialize, Debug, PartialEq)]
-pub struct Shown {
+pub struct Choice {
     /// 登錄值的寫法，例如 `ctrl+shift+backspace`。
     value: String,
-    /// 鍵帽上的字。
+    /// 畫面上每個鍵的名稱。
     keys: Vec<String>,
-    /// 和預設不同，可以還原。
-    changed: bool,
+}
+
+/// 一個功能現在的快捷鍵與其他選擇。
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Shown {
+    value: String,
+    keys: Vec<String>,
+    choices: Vec<Choice>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -48,11 +53,24 @@ pub struct AllShown {
 }
 
 pub fn show(shortcuts: &UserShortcuts) -> AllShown {
-    let one = |f| {
+    let one = |f: Function| {
         let value = shortcuts.text(f);
+        let mut choices = f
+            .choices()
+            .iter()
+            .map(|&key| key.to_owned())
+            .collect::<Vec<_>>();
+        // 直接改登錄檔、或以前設定的鍵：照樣列出來，才不會顯示成別的鍵。
+        if !choices.contains(&value) {
+            choices.push(value.clone());
+        }
+        let choices = choices.into_iter().map(|value| Choice {
+            keys: caps(&value),
+            value,
+        });
         Shown {
             keys: caps(&value),
-            changed: value != UserShortcuts::default().text(f),
+            choices: choices.collect(),
             value,
         }
     };
@@ -64,16 +82,20 @@ pub fn show(shortcuts: &UserShortcuts) -> AllShown {
     }
 }
 
-/// 把 `function` 換成 `key`，`None` 是還原預設；不能用時回傳要告訴使用者的話。
+/// 把 `function` 換成 `key`；不能用時回傳要告訴使用者的話。
 pub fn change(
     current: UserShortcuts,
     function: Function,
-    key: Option<&str>,
+    key: &str,
 ) -> Result<UserShortcuts, String> {
-    let default = UserShortcuts::default().text(function);
-    let key = key.unwrap_or(&default);
-    let changed = current.check(function, key);
-    changed.map_err(|why| explain(&current, function, key, why))
+    current.check(function, key).map_err(|why| match why {
+        // 列出的選擇互相不會撞到；撞到的是列表以外的鍵。
+        Refusal::TakenBy(other) => {
+            let taken = label(&current.text(other));
+            format!("{taken} 已經用在「{}」", title(other))
+        }
+        _ => format!("{} 不能當成快捷鍵", label(key)),
+    })
 }
 
 /// 新增自訂詞的按法，例如「Ctrl＋2 到 9」。
@@ -87,42 +109,6 @@ fn title(function: Function) -> &'static str {
         Function::Reject => "別再這樣選",
         Function::AddPhrase => "新增自訂詞",
         Function::Symbols => "符號表與表情",
-    }
-}
-
-fn explain(current: &UserShortcuts, function: Function, key: &str, why: Refusal) -> String {
-    let pressed = label(key);
-    match why {
-        Refusal::Unsupported => "輸入法不認得這個鍵，換一個鍵".into(),
-        Refusal::TypingKey(c) => {
-            let shift = key.parse().is_ok_and(|p: Pressed| p.chord.modifiers.shift);
-            match daqian_symbol(c) {
-                Some(symbol) if !shift && "ˊˇˋ˙".contains(&symbol) => {
-                    format!("「{symbol}」（{pressed}）是聲調鍵，改了就打不出這個聲調，換一個鍵")
-                }
-                Some(symbol) if !shift => {
-                    format!("「{symbol}」（{pressed}）是注音鍵，改了就打不出這個音，換一個鍵")
-                }
-                _ => format!("{pressed} 打字時會用到，換一個鍵"),
-            }
-        }
-        Refusal::EditingKey => format!("{pressed} 組字和選字時會用到，換一個鍵"),
-        Refusal::NeedsModifier => format!("{pressed} 要和 Ctrl、Alt 或 Shift 一起按"),
-        Refusal::NeedsTwoModifiers => {
-            format!("{pressed} 打字時常用，要和 Ctrl、Alt、Shift 其中兩個一起按")
-        }
-        Refusal::AppShortcut => {
-            format!("{pressed} 可能是其他程式的快捷鍵，再多按一個 Ctrl、Alt 或 Shift")
-        }
-        Refusal::WindowsShortcut => format!("{pressed} 是 Windows 的快捷鍵，換一個鍵"),
-        Refusal::TakenBy(other) => {
-            // 選的是修飾鍵時，撞到的是對方的整個按鍵。
-            let taken = match function {
-                Function::AddPhrase => label(&current.text(other)),
-                _ => pressed,
-            };
-            format!("{taken} 已經用在「{}」", title(other))
-        }
     }
 }
 
@@ -164,64 +150,22 @@ fn caps(key: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn refused(function: Function, key: &str) -> String {
-        change(UserShortcuts::default(), function, Some(key)).unwrap_err()
-    }
-
     #[test]
-    fn refusals_say_which_key_and_why() {
-        for (function, key, says) in [
-            (
-                Function::Symbols,
-                "1",
-                "「ㄅ」（1）是注音鍵，改了就打不出這個音，換一個鍵",
-            ),
-            (
-                Function::Symbols,
-                "3",
-                "「ˇ」（3）是聲調鍵，改了就打不出這個聲調，換一個鍵",
-            ),
-            (Function::Symbols, "[", "[ 打字時會用到，換一個鍵"),
-            (
-                Function::Symbols,
-                "shift+a",
-                "Shift＋A 打字時會用到，換一個鍵",
-            ),
-            (Function::Reject, "win+/", "Win＋/ 已經用在「重新轉換」"),
-            (
-                Function::Reconvert,
-                "left",
-                "← 組字和選字時會用到，換一個鍵",
-            ),
-            (
-                Function::Reconvert,
-                "ctrl+r",
-                "Ctrl＋R 可能是其他程式的快捷鍵，再多按一個 Ctrl、Alt 或 Shift",
-            ),
-        ] {
-            assert_eq!(refused(function, key), says);
-        }
-        let s = change(
-            UserShortcuts::default(),
-            Function::Symbols,
-            Some("ctrl+shift+3"),
-        )
-        .unwrap();
+    fn the_current_key_is_always_among_the_choices() {
+        let s = change(UserShortcuts::default(), Function::Symbols, "f8").unwrap();
+        let shown = show(&s).symbols;
+        assert_eq!((shown.keys.concat(), shown.choices.len()), ("F8".into(), 5));
+
+        let s = change(s, Function::Symbols, "ctrl+shift+3").unwrap();
+        let shown = show(&s).symbols;
+        assert_eq!(shown.choices.len(), 6);
+        assert_eq!(shown.choices[5].keys, ["Ctrl", "Shift", "3"]);
+        // 只有列表以外的鍵會撞到。
         assert_eq!(
-            change(s, Function::AddPhrase, Some("ctrl+shift")).unwrap_err(),
+            change(s, Function::AddPhrase, "ctrl+shift").unwrap_err(),
             "Ctrl＋Shift＋3 已經用在「符號表與表情」"
         );
-    }
-
-    #[test]
-    fn a_changed_key_is_shown_and_can_be_restored() {
-        let default = UserShortcuts::default();
-        let s = change(default, Function::Reconvert, Some("ctrl+alt+r")).unwrap();
-        let shown = show(&s).reconvert;
-        assert_eq!(shown.keys, ["Ctrl", "Alt", "R"]);
-        assert!(shown.changed && !show(&s).symbols.changed);
-        assert_eq!(change(s, Function::Reconvert, None), Ok(default));
-        let s = change(default, Function::AddPhrase, Some("alt")).unwrap();
+        let s = change(UserShortcuts::default(), Function::AddPhrase, "alt").unwrap();
         assert_eq!(add_phrase_keys(&s), "Alt＋2 到 9");
     }
 }

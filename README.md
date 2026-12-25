@@ -41,6 +41,7 @@ After installing, press <kbd>Win</kbd>+<kbd>Space</kbd> until 「Typin 注音」
 | <kbd>Enter</kbd> | Send the sentence |
 | <kbd>←</kbd> <kbd>→</kbd> | Move to the word you want to change |
 | <kbd>↓</kbd> | Open the candidates; <kbd>1</kbd>–<kbd>0</kbd> choose one |
+| <kbd>Tab</kbd> | Try another choice of characters for the whole sentence |
 | <kbd>Shift</kbd> | Switch between Chinese and English |
 | <kbd>`</kbd> | Symbols, or emoji while the candidates are open |
 | <kbd>Win</kbd>+<kbd>/</kbd> | Choose again for text you already sent |

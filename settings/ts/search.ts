@@ -14,20 +14,24 @@ interface Match {
   row: Row;
 }
 
+/** 說明裡的快捷鍵換成目前的鍵。 */
+let describe = (row: Row) => row.description;
+
 /** 名稱開頭就符合的排最前面，再來是名稱其他地方、說明或頁名符合的；同級的照頁面上的順序。 */
 function find(query: string): Match[] {
   const has = (text: string) => text.toLowerCase().includes(query.toLowerCase());
   const rank = ({ page, row }: Match) => {
     if (row.title.toLowerCase().startsWith(query.toLowerCase())) return 0;
     if (has(row.title)) return 1;
-    return has(`${row.description}${row.caution ?? ""}${page.title}`) ? 2 : 3;
+    return has(`${describe(row)}${row.caution ?? ""}${page.title}`) ? 2 : 3;
   };
   const all = pages.flatMap((page) => page.sections.flatMap((s) => s.rows).map((row) => ({ page, row })));
   return all.filter((match) => rank(match) < 3).sort((a, b) => rank(a) - rank(b));
 }
 
-/** `open` 跳到選到的項目。 */
-export function setUpSearch(open: (page: Page, row: Row) => void) {
+/** `open` 跳到選到的項目；`description` 是畫面上那一項的說明。 */
+export function setUpSearch(open: (page: Page, row: Row) => void, description: (row: Row) => string) {
+  describe = description;
   let matches: Match[] = [];
   let selected = 0;
 
@@ -60,7 +64,7 @@ export function setUpSearch(open: (page: Page, row: Row) => void) {
           "li",
           { id: `found-${i}`, role: "option", onclick: () => choose(match) },
           icon(match.row.icon),
-          h("div", { class: "tx" }, h("div", {}, match.row.title), h("div", { class: "t2" }, match.row.description)),
+          h("div", { class: "tx" }, h("div", {}, match.row.title), h("div", { class: "t2" }, describe(match.row))),
           h("span", { class: "where" }, match.page.title),
         ),
       ),

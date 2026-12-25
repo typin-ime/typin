@@ -1,9 +1,10 @@
-//! 離屏畫布：Direct2D 畫進 32 位元、預乘 alpha 的 DIB。工作列指示器的圖示與
-//! 模式切換小膠囊（分層視窗）都要帶透明度的點陣圖，不能直接畫在視窗上。
+//! 離屏畫布：Direct2D 畫進 32 位元的 DIB。工作列指示器的圖示與模式切換小膠囊（分層視窗）要帶
+//! 透明度的點陣圖；候選窗是不透明的，畫好再貼到視窗上（見 [`Canvas::opaque`]）。
 
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D1_ALPHA_MODE, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
+    D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
@@ -18,7 +19,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, DeleteObject, HBITMAP, HDC, HGDIOBJ, SelectObject,
+    DeleteDC, DeleteObject, GdiFlush, HBITMAP, HDC, HGDIOBJ, SelectObject,
 };
 use windows_core::{BOOL, PCWSTR, Result, w};
 
@@ -115,7 +116,7 @@ pub fn color(c: Color) -> D2D1_COLOR_F {
     }
 }
 
-/// 一張 `width × height` 像素的透明畫布。
+/// 一張 `width × height` 像素的畫布。
 pub struct Canvas {
     dc: HDC,
     bitmap: HBITMAP,
@@ -127,7 +128,31 @@ pub struct Canvas {
 }
 
 impl Canvas {
+    /// 透明畫布：預乘 alpha。
     pub fn new(factories: &Factories, width: i32, height: i32) -> Result<Self> {
+        let canvas =
+            Self::with_alpha(&factories.d2d, width, height, D2D1_ALPHA_MODE_PREMULTIPLIED)?;
+        // 透明底上不能用 ClearType。SAFETY: 目標有效。
+        unsafe {
+            canvas
+                .target
+                .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        }
+        Ok(canvas)
+    }
+
+    /// 不透明的畫布，要貼到視窗上的。不用 Direct2D 的視窗目標（`ID2D1HwndRenderTarget`）：
+    /// 在開始選單搜尋這種受限的程序裡，它畫的東西不會出現，只看得到視窗的框。
+    pub fn opaque(d2d: &ID2D1Factory, width: i32, height: i32) -> Result<Self> {
+        Self::with_alpha(d2d, width, height, D2D1_ALPHA_MODE_IGNORE)
+    }
+
+    fn with_alpha(
+        d2d: &ID2D1Factory,
+        width: i32,
+        height: i32,
+        alpha: D2D1_ALPHA_MODE,
+    ) -> Result<Self> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -145,7 +170,7 @@ impl Canvas {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                alphaMode: alpha,
             },
             // 以實際像素作畫。
             dpiX: 96.0,
@@ -154,7 +179,7 @@ impl Canvas {
         };
         // SAFETY: 結構有效；GDI 物件建好之後交給 `Canvas`，失敗時由 Drop 釋放。
         unsafe {
-            let target = factories.d2d.CreateDCRenderTarget(&props)?;
+            let target = d2d.CreateDCRenderTarget(&props)?;
             let dc = CreateCompatibleDC(None);
             let mut bits = std::ptr::null_mut();
             let bitmap = match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
@@ -182,10 +207,6 @@ impl Canvas {
                 bottom: height,
             };
             canvas.target.BindDC(dc, &rect)?;
-            // 透明底上不能用 ClearType。
-            canvas
-                .target
-                .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             Ok(canvas)
         }
     }
@@ -207,6 +228,15 @@ impl Canvas {
     pub fn pixels(&self) -> &[u8] {
         // SAFETY: DIB 的記憶體在畫布存活期間有效，大小是寬 × 高 × 4。
         unsafe { std::slice::from_raw_parts(self.bits, (self.width * self.height * 4) as usize) }
+    }
+
+    /// 把每個像素標成不透明：[`Canvas::opaque`] 畫好後 alpha 沒有意義，但 DWM 可能會看它。
+    pub fn make_opaque(&mut self) {
+        // SAFETY: 沒有前置條件；直接碰 DIB 的記憶體前，要等 GDI 做完。
+        let _ = unsafe { GdiFlush() };
+        for pixel in self.pixels_mut().chunks_exact_mut(4) {
+            pixel[3] = 0xFF;
+        }
     }
 
     pub fn pixels_mut(&mut self) -> &mut [u8] {

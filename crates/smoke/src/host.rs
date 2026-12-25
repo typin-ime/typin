@@ -1,6 +1,6 @@
 //! 宿主：冒煙測試要在裡面打字的程式。新增宿主就是實作 [`Host`] 並加進 [`HOSTS`]。
 
-use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
@@ -10,10 +10,10 @@ use windows::Win32::UI::Accessibility::{
     UIA_ForegroundColorAttributeId, UIA_PROPERTY_ID, UIA_TextPatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible,
+    EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible, WindowFromPoint,
 };
-use windows_core::{BOOL, BSTR};
+use windows_core::{BOOL, BSTR, PCWSTR};
 
 use crate::{browser, console, edit, notepad, office, shell, vscode};
 
@@ -198,6 +198,35 @@ pub fn find_window(mut accept: impl FnMut(HWND) -> bool) -> Option<HWND> {
     }
     search.found
 }
+
+/// 看得見、類別是 `class` 而且 `accept` 的最上層視窗。`EnumWindows` 只列傳統桌面程式的視窗，
+/// 找開始選單這類宿主裡的視窗要用這個。
+pub fn find_window_of_class(class: PCWSTR, accept: impl Fn(HWND) -> bool) -> Option<HWND> {
+    let mut last = None;
+    loop {
+        // SAFETY: 類別名稱以 NUL 結尾；`last` 關掉了就會失敗，下次再找。
+        let window = unsafe { FindWindowExW(None, last, class, None) }.ok()?;
+        // SAFETY: 只查詢。
+        if unsafe { IsWindowVisible(window) }.as_bool() && accept(window) {
+            return Some(window);
+        }
+        last = Some(window);
+    }
+}
+
+/// `window` 的正中央沒有被別的視窗蓋住。
+pub fn is_uncovered(window: HWND) -> bool {
+    let mut r = RECT::default();
+    // SAFETY: `r` 可寫；其餘只查詢。
+    unsafe {
+        GetWindowRect(window, &mut r).is_ok()
+            && WindowFromPoint(POINT {
+                x: (r.left + r.right) / 2,
+                y: (r.top + r.bottom) / 2,
+            }) == window
+    }
+}
+
 pub fn title(window: HWND) -> String {
     let mut buf = [0u16; 512];
     // SAFETY: 緩衝區有效。

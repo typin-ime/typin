@@ -7,15 +7,11 @@ use std::cell::RefCell;
 
 use ime_protocol::{CandidateLayout, CandidateList, Lookup, Notice, Preedit};
 use windows::Win32::Foundation::{HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_UNKNOWN, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
-};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_DRAW_TEXT_OPTIONS_NONE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-    D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
-    ID2D1SolidColorBrush,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Factory,
+    ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -28,8 +24,8 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
-    UpdateWindow, ValidateRect,
+    BeginPaint, BitBlt, EndPaint, GetMonitorInfoW, HDC, InvalidateRect, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromRect, PAINTSTRUCT, SRCCOPY, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -49,6 +45,8 @@ use windows_core::{BOOL, ComObject, Interface, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
 use crate::a11y::{Announcer, CandidateUiaProvider};
+use crate::canvas::Canvas;
+use crate::owner::Owner;
 use crate::present::{self, Bounds, Frame, Geometry, ItemSize, Orientation, ReadingSizes};
 use crate::theme::{self, Color, Palette};
 
@@ -145,7 +143,7 @@ struct Painter {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
     fonts: Option<Fonts>,
-    target: Option<ID2D1HwndRenderTarget>,
+    canvas: Option<Canvas>,
     scene: Option<Scene>,
     uia: ComObject<CandidateUiaProvider>,
     announcer: Announcer,
@@ -156,6 +154,7 @@ pub struct CandidateWindow {
     instance: HINSTANCE,
     /// 視窗程序經由 GWLP_USERDATA 讀它，所以放在固定位址。
     painter: Box<RefCell<Painter>>,
+    owner: Owner,
 }
 
 /// 這段程式碼所在的模組：裝成輸入法時是 DLL，在預覽工具裡是 exe。
@@ -173,7 +172,8 @@ pub(crate) fn this_module() -> HINSTANCE {
 }
 
 impl CandidateWindow {
-    pub fn new() -> Result<Self> {
+    /// `owner` 是正在輸入的視窗，見 [`Owner`]。
+    pub fn new(owner: Option<HWND>) -> Result<Self> {
         let instance = this_module();
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -184,8 +184,8 @@ impl CandidateWindow {
         };
         // SAFETY: 結構有效；同一個類別已經註冊過時會失敗，沿用即可。
         unsafe { RegisterClassExW(&class) };
-        // SAFETY: 類別剛註冊；沒有父視窗。
-        let hwnd = unsafe {
+        // SAFETY: 類別剛註冊；擁有者無效時建立失敗。
+        let (hwnd, owner) = Owner::create(owner, |owner| unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                 CLASS,
@@ -195,12 +195,12 @@ impl CandidateWindow {
                 0,
                 1,
                 1,
-                None,
+                owner,
                 None,
                 Some(instance),
                 None,
-            )?
-        };
+            )
+        })?;
         let set = |attr, value: u32| {
             // SAFETY: 屬性值是 4 位元組的整數。
             unsafe {
@@ -228,7 +228,7 @@ impl CandidateWindow {
             d2d,
             dwrite,
             fonts: None,
-            target: None,
+            canvas: None,
             scene: None,
             uia: ComObject::new(CandidateUiaProvider::new(hwnd)),
             announcer: Announcer::default(),
@@ -239,7 +239,13 @@ impl CandidateWindow {
             hwnd,
             instance,
             painter,
+            owner,
         })
+    }
+
+    /// 還能不能給正在 `owner` 輸入的人用；不能就要重新建立。
+    pub fn belongs_to(&self, owner: Option<HWND>) -> bool {
+        self.owner.is(self.hwnd, owner)
     }
 
     /// 以系統外觀顯示候選窗。`focus_left` 是游標所在段的左緣，`composition` 是整個組字區，
@@ -751,51 +757,31 @@ impl Painter {
         })
     }
 
-    fn paint(&mut self, hwnd: HWND) -> Result<()> {
+    /// 畫出目前的內容，貼到視窗的 `dc`。
+    fn paint(&mut self, dc: HDC) -> Result<()> {
         let Some(scene) = &self.scene else {
             return Ok(());
         };
-        let size = D2D_SIZE_U {
-            width: scene.geometry.width.ceil() as u32,
-            height: scene.geometry.height.ceil() as u32,
-        };
-        let target = match &self.target {
-            Some(t) => {
-                // SAFETY: 目標仍然有效。
-                unsafe { t.Resize(&size)? };
-                t.clone()
-            }
-            None => {
-                let props = D2D1_RENDER_TARGET_PROPERTIES {
-                    // 軟體繪製：GPU 第一次建立裝置要 150–250 ms，每個程序第一次按 ↓ 都會卡；
-                    // 候選窗這麼小，CPU 畫只要不到 1 ms（candidate_latency 量的）。
-                    r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                    pixelFormat: D2D1_PIXEL_FORMAT {
-                        alphaMode: D2D1_ALPHA_MODE_UNKNOWN,
-                        ..Default::default()
-                    },
-                    // 以實際像素作畫：排版已經乘過倍率。
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                    ..Default::default()
-                };
-                let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                    hwnd,
-                    pixelSize: size,
-                    presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-                };
-                // SAFETY: 屬性有效。
-                let t = unsafe { self.d2d.CreateHwndRenderTarget(&props, &hwnd_props)? };
-                self.target = Some(t.clone());
-                t
-            }
-        };
-        let result = draw(&target.cast()?, scene);
-        if result.is_err() {
-            // 裝置遺失等錯誤：下次重建。
-            self.target = None;
+        let size = (
+            scene.geometry.width.ceil() as i32,
+            scene.geometry.height.ceil() as i32,
+        );
+        if !matches!(&self.canvas, Some(c) if (c.width, c.height) == size) {
+            // 軟體繪製：GPU 第一次建立裝置要 150–250 ms，每個程序第一次按 ↓ 都會卡；
+            // 候選窗這麼小，CPU 畫只要不到 1 ms（candidate_latency 量的）。
+            self.canvas = Some(Canvas::opaque(&self.d2d, size.0, size.1)?);
         }
-        result
+        let Some(canvas) = &mut self.canvas else {
+            return Ok(());
+        };
+        if let Err(e) = draw(&canvas.target(), scene) {
+            // 下次重建。
+            self.canvas = None;
+            return Err(e);
+        }
+        canvas.make_opaque();
+        // SAFETY: `dc` 是 BeginPaint 給的；畫布有效。
+        unsafe { BitBlt(dc, 0, 0, size.0, size.1, Some(canvas.dc()), 0, 0, SRCCOPY) }
     }
 }
 
@@ -859,7 +845,7 @@ pub fn render_offscreen(
         d2d,
         dwrite,
         fonts: None,
-        target: None,
+        canvas: None,
         scene: None,
         uia: ComObject::new(CandidateUiaProvider::new(HWND::default())),
         announcer: Announcer::default(),
@@ -1089,11 +1075,13 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_PAINT => {
             // SAFETY: GWLP_USERDATA 是 `CandidateWindow::new` 放的 `Painter`，視窗摧毀前都有效。
             unsafe {
+                let mut paint = PAINTSTRUCT::default();
+                let dc = BeginPaint(hwnd, &mut paint);
                 let painter = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<Painter>;
                 if let Some(mut painter) = painter.as_ref().and_then(|p| p.try_borrow_mut().ok()) {
-                    let _ = painter.paint(hwnd);
+                    let _ = painter.paint(dc);
                 }
-                let _ = ValidateRect(Some(hwnd), None);
+                let _ = EndPaint(hwnd, &paint);
             }
             LRESULT(0)
         }

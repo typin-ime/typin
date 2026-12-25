@@ -31,6 +31,7 @@ use windows_core::{BOOL, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
 use crate::canvas::{self, Canvas, Factories};
+use crate::owner::Owner;
 use crate::present::Bounds;
 use crate::theme::{self, Color, Palette};
 
@@ -85,10 +86,12 @@ pub struct Pill {
     instance: HINSTANCE,
     /// 視窗程序經由 GWLP_USERDATA 讀它，所以放在固定位址。
     state: Box<RefCell<State>>,
+    owner: Owner,
 }
 
 impl Pill {
-    pub fn new() -> Result<Self> {
+    /// `owner` 是正在輸入的視窗，見 [`Owner`]。
+    pub fn new(owner: Option<HWND>) -> Result<Self> {
         let instance = crate::candidate::this_module();
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -99,8 +102,8 @@ impl Pill {
         };
         // SAFETY: 結構有效；同一個類別已經註冊過時會失敗，沿用即可。
         unsafe { RegisterClassExW(&class) };
-        // SAFETY: 類別剛註冊；沒有父視窗。
-        let hwnd = unsafe {
+        // SAFETY: 類別剛註冊；擁有者無效時建立失敗。
+        let (hwnd, owner) = Owner::create(owner, |owner| unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED
                     | WS_EX_TRANSPARENT
@@ -114,12 +117,12 @@ impl Pill {
                 0,
                 1,
                 1,
-                None,
+                owner,
                 None,
                 Some(instance),
                 None,
-            )?
-        };
+            )
+        })?;
         let state = Box::new(RefCell::new(State {
             factories: Factories::new()?,
             shown: None,
@@ -132,7 +135,13 @@ impl Pill {
             hwnd,
             instance,
             state,
+            owner,
         })
+    }
+
+    /// 還能不能給正在 `owner` 輸入的人用；不能就要重新建立。
+    pub fn belongs_to(&self, owner: Option<HWND>) -> bool {
+        self.owner.is(self.hwnd, owner)
     }
 
     /// 以系統外觀浮出 `text`。`anchor` 是游標（有組字區時是整個組字區）的螢幕座標。

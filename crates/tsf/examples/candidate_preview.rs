@@ -266,7 +266,7 @@ mod preview {
         };
         // SAFETY: 結構有效。
         unsafe { RegisterClassExW(&class) };
-        let window = CandidateWindow::new()?;
+        let window = CandidateWindow::new(None)?;
 
         let (w, h) = ((f.size.0 as f32 * s) as i32, (f.size.1 as f32 * s) as i32);
         let x = 200;

@@ -49,6 +49,7 @@ use crate::indicator::{Indicator, Look};
 use crate::keys::{Mode, Modifiers, ShiftTap, is_chord, is_fullwidth_toggle, key_event};
 use crate::link::{Link, Target};
 use crate::mode;
+use crate::owner;
 use crate::password;
 use crate::pill::Pill;
 use crate::present::{self, Bounds, Marks};
@@ -230,8 +231,8 @@ impl TextService {
     }
 
     /// 在 `anchor` 旁浮出模式小膠囊。
-    fn show_pill(&self, text: &str, anchor: Bounds) {
-        self.with_pill(|pill| pill.show(text, anchor));
+    fn show_pill(&self, context: Option<&ITfContext>, text: &str, anchor: Bounds) {
+        self.with_pill(context, |pill| pill.show(text, anchor));
     }
 
     /// 收起候選窗的提示（候選窗關掉了，或剛復原）；模式小膠囊照常淡出。
@@ -243,11 +244,14 @@ impl TextService {
         }
     }
 
-    /// 對小膠囊做 `f`，第一次用到時建立；畫不出來不影響打字。
-    fn with_pill(&self, f: impl FnOnce(&Pill) -> Result<()>) {
+    /// 對 `context` 的小膠囊做 `f`，需要時建立；畫不出來不影響打字。
+    fn with_pill(&self, context: Option<&ITfContext>, f: impl FnOnce(&Pill) -> Result<()>) {
+        let owner = owner::window_of(context);
         let _ = with(&self.pill, |slot| {
-            if slot.is_none() {
-                *slot = Pill::new().ok();
+            if !slot.as_ref().is_some_and(|p| p.belongs_to(owner)) {
+                // 先摧毀舊的，才能重新註冊視窗類別。
+                *slot = None;
+                *slot = Pill::new(owner).ok();
             }
             if let Some(pill) = slot.as_ref() {
                 let _ = f(pill);
@@ -262,6 +266,21 @@ impl TextService {
         }
         self.with_window(CandidateWindow::hide);
         self.hide_notice();
+    }
+
+    /// 對 `context` 的候選窗做 `f`，需要時建立；畫不出來不影響打字。
+    fn with_window_for(&self, context: &ITfContext, f: impl FnOnce(&CandidateWindow)) {
+        let owner = owner::window_of(Some(context));
+        let _ = with(&self.window, |slot| {
+            if !slot.as_ref().is_some_and(|w| w.belongs_to(owner)) {
+                // 先摧毀舊的，才能重新註冊視窗類別。
+                *slot = None;
+                *slot = CandidateWindow::new(owner).ok();
+            }
+            if let Some(window) = slot.as_ref() {
+                f(window);
+            }
+        });
     }
 
     /// 候選窗已經建立時對它做 `f`；重入或還沒建立就什麼都不做。
@@ -1145,7 +1164,7 @@ impl TextService_Impl {
         });
         if requested.is_none() {
             if let Some(anchor) = caret_bounds() {
-                self.show_pill(text, anchor);
+                self.show_pill(None, text, anchor);
             }
         }
     }
@@ -1297,7 +1316,9 @@ impl ITfEditSession_Impl for ModeSession_Impl {
             inner.apply(ec)?;
         }
         if let Some(anchor) = inner.anchor(ec).or_else(caret_bounds) {
-            inner.service.show_pill(self.text, anchor);
+            inner
+                .service
+                .show_pill(Some(&inner.context), self.text, anchor);
         }
         Ok(())
     }
@@ -1523,8 +1544,9 @@ impl Inner {
             return;
         }
         let window = window.unwrap_or(composition);
-        self.service
-            .with_pill(|pill| pill.show_notice(&text, sub, window, composition));
+        self.service.with_pill(Some(&self.context), |pill| {
+            pill.show_notice(&text, sub, window, composition)
+        });
     }
 
     /// 小膠囊要靠著的位置：有組字區時是整個組字區（膠囊放在它右邊、不遮字），
@@ -1663,14 +1685,8 @@ impl Inner {
         .unwrap_or(true);
 
         if !show_builtin {
-            let _ = with(&self.service.window, |slot| {
-                if slot.is_none() {
-                    *slot = CandidateWindow::new().ok();
-                }
-                if let Some(window) = slot.as_ref() {
-                    window.announce_only(list);
-                }
-            });
+            self.service
+                .with_window_for(&self.context, |window| window.announce_only(list));
             return Ok(());
         }
 
@@ -1679,14 +1695,9 @@ impl Inner {
             return Ok(());
         };
         // 候選窗畫不出來不能讓按鍵失敗：選字照常，只是看不到。
-        let _ = with(&self.service.window, |slot| {
-            if slot.is_none() {
-                *slot = CandidateWindow::new().ok();
-            }
-            if let Some(window) = slot.as_ref() {
-                let _ = window.show(list, focus_left, composition);
-                window.announce_candidate(list);
-            }
+        self.service.with_window_for(&self.context, |window| {
+            let _ = window.show(list, focus_left, composition);
+            window.announce_candidate(list);
         });
         Ok(())
     }
@@ -1813,14 +1824,8 @@ impl Inner {
             }
             // 有螢幕報讀器監聽時，透過候選窗的 UIA provider 播報組字區變化。
             if windows::Win32::UI::Accessibility::UiaClientsAreListening().as_bool() {
-                let _ = with(&self.service.window, |slot| {
-                    if slot.is_none() {
-                        *slot = CandidateWindow::new().ok();
-                    }
-                    if let Some(window) = slot.as_ref() {
-                        window.announce_preedit(preedit);
-                    }
-                });
+                self.service
+                    .with_window_for(&self.context, |window| window.announce_preedit(preedit));
             }
             Ok(Some(marks))
         }

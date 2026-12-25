@@ -3,14 +3,18 @@
 use std::time::{Duration, Instant};
 
 use ime_tsf::candidate::CLASS;
+use ime_tsf::theme::Palette;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_A, VK_DELETE, VK_RIGHT};
 
-use crate::host::{Host, Probe, Uia, class, find_window, is_foreground, process_of};
+use crate::host::{
+    Host, Probe, Uia, find_window_of_class, is_foreground, is_uncovered, process_of,
+};
 use crate::input::{
     has_chinese, insert_text, press, press_ctrl, press_shift, press_win_slash, settle,
     steal_foreground, type_keys,
 };
+use crate::screenshot::has_content;
 
 /// 等宿主反應的上限。
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -52,6 +56,12 @@ pub struct Selected {
 
 pub struct Driver<'a> {
     host: &'a dyn Host,
+}
+
+/// 候選窗的底色，RGB。
+fn surface() -> [u8; 3] {
+    let c = Palette::system().surface;
+    [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8)
 }
 
 impl<'a> Driver<'a> {
@@ -214,9 +224,7 @@ impl<'a> Driver<'a> {
 
     fn candidate_window(&self) -> Option<HWND> {
         let pid = self.host.process();
-        // SAFETY: 以 NUL 結尾的常數字串。
-        let candidate = unsafe { CLASS.to_string() }.unwrap_or_default();
-        find_window(|w| process_of(w) == pid && class(w) == candidate)
+        find_window_of_class(CLASS, |w| process_of(w) == pid)
     }
 
     /// 等候選窗選到頁內第 `position` 項，回傳它。
@@ -225,9 +233,14 @@ impl<'a> Driver<'a> {
         let mut last = Err("候選窗沒有出現".to_string());
         wait_until(TIMEOUT, || {
             if let Some(w) = self.candidate_window() {
-                last = uia
-                    .name(w)
-                    .and_then(|n| parse_selected(&n).ok_or(format!("看不懂候選窗的名稱 {n:?}")));
+                last = if !is_uncovered(w) {
+                    Err("候選窗被別的視窗蓋住了".into())
+                } else if !has_content(w, surface()) {
+                    Err("候選窗是空的：看得到框，裡面沒有畫出候選字".into())
+                } else {
+                    uia.name(w)
+                        .and_then(|n| parse_selected(&n).ok_or(format!("看不懂候選窗的名稱 {n:?}")))
+                };
             }
             last.as_ref().is_ok_and(|s| s.position == position)
         });

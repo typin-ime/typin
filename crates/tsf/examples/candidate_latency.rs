@@ -130,7 +130,7 @@ mod window {
             bottom: 330,
         };
         let t = Instant::now();
-        let window = CandidateWindow::new().expect("建立候選窗");
+        let window = CandidateWindow::new(None).expect("建立候選窗");
         let create = super::ms(t.elapsed());
         let t = Instant::now();
         window.show(list, at.left, at).unwrap();

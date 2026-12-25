@@ -16,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ime_core::{DictBuilder, Syllable, Variant};
+use ime_tsf::candidate::CLASS;
 use ime_tsf::{CLSID, DllGetClassObject, mode};
 use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, GENERIC_ALL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
@@ -25,8 +26,8 @@ use windows::Win32::System::StationsAndDesktops::{
     CreateDesktopW, DESKTOP_CONTROL_FLAGS, SetThreadDesktop,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_2, VK_A, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN,
-    VK_S, VK_SHIFT, VK_SPACE,
+    SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_2, VK_A, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE,
+    VK_RETURN, VK_S, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_ThreadMgr, GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED,
@@ -38,8 +39,9 @@ use windows::Win32::UI::TextServices::{
     TF_ES_SYNC, TF_PRESERVEDKEY, TF_SELECTION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, GetWindowTextW, MSG, PM_REMOVE, PeekMessageW,
-    SendMessageW, TranslateMessage, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowW, GW_OWNER, GetWindow,
+    GetWindowTextW, MSG, PM_REMOVE, PeekMessageW, SendMessageW, TranslateMessage, WINDOW_EX_STYLE,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows_core::{BOOL, BSTR, GUID, IUnknown, Interface, PCWSTR, Ref, Result, implement, w};
 
@@ -475,6 +477,7 @@ fn the_composition_works_in_both_kinds_of_hosts() {
     on_hidden_desktop(rewrites_in_place);
     on_hidden_desktop(selects_only_the_composition);
     on_hidden_desktop(stays_out_of_disabled_documents);
+    on_hidden_desktop(the_typed_window_owns_the_candidates);
     on_hidden_desktop(moves_the_text_into_the_composition);
     drop(engine);
     let _ = std::fs::remove_file(dict);
@@ -561,6 +564,19 @@ fn stays_out_of_disabled_documents() {
         mode::write_i32(&disabled, host.client_id, 0);
         assert!(host.press(VK_S), "{guid:?}");
     }
+}
+
+/// 候選窗由正在輸入的視窗擁有，在開始選單這類疊在最上面的介面裡才看得到。
+fn the_typed_window_owns_the_candidates() {
+    let host = Host::classic("");
+    host.type_keys("g4");
+    assert!(host.press(VK_DOWN));
+    // SAFETY: 只查詢這個桌面上的視窗。
+    let owner = unsafe {
+        let window = FindWindowW(CLASS, None).expect("候選窗應該開著");
+        GetWindow(window, GW_OWNER)
+    };
+    assert_eq!(owner.ok(), host.window);
 }
 
 /// Ctrl+A 只選取組字區，不碰文件裡的其他文字；沒有組字時交給宿主。

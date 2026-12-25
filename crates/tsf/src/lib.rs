@@ -21,6 +21,8 @@ mod link;
 #[cfg(windows)]
 pub mod mode;
 #[cfg(windows)]
+mod owner;
+#[cfg(windows)]
 mod password;
 #[cfg(windows)]
 pub mod pill;

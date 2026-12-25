@@ -47,6 +47,37 @@ fn whole_screen() -> RECT {
     }
 }
 
+/// `window` 在螢幕上真的有內容：大半是 `background`（RGB），上面還有別的顏色（字）。
+/// 程式以為畫好了、螢幕上卻只有空框時，只有看像素才知道。
+pub fn has_content(window: HWND, background: [u8; 3]) -> bool {
+    let Some(r) = window_rect(window) else {
+        return false;
+    };
+    let Ok(pixels) = grab(r.left, r.top, r.right - r.left, r.bottom - r.top) else {
+        return false;
+    };
+    drawn(&pixels, background)
+}
+
+fn drawn(pixels: &[u8], background: [u8; 3]) -> bool {
+    let total = pixels.len() / 3;
+    let count = |accept: &dyn Fn(u8) -> bool| {
+        pixels
+            .chunks_exact(3)
+            .filter(|p| {
+                accept(
+                    (0..3)
+                        .map(|i| p[i].abs_diff(background[i]))
+                        .max()
+                        .unwrap_or(0),
+                )
+            })
+            .count()
+    };
+    // 底色容許一點誤差；字和底色的對比至少 4.5:1，差距遠大於 64。
+    count(&|d| d <= 2) * 3 > total && count(&|d| d > 64) * 200 > total
+}
+
 /// 由上而下、每像素 RGB 三個位元組。
 fn grab(x: i32, y: i32, width: i32, height: i32) -> windows_core::Result<Vec<u8>> {
     let mut info = BITMAPINFO {
@@ -94,4 +125,21 @@ fn grab(x: i32, y: i32, width: i32, height: i32) -> windows_core::Result<Vec<u8>
         .chunks_exact(4)
         .flat_map(|p| [p[2], p[1], p[0]])
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drawn;
+
+    #[test]
+    fn an_empty_frame_is_not_content() {
+        let background = [0xF9, 0xF9, 0xF9];
+        let fill = |color: [u8; 3], count: usize| color.repeat(count);
+        let text = [fill(background, 95), fill([0x1B; 3], 5)].concat();
+        assert!(drawn(&text, background));
+        assert!(!drawn(&fill(background, 100), background), "只有底色");
+        assert!(!drawn(&fill([0; 3], 100), background), "全黑");
+        let through = [fill([0xE6, 0xE8, 0xEC], 95), fill([0x1B; 3], 5)].concat();
+        assert!(!drawn(&through, background), "透出後面的視窗");
+    }
 }

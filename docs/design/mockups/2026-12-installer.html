@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-Hant-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Typin 注音 安裝流程 mockup</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:var(--background,#fff);color:var(--foreground,#171717);font:15px/1.6 "Segoe UI Variable Text","Segoe UI","Microsoft JhengHei UI",sans-serif}
+button,input{font:inherit;color:inherit}button{cursor:pointer}h1,p{margin:0}
+.win{--ink:#2b2118;--sun:#ffc53d;--out:cubic-bezier(.16,1,.3,1);--spring:cubic-bezier(.2,1.5,.4,1);
+  position:relative;width:calc(100% - 4px);max-width:780px;height:500px;margin:4px 2px 28px;background:#fff;color:#1f1a16;border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px rgb(0 0 0/.16),0 20px 44px -10px rgb(20 20 30/.35);display:grid;grid-template-columns:280px 1fr}
+.win :focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.cap{position:absolute;right:0;top:0;display:flex;font:10px/1 "Segoe Fluent Icons","Segoe MDL2 Assets";z-index:3}.cap i{font-style:normal;width:44px;height:34px;display:grid;place-items:center}
+/* 左邊：狗狗的舞台 */
+.stage{background:var(--sun);position:relative;overflow:hidden;color:var(--ink)}
+.pup{position:absolute;left:50%;top:84px;width:172px;margin-left:-86px;overflow:visible}
+.pup path{fill:none;stroke:var(--ink);stroke-width:20;stroke-linecap:round;stroke-linejoin:round}
+.pup .mouth,.pup .eyes,.pup .face{transform-box:fill-box;transform-origin:center}
+.pup .open{fill:var(--ink);stroke:none;opacity:0;transform-box:fill-box;transform-origin:50% 0}
+.demo{position:absolute;left:20px;right:20px;bottom:26px;min-height:128px;background:#fff;border-radius:16px;padding:16px 14px;display:grid;place-content:center;justify-items:center;gap:11px;text-align:center}
+.demo::before{content:"";position:absolute;top:-9px;left:50%;width:20px;height:20px;margin-left:-10px;background:#fff;border-radius:4px;transform:rotate(45deg)}
+.demo:empty{display:none}
+.ks{display:flex;gap:4px;justify-content:center}.ks i{font:500 17px/1 "Microsoft JhengHei UI",sans-serif;min-width:29px;height:32px;padding:0 6px;border:1px solid #cfc8bf;border-bottom-width:3px;border-radius:6px;display:grid;place-items:center;background:#fff}.ks .bad{border-color:#b3261e;color:#b3261e}
+.res{font:500 23px/1.35 "Microsoft JhengHei UI",sans-serif}.res.sm{font-size:17px}
+.pup.eat .mouth{opacity:0}.pup.eat .open{opacity:1}
+/* 右邊 */
+.pane{display:flex;flex-direction:column;padding:46px 28px 20px;min-width:0}
+.pane h1{font-size:25px;line-height:1.3;font-weight:700;font-family:"Microsoft JhengHei UI",sans-serif}
+.body{flex:1;min-height:0;margin-top:14px;display:flex;flex-direction:column}
+.foot{display:flex;align-items:center;gap:8px;min-height:38px}
+.dots{display:flex;gap:6px;margin-right:auto}.dots i{width:8px;height:8px;border-radius:8px;background:#ddd6cd;transition:width .3s var(--out),background .2s}.dots .on{width:24px;background:var(--ink)}
+.b{min-width:92px;height:38px;border-radius:8px;border:1px solid #cbc4bb;background:#fff;padding:0 18px;transition:transform .18s var(--out)}
+.b.p{background:var(--ink);color:#fff;border-color:var(--ink);font-weight:600}.b:hover{transform:translateY(-1px)}.b:active{transform:scale(.96)}
+.big{font-size:16px;line-height:1.7;color:#544a41}
+/* 開關列 */
+.opts{display:grid}
+.o{display:flex;align-items:center;justify-content:space-between;width:100%;height:43px;border:0;border-radius:8px;background:none;padding:0 10px;text-align:left;font-size:15.5px}
+.o:hover,.o.cur{background:#f6f2ec}
+.sw{width:42px;height:24px;border-radius:24px;border:1.5px solid #8a8178;position:relative;flex:none;transition:background .2s,border-color .2s}.sw::after{content:"";position:absolute;left:3.5px;top:3.5px;width:14px;height:14px;border-radius:14px;background:#6d645b;transition:transform .32s var(--spring),background .2s}
+[aria-checked=true] .sw{background:var(--ink);border-color:var(--ink)}[aria-checked=true] .sw::after{transform:translateX(18px);background:var(--sun)}
+/* 詞庫卡 */
+.packs{display:grid;gap:10px}
+.k{display:flex;align-items:center;gap:14px;border:1.5px solid #d9d2c9;border-radius:12px;background:#fff;padding:14px 16px;text-align:left;transition:border-color .2s,background .2s,transform .18s var(--out)}
+.k:hover{transform:translateY(-2px)}.k:active{transform:scale(.985)}
+.k[aria-checked=true]{border-color:var(--ink);background:#fff6df}
+.k b{display:block;font-size:17px}.k span span{color:#5f564d;font-size:14px}
+.ck{width:26px;height:26px;border-radius:26px;border:1.5px solid #8a8178;flex:none;display:grid;place-items:center;margin-left:auto}.ck svg{width:14px;stroke:var(--sun);fill:none;stroke-width:3;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:20;stroke-dashoffset:20;transition:stroke-dashoffset .25s var(--out)}
+[aria-checked=true] .ck{background:var(--ink);border-color:var(--ink)}[aria-checked=true] .ck svg{stroke-dashoffset:0}
+/* 進度 */
+.bar{height:14px;border-radius:14px;background:#eee8df;overflow:hidden;margin-top:auto}.bar i{display:block;height:100%;width:0;background:var(--sun);border-radius:14px;transition:width .5s var(--out)}
+.now{margin:12px 0 auto;color:#544a41}
+/* 試打 */
+.try{width:100%;height:64px;border:1.5px solid #8a8178;border-radius:12px;padding:0 18px;font:24px "Microsoft JhengHei UI",sans-serif;margin-top:20px}
+.try::placeholder{color:#746b61}
+.key{display:inline-grid;place-items:center;min-width:52px;height:40px;padding:0 13px;border:1px solid #bdb5ab;border-bottom-width:4px;border-radius:8px;background:#fff;font-weight:600}
+.combo{display:flex;align-items:center;gap:10px;margin-top:6px;font-size:16px}
+.fly{position:absolute;font:600 19px/1 "Microsoft JhengHei UI",sans-serif;width:36px;height:38px;border:1px solid #cfc8bf;border-bottom-width:3px;border-radius:7px;background:#fff;display:grid;place-items:center;left:0;top:0;opacity:0}
+.note{color:var(--muted-foreground,#666);font-size:14px}
+@media(max-width:640px){.win{grid-template-columns:200px 1fr}.pup{width:130px;margin-left:-65px}.demo{left:10px;right:10px}.pane{padding:46px 16px 16px}.ks i{min-width:23px;padding:0 3px;font-size:15px}}
+@media(prefers-reduced-motion:no-preference){
+.pup .face{animation:breathe 2.6s ease-in-out infinite}
+.pup .eyes{animation:blink 4.4s infinite}
+.pup.hop{animation:hop .62s var(--out)}
+.pup.shake .face{animation:tilt .5s var(--out)}
+.pup.eat .open{animation:chew .34s ease-in-out infinite alternate}
+.in>*{animation:rise .42s var(--out) both}.in>*:nth-child(2){animation-delay:.05s}
+.opts .o,.packs .k{animation:rise .42s var(--out) both;animation-delay:calc(var(--i)*32ms)}
+.demo i,.demo .res{animation:pop .36s var(--spring) both;animation-delay:calc(var(--i,0)*85ms)}
+.combo .key{animation:press 1.8s var(--out) infinite}.combo .key+.key{animation-delay:.09s}
+}
+@media(prefers-reduced-motion:reduce){.win *{transition:none!important}}
+@keyframes breathe{50%{transform:translateY(3px) scaleY(.985)}}
+@keyframes blink{0%,94%,100%{transform:none}97%{transform:scaleY(.12)}}
+@keyframes hop{0%{transform:scale(1.08,.9)}35%{transform:translateY(-26px) scale(.96,1.05)}70%{transform:translateY(0) scale(1.05,.95)}100%{transform:none}}
+@keyframes tilt{0%{transform:rotate(-11deg)}50%{transform:rotate(7deg)}100%{transform:none}}
+@keyframes chew{from{transform:scaleY(.45)}to{transform:scaleY(1.1)}}
+@keyframes rise{from{opacity:0;transform:translateY(12px)}}
+@keyframes pop{from{opacity:0;transform:scale(.5) translateY(8px)}}
+@keyframes press{0%{transform:translateY(4px)}25%,100%{transform:none}}
+.still *{animation:none!important;transition:none!important}
+body{padding:32px}.intro{max-width:760px;margin-bottom:20px}
+.grid[id]{display:grid;gap:36px;margin-top:20px}.grid figure{margin:0}.grid figcaption{margin-bottom:8px;font:600 15px/1.5 "Segoe UI","Microsoft JhengHei UI",sans-serif}
+.ph{width:812px;padding:12px 16px 24px;background:#eceff3;border-radius:12px}.ph .win{margin:4px 2px 0}
+</style></head><body>
+<div class="intro"><p>安裝與首次使用是同一個流程。第一個視窗可以操作，下面是每一步的靜止畫面。進度是模擬的。</p></div>
+<div id="live"></div>
+<div class="grid" id="install">
+<figure><figcaption><b>1a 歡迎</b></figcaption><div class="ph"></div></figure>
+<figure><figcaption><b>1b 選擇功能</b></figcaption><div class="ph"></div></figure>
+<figure><figcaption><b>1c 選擇主題詞庫</b></figcaption><div class="ph"></div></figure>
+<figure><figcaption><b>1d 安裝中</b></figcaption><div class="ph"></div></figure>
+<figure><figcaption><b>1e 完成並試打</b></figcaption><div class="ph"></div></figure>
+</div>
+<script>
+const shell=`<div class="win"><div class="cap" aria-hidden="true"><i>&#xE921;</i><i>&#xE8BB;</i></div>
+<div class="stage"><svg class="pup" viewBox="30 70 196 140" aria-hidden="true"><g class="face"><g class="eyes"><path d="M48 124 80 96"/><path d="M176 96 208 124"/></g><path class="mouth" d="M98 142 128 170 158 142"/><path class="open" d="M96 140H160C160 178 146 194 128 194S96 178 96 140Z"/></g></svg><div class="demo" aria-hidden="true"></div></div>
+<div class="pane"><div class="in main" style="flex:1;display:flex;flex-direction:column;min-height:0"></div><div class="foot"></div></div></div>`;
+function installer(root,at,live){
+root.innerHTML=shell;const win=root.querySelector('.win'),$=c=>win.querySelector('.'+c),calm=!live||matchMedia('(prefers-reduced-motion:reduce)').matches;
+if(!live){win.classList.add('still');win.inert=true}
+const pup=$('pup'),demo=$('demo');
+const act=c=>{pup.classList.remove('hop','shake');void pup.getBoundingClientRect();pup.classList.add(c)};
+const ks=(a,bad=-1)=>`<div class="ks">${a.map((c,i)=>`<i style="--i:${i}" class="${i===bad?'bad':''}">${c}</i>`).join('')}</div>`;
+const res=(t,i,c='')=>`<div class="res ${c}" style="--i:${i}">${t}</div>`;
+const F=[
+ ['中英混打',0,res('這個 bug 明天修',0,'sm')],
+ ['模糊音',0,ks(['ㄘ','ㄈ','ㄢ','ˋ'])+res('吃飯',5)],
+ ['自動補聲調',0,ks(['ㄋ','ㄧ','ㄏ','ㄠ'])+res('你好',5)],
+ ['鄰鍵容錯',1,ks(['ㄩ','ㄣ','ㄕ','ㄨ','ㄢ','ˊ'],2)+res('暈船',7)],
+ ['表情符號與顏文字',1,res('笑死',0)+res('😂 🤣 😆 XD',3)],
+ ['快速片語',1,res('地址',0)+res('臺北市信義區市府路 1 號',3,'sm')],
+ ['讀音查詢',0,res('犇',0)+ks(['ㄅ','ㄣ'])]];
+const P=[['流行語','不揪、尊嘟假嘟、歸剛欸',1,'不揪'],['動漫與遊戲','芙莉蓮、炭治郎、原神',0,'芙莉蓮'],['台灣地名與路名','鹿港、太麻里、忠孝東路',0,'太麻里']];
+let step=0,timer;
+const foot=(next,back=true,skip='')=>{$('foot').innerHTML=`<div class="dots" role="img" aria-label="第 ${step+1} 步，共 5 步">${[0,1,2,3,4].map(i=>`<i class="${i===step?'on':''}"></i>`).join('')}</div>${back?'<button class="b" data-go="back">上一步</button>':''}${next?`<button class="b p" data-go="next">${next}</button>`:''}`;
+ if(back)win.querySelector('[data-go=back]').onclick=()=>go(step-1);if(next)win.querySelector('[data-go=next]').onclick=()=>go(step===4?0:step+1)};
+const show=h=>{const m=$('main');m.classList.remove('in');m.innerHTML=h;void m.offsetWidth;m.classList.add('in')};
+const S=[
+()=>{demo.innerHTML=res('嗨！',2);show(`<h1>安裝 Typin 注音</h1><div class="body"><p class="big">原本的輸入法會保留。</p></div>`);foot('開始',false)},
+()=>{show(`<h1>想用哪些功能？</h1><div class="body"><div class="opts">${F.map((f,i)=>`<button class="o" style="--i:${i}" role="switch" aria-checked="${!!f[1]}">${f[0]}<span class="sw"></span></button>`).join('')}</div></div>`);
+ const all=[...win.querySelectorAll('.o')];let cur=-1;const see=i=>{if(cur===i)return;cur=i;all.forEach((x,j)=>x.classList.toggle('cur',j===i));demo.innerHTML=F[i][2]};
+ all.forEach((x,i)=>{x.onmouseenter=x.onfocus=()=>see(i);x.onclick=()=>{F[i][1]=+!F[i][1];x.setAttribute('aria-checked',!!F[i][1]);act(F[i][1]?'hop':'shake')}});see(3);foot('下一步')},
+()=>{demo.innerHTML=res('要帶哪幾包？',0,'sm');show(`<h1>選擇主題詞庫</h1><div class="body"><div class="packs">${P.map((p,i)=>`<button class="k" style="--i:${i}" role="checkbox" aria-checked="${!!p[2]}"><span><b>${p[0]}</b><span>${p[1]}</span></span><span class="ck"><svg viewBox="0 0 16 16"><path d="M3 8.5 6.5 12 13 4.5"/></svg></span></button>`).join('')}</div></div>`);
+ win.querySelectorAll('.k').forEach((x,i)=>x.onclick=()=>{P[i][2]=+!P[i][2];x.setAttribute('aria-checked',!!P[i][2]);demo.innerHTML=res(P[i][2]?P[i][3]:'下次再說',0);act(P[i][2]?'hop':'shake')});foot('安裝')},
+()=>{demo.innerHTML='';show(`<h1>安裝中</h1><div class="body"><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="安裝進度"><i></i></div><p class="now" aria-live="polite"></p></div>`);foot('',false);pup.classList.add('eat');
+ const jobs=['輸入法',...P.filter(p=>p[2]).map(p=>p[0]),'你的設定'],bar=win.querySelector('.bar i'),now=win.querySelector('.now');let n=0;const N=jobs.length*3;
+ const tick=()=>{if(n>=N){clearInterval(timer);go(4);return}now.textContent='正在安裝：'+jobs[Math.floor(n/3)];n++;const v=Math.round(n/N*100);bar.style.width=v+'%';bar.parentNode.setAttribute('aria-valuenow',v);feed()};if(!live)n=2;tick();if(live)timer=setInterval(tick,520)},
+()=>{demo.innerHTML=res('好了！',1);show(`<h1>裝好了，試打一句</h1><div class="body"><div class="combo"><span class="key">Win</span><span class="key">空白鍵</span>切換到 Typin</div><input class="try" aria-label="試打一句" placeholder="在這裡打字"></div>`);foot('完成',false);act('hop');party();
+ win.querySelector('.try').oninput=()=>act('hop')}];
+function go(n){clearInterval(timer);pup.classList.remove('eat');step=n;S[n]();if(n&&n<3)act('hop');if(started)($('main').querySelector('button,input')||$('foot').querySelector('button')||win).focus?.({preventScroll:true})}
+const B='ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙ';
+const key=()=>{const e=document.createElement('span');e.className='fly';e.setAttribute('aria-hidden','true');e.textContent=B[Math.random()*B.length|0];return e};
+/* 注音鍵從右邊飛進狗狗嘴裡 */
+function feed(){if(calm)return;const st=$('stage'),e=key(),x=st.clientWidth/2-18,y0=300+Math.random()*110;st.append(e);
+ e.animate([{transform:`translate(${st.clientWidth}px,${y0}px) rotate(50deg)`,opacity:1},{transform:`translate(${x+50}px,${y0-70}px) rotate(-20deg)`,opacity:1,offset:.5},{transform:`translate(${x}px,168px) scale(.25)`,opacity:1}],{duration:620,easing:'cubic-bezier(.25,.8,.5,1)'}).onfinish=()=>e.remove()}
+function party(){if(calm)return;const st=$('stage');for(let i=0;i<14;i++){const e=key(),a=Math.PI*(1.1+.8*i/13),d=120+Math.random()*70,x=st.clientWidth/2-18;st.prepend(e);
+ e.animate([{transform:`translate(${x}px,140px) scale(.3)`,opacity:1},{transform:`translate(${x+Math.cos(a)*d}px,${140+Math.sin(a)*d*.7}px) rotate(${Math.random()*200-100}deg)`,opacity:1,offset:.45},{transform:`translate(${x+Math.cos(a)*d*1.3}px,${430}px) rotate(${Math.random()*400-200}deg)`,opacity:0}],{duration:1500+Math.random()*500,easing:'cubic-bezier(.2,.8,.4,1)'}).onfinish=()=>e.remove()}}
+let started=false;go(at);started=live;
+}
+installer(document.getElementById('live'),0,true);
+document.querySelectorAll('#install .ph').forEach((e,i)=>installer(e,i,false));
+</script></body></html>

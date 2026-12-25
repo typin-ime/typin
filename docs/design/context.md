@@ -24,6 +24,7 @@ product：面向一般使用者，開源發布。
 
 ## 調性
 三個形容詞：安靜、跟手、像系統內建 ／ 想要的感覺像：Windows 11 原生輸入法
+以上是打字時的畫面。標誌、官方網站與安裝流程可以有個性，見 [brand.md](brand.md)。
 
 ## Tokens 與元件
 - Tokens：設定介面的色值在 `settings/web/styles.css` 的 `:root`（依 M2/M3 mockup 第 3 節）；候選窗跟隨系統強調色、深淺色與對比佈景主題的系統色。
@@ -41,3 +42,5 @@ product：面向一般使用者，開源發布。
 - 「別再這樣選」的回饋（候選窗，見 M2/M3 mockup 2）：關鍵時刻 2
 - 小功能的候選與表情層（候選窗，見 M2/M3 mockup 4）：關鍵時刻 1、3
 - 設定介面（Tauri，現在三頁：輸入、詞庫、關於；功能做好後再加候選窗、學習紀錄、更新，見 D17 與 M2/M3 mockup 3；標題列、側邊欄與搜尋見 D20–D23 與 [settings-shell mockup](mockups/2026-12-settings-shell.html)）：不在打字的關鍵路徑上
+- 安裝與首次使用（見 D33 與 [installer mockup](mockups/2026-12-installer.html)）：不在打字的關鍵路徑上
+- 官方網站與更新日誌（見 D30–D32 與 [website mockup](mockups/2026-12-website.html)）：不在 app 裡

@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="zh-Hant-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Typin 注音 官方網站 mockup</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:var(--background,#fff);color:var(--foreground,#171717);font:15px/1.65 var(--font-sans,"Segoe UI","Microsoft JhengHei UI",sans-serif)}
+h1,h2,h3,p,ul{margin:0;padding:0}button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:2px solid #1a6fd0;outline-offset:2px}
+[hidden]{display:none!important}
+/* 網站：以 1240 寬設計，再縮到訊息寬度 */
+.site{width:1240px;background:#fff;color:#1d1d1f;font:400 18px/1.75 "Noto Sans TC","Microsoft JhengHei UI",sans-serif}
+.site a{color:inherit}
+.w{width:1040px;margin:0 auto}
+.top{display:flex;align-items:center;justify-content:space-between;height:72px;font-size:16px}
+.top b{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px}
+.top nav{display:flex;gap:30px}.top nav a{text-decoration:none}
+.site h1{font-size:60px;line-height:1.22;font-weight:700;letter-spacing:-.015em}
+.site h2{font-size:36px;line-height:1.35;font-weight:700;letter-spacing:-.005em}
+.lede{font-size:22px;line-height:1.65;color:#4b4b50;margin-top:16px}
+.dl{display:inline-flex;align-items:center;gap:11px;background:#1d1d1f;color:#fff!important;text-decoration:none;font-weight:500;font-size:18px;border-radius:8px;padding:13px 22px;line-height:1.4}
+.get{display:flex;align-items:center;gap:20px;margin-top:28px}
+.get small{font-size:15.5px;color:#5c5c61;line-height:1.5}
+/* Windows 視窗 */
+.win{background:#fff;border-radius:9px;box-shadow:0 0 0 1px rgb(0 0 0/.13),0 28px 60px -12px rgb(20 30 50/.32),0 8px 18px rgb(20 30 50/.1);font:400 14px/1.5 "Segoe UI Variable Text","Segoe UI","Microsoft JhengHei UI",sans-serif;color:#1b1b1b}
+.cap{display:flex;margin-left:auto;font:10px/1 "Segoe Fluent Icons","Segoe MDL2 Assets"}.cap i{font-style:normal;width:46px;height:40px;display:grid;place-items:center}
+.tbar{display:flex;align-items:center;background:#e9eef6;border-radius:9px 9px 0 0;height:42px}
+.tab{align-self:flex-end;background:#fbfcfe;border-radius:8px 8px 0 0;height:34px;display:flex;align-items:center;gap:56px;padding:0 12px 0 14px;margin-left:10px;font-size:12.5px}
+.ic{font-family:"Segoe Fluent Icons","Segoe MDL2 Assets";font-style:normal}
+.mb{display:flex;gap:24px;height:38px;align-items:center;padding:0 18px;background:#fbfcfe;border-bottom:1px solid #e7e9ee;font-size:13px}
+.txt{font-family:"Microsoft JhengHei UI","Microsoft JhengHei",sans-serif;font-size:21px;line-height:1.95}
+.sb{border-top:1px solid #e7e9ee;background:#fbfcfe;height:30px;display:flex;align-items:center;gap:44px;padding:0 18px;font-size:12px;color:#5b5b5b;border-radius:0 0 9px 9px}
+.seg{border-bottom:1px dashed #1b1b1b;padding-bottom:1px}.seg.cur{border-bottom:2.5px solid #1b1b1b}
+.car{display:inline-block;width:1.5px;height:1.15em;background:#111;vertical-align:-.2em}
+.sel{background:#0078d4;color:#fff}
+/* 候選窗：尺寸與色值同實機 */
+.cand{display:inline-flex;align-items:center;background:#f9f9f9;border:1px solid rgb(0 0 0/.1);border-radius:8px;padding:4px;box-shadow:0 8px 16px rgb(0 0 0/.16);font:400 15px/1.35 "Microsoft JhengHei UI",sans-serif;white-space:nowrap;color:#1b1b1b;zoom:1.2}
+.cand span{position:relative;padding:5px 10px 5px 12px;border-radius:4px}.cand small{font-size:12px;color:#616161;margin-right:7px}
+.cand .on{background:rgb(0 0 0/.06)}.cand .on::before{content:"";position:absolute;left:0;top:23%;height:54%;width:3px;border-radius:2px;background:#005fb8}
+.cand i{font:10px "Segoe Fluent Icons","Segoe MDL2 Assets";color:#616161;padding:0 7px}.cand i.x{opacity:.3}
+/* 段落 */
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:56px}
+.cols p b{font-weight:700}
+.sec{padding:104px 0 0}
+.split{display:grid;grid-template-columns:350px minmax(0,1fr);gap:70px;align-items:center}
+.split p{margin-top:14px;color:#3d3d42}
+.site kbd{font:500 .86em "Segoe UI",sans-serif;border:1px solid #c9c9ce;border-bottom-width:2px;border-radius:5px;padding:1px 7px;background:#fff}
+.faq{border-top:1px solid #dcdce0;margin-top:30px}.faq details{border-bottom:1px solid #dcdce0;padding:18px 0}.faq summary{list-style:none;display:flex;justify-content:space-between;align-items:center;font-weight:500;cursor:pointer;font-size:19px}.faq summary::-webkit-details-marker{display:none}.faq summary::after{content:"\E70D";font:14px "Segoe Fluent Icons","Segoe MDL2 Assets";color:#5c5c61}.faq [open] summary::after{transform:rotate(180deg)}.faq p{color:#3d3d42;margin-top:8px;max-width:720px}
+.end{display:flex;justify-content:space-between;align-items:center;padding:78px 0 84px}
+.foot{border-top:1px solid #dcdce0;font-size:14.5px;color:#5c5c61;display:flex;gap:28px;padding:24px 0 34px}
+/* 設定視窗 */
+.set{display:grid;grid-template-columns:150px 1fr;background:#f3f3f3;border-radius:0 0 9px 9px}
+.set ul{list-style:none;padding:10px 6px}.set li{padding:8px 12px;border-radius:5px;display:flex;gap:12px;align-items:center;position:relative}.set li.on{background:#e6e6e6}.set li.on::before{content:"";position:absolute;left:0;top:28%;height:44%;width:3px;border-radius:2px;background:#005fb8}
+.set main{padding:14px 22px 24px}.set h3{font-size:22px;font-weight:600;margin-bottom:12px}
+.rowc{background:#fbfbfb;border:1px solid #e5e5e5;border-radius:6px;display:flex;align-items:center;justify-content:space-between;padding:12px 16px;margin-top:4px}.rowc small{display:block;color:#616161;font-size:12.5px}
+.tg{width:40px;height:20px;border-radius:20px;background:#005fb8;position:relative;flex:none}.tg::after{content:"";position:absolute;right:4px;top:4px;width:12px;height:12px;border-radius:50%;background:#fff}.tg.off{background:#fff;border:1px solid #8a8a8a}.tg.off::after{right:auto;left:3px;top:3px;background:#5d5d5d}
+/* 對話 */
+.chat{background:#f4f5f7;border-radius:12px;overflow:hidden}
+.chat .hd{background:#fff;height:56px;display:flex;align-items:center;padding-left:20px;border-bottom:1px solid #e4e6ea;font-size:16px;font-weight:600}.chat .hd span{color:#73767d;font-weight:400;margin-left:7px}
+.ms{padding:22px 22px 26px;display:grid;gap:13px;font-family:"Microsoft JhengHei UI",sans-serif;font-size:18px;line-height:1.5}
+.m{display:flex;gap:10px;align-items:flex-end}.m .av{width:38px;height:38px;border-radius:50%;flex:none;align-self:flex-start;display:grid;place-items:center;color:#fff;font-size:15px}
+.m .n{font-size:13px;color:#6b6e75;margin-bottom:2px}.m .b{background:#fff;border-radius:4px 16px 16px 16px;padding:9px 15px;display:inline-block}
+.m time{font:12px "Segoe UI",sans-serif;color:#6b6e75;line-height:1.35;white-space:pre-line}
+.m.me{flex-direction:row-reverse}.m.me .b{background:#ffd56b;border-radius:16px 4px 16px 16px}.m.me time{text-align:right}
+.box{background:#fff;border-top:1px solid #e4e6ea;padding:16px 22px 74px;font:18px/1.6 "Microsoft JhengHei UI",sans-serif;position:relative;min-height:64px}
+.site h1{font-size:56px}.site .lede{font-size:21px;max-width:440px}
+.type{background:#fff;font:400 30px/1.5 "Microsoft JhengHei UI",sans-serif;padding:26px 30px 30px}
+.keys{display:flex;gap:4px;padding:24px 30px 20px;background:#f4f5f7;border-bottom:1px solid #e4e6ea}
+.keys span{display:flex;gap:3px;margin-right:9px}.keys i{font:400 19px/1 "Microsoft JhengHei UI",sans-serif;background:#fff;border:1px solid #cdd0d6;border-bottom-width:2px;border-radius:5px;width:31px;height:35px;display:grid;place-items:center}
+.keys .bad{border-color:#b3261e;color:#b3261e;position:relative}.keys .bad::after{content:attr(data-w);position:absolute;top:42px;left:50%;transform:translateX(-50%);white-space:nowrap;font:13px/1.3 "Microsoft JhengHei UI",sans-serif;color:#b3261e}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:72px 48px}.two h3{font-size:23px;line-height:1.4;margin-top:24px}.two p{margin-top:6px;color:#3d3d42;font-size:17px}
+.shot{height:268px;background:#eef0f3;border-radius:10px;overflow:hidden;position:relative;font:19px/1.7 "Microsoft JhengHei UI",sans-serif}
+.pane{position:absolute;left:36px;top:36px;right:-20px;bottom:-20px;background:#fff;border-radius:9px;box-shadow:0 0 0 1px rgb(0 0 0/.1),0 14px 30px -8px rgb(20 30 50/.25);padding:22px 26px}
+.pane .cand{position:relative;zoom:1}
+.emo{display:inline-grid;grid-template-columns:repeat(5,auto);background:#f9f9f9;border:1px solid rgb(0 0 0/.1);border-radius:8px;padding:8px;box-shadow:0 8px 16px rgb(0 0 0/.16);font-size:20px;line-height:1.2;position:relative}
+.emo b{grid-column:1/-1;font:13px/1.4 "Microsoft JhengHei UI",sans-serif;color:#616161;padding:2px 6px 6px}.emo span{display:grid;justify-items:center;gap:2px;padding:5px 11px;border-radius:4px;white-space:nowrap;font-size:18px}.emo small{font:10px "Segoe UI";color:#616161}.emo .on{background:rgb(0 0 0/.06)}
+.del{color:#616161;text-decoration:line-through}
+.also{display:grid;grid-template-columns:1fr 1fr;gap:0 48px;margin-top:22px}.also div{border-top:1px solid #dcdce0;padding:17px 0 19px}.also b{font-weight:500;font-size:19px;display:block}.also span{color:#4b4b50;font-size:16.5px;line-height:1.6;display:block}
+.pill{display:inline-block;background:#fff;border:1px solid rgb(0 0 0/.12);border-radius:99px;font-size:14px;line-height:1;padding:8px 13px;box-shadow:0 4px 10px rgb(0 0 0/.12);margin-top:9px}
+.win .keys.last{border-top:1px solid #e4e6ea}
+.spec{margin:34px 0 0}.spec div{display:grid;grid-template-columns:230px 250px 1fr;align-items:baseline;border-top:1px solid #dcdce0;padding:17px 0}.spec div:last-child{border-bottom:1px solid #dcdce0}
+.spec dt{font-weight:500;font-size:19px}.spec dd{margin:0;color:#4b4b50;font-size:17px}.spec dd.v{font-size:26px;font-weight:700;color:#1d1d1f;line-height:1.3}
+.note{font-size:15px;color:#5c5c61;margin-top:14px}
+.tri{display:grid;grid-template-columns:repeat(3,1fr);gap:26px;margin-top:38px;align-items:start}.tri .win{height:222px;overflow:hidden}.tri figure{margin:0}.tri figcaption{font-weight:500;font-size:18px;margin-top:20px}.tri .ms{font-size:17px;padding:20px 18px}
+.site mark{background:#ffe08a;color:inherit;border-radius:3px;padding:1px 2px}
+.note2{padding:20px 24px;font:17px/2 "Microsoft JhengHei UI",sans-serif}
+.lst div{display:flex;justify-content:space-between;align-items:center;border-top:1px solid #e9e9ec;padding:11px 22px;font:17px/1.5 "Microsoft JhengHei UI",sans-serif}.lst span+span{color:#005fb8;font-size:14.5px}
+.spec{display:grid;grid-template-columns:repeat(4,1fr);gap:0 32px;border-top:1px solid #dcdce0}.spec div,.spec div:last-child{display:block;border:0;padding:22px 0 0}.spec dt{font-size:17px;color:#4b4b50}.spec dd.v{font-size:32px;margin-top:4px}.note{margin-top:22px}
+.also{grid-template-columns:repeat(3,1fr)}
+@media(prefers-reduced-motion:no-preference){
+.pop{animation:pop .42s cubic-bezier(.2,1.5,.4,1) both}
+.top b:hover svg,.hi{animation:wig .6s cubic-bezier(.2,1.4,.4,1)}
+}
+@keyframes pop{from{opacity:0;transform:translateY(10px) scale(.86)}}
+@keyframes wig{0%{transform:rotate(-14deg) scale(1.12)}45%{transform:rotate(9deg)}100%{transform:none}}
+.site .ver{display:flex;gap:12px;align-items:baseline;font-size:15.5px;color:#5c5c61;margin-top:14px}.site .ver a{color:#1d1d1f;text-underline-offset:4px}
+/* 更新日誌 */
+.log{padding:56px 0 90px}.site .log h1{font-size:46px}
+.rel{display:grid;grid-template-columns:240px 1fr;gap:40px;border-top:1px solid #dcdce0;padding:38px 0 44px}.rel:first-of-type{margin-top:36px}
+.site .rel h2{font-size:26px;line-height:1.3}.rel time{display:block;color:#5c5c61;font-size:15.5px;margin-top:4px}.rel .gh{display:inline-block;margin-top:12px;font-size:15.5px;text-underline-offset:4px}
+.rel h3{font-size:16px;font-weight:700;margin:26px 0 6px}.rel h3:first-child{margin-top:4px}
+.rel ul{list-style:none}.rel li{padding:4px 0 4px 20px;position:relative}.rel li::before{content:"";position:absolute;left:2px;top:17px;width:7px;height:7px;border-radius:7px;background:#ffc53d}
+.skins{background:#eef0f3;border-radius:10px;padding:30px 28px;display:flex;flex-wrap:wrap;gap:18px 22px;margin-bottom:26px}
+.skins .cand{zoom:1.1}.s1.cand{background:#ffc53d;color:#2b2118;border-color:#2b2118;border-radius:18px;padding:5px 9px}.s1.cand small{color:#4d3b22}.s1.cand .on{background:#2b2118;color:#fff;border-radius:14px}.s1.cand .on small{color:#ffd56b}.s1.cand .on::before,.s2.cand .on::before{display:none}
+.s2.cand{background:#1f2430;color:#f1f3f7;border-color:#1f2430}.s2.cand small{color:#a9b2c3}.s2.cand .on{background:#8fd3b6;color:#13251d}.s2.cand .on small{color:#1f4636}
+/* 手機：內容相同，只換版面 */
+.phone{
+.site{width:390px;border:1px solid var(--border,#d5d5d5);border-radius:16px;overflow:hidden;font-size:17px;line-height:1.7;padding-bottom:1px}
+.w{width:auto;margin:0 20px}
+.top{height:60px}.menu{border:0;background:none;width:48px;height:48px;margin-right:-14px;font-size:19px;color:#1d1d1f}
+.site h1{font-size:44px}.site h2{font-size:28px}
+.site .w[style*="450px"]{display:block!important;padding-top:28px!important}
+.site .w[style*="450px"]>.win{margin-top:40px}
+.get{flex-direction:column;align-items:stretch;gap:10px;margin-top:22px}.get small{text-align:center}.dl{justify-content:center;min-height:52px}
+.sec{padding-top:72px}
+.site .split{display:flex!important;flex-direction:column;align-items:stretch;gap:26px}
+.site .split>div:has(>h2){order:-1}.split p{margin-top:10px}
+.cap i{width:34px;height:36px}
+.chat .hd{height:48px;font-size:15px;padding-left:16px}.ms{padding:18px 14px 20px;font-size:17px}.m .av{width:34px;height:34px}
+.box{padding:16px 14px 22px}
+.cand{zoom:1!important;font-size:15px;max-width:100%;overflow:hidden}.cand span{padding:5px 7px 5px 9px}.cand small{margin-right:5px}
+.txt{padding:18px 16px 24px!important;font-size:18px!important}
+.keys{padding:16px 14px 34px!important;gap:2px}.keys span{gap:1.5px;margin-right:4px}.keys i{width:19.5px;height:30px;font-size:14px;border-radius:4px}.keys .bad::after{top:34px;font-size:12.5px}
+.type{font-size:26px;padding:14px 16px 18px!important}
+.tri{grid-template-columns:1fr;gap:30px;margin-top:24px}.tri .win{height:auto}.tri figcaption{margin-top:14px}.note2{padding:14px 20px 18px}
+.lst{margin:16px 0 0 34px!important}.lst div{padding:6px 16px;min-height:48px}
+.two{grid-template-columns:1fr;gap:48px}.shot{height:214px}.pane{left:20px;top:22px;padding:16px 18px;font-size:18px}
+.spec{grid-template-columns:1fr 1fr;margin-top:24px}.spec dd.v{font-size:27px}
+.also{grid-template-columns:1fr 1fr;gap:0 20px}.also span{font-size:15px}
+.faq summary{font-size:17.5px;gap:16px;line-height:1.5}.faq details{padding:15px 0}
+.end{display:block;padding:64px 0 48px}.end .dl{display:flex;margin-top:18px}
+.foot{flex-wrap:wrap;gap:4px 24px;padding:18px 0 24px}.foot a{padding:10px 0}.foot span{width:100%}
+.site .ver{display:flex;gap:12px;align-items:baseline;font-size:15.5px;color:#5c5c61;margin-top:14px}.site .ver a{color:#1d1d1f;text-underline-offset:4px}
+.site .ver{justify-content:center;margin-top:8px}.site .ver a{padding:10px 0}
+.w{width:auto;margin:0 20px}
+.log{padding:26px 0 48px}.site .log h1{font-size:36px}.rel{grid-template-columns:1fr;gap:18px;padding:28px 0 32px}.rel:first-of-type{margin-top:22px}.skins{padding:20px 16px}.skins .cand{zoom:1}
+}
+/* mockup 外框 */
+body{padding:32px;width:1304px}.grid[id]{display:grid;gap:40px;justify-items:start}
+.grid[id]>figure{margin:0}.grid[id]>figure>figcaption{margin-bottom:10px;font:600 15px/1.5 "Segoe UI","Microsoft JhengHei UI",sans-serif}
+.ph{border:1px solid #d5d5d5;border-radius:12px;overflow:hidden}.ph.phone{width:390px}
+.intro{max-width:760px;margin-bottom:28px}.intro button{margin-top:12px;padding:8px 16px;border:1px solid #8a8a8a;border-radius:8px;background:#fff}
+</style></head><body>
+<div class="intro"><p>官方網站的首頁與更新日誌。輸入法畫面是示意，上線前換成真的截圖；0.1.1 與 0.2.0 是用來看排版的假資料。</p><button id="play">播放動畫</button></div>
+<div class="grid" id="web">
+<figure><figcaption><b>1a 首頁 電腦</b></figcaption><div class="ph "><div class="site" id="h1"></div></div></figure>
+<figure><figcaption><b>1b 首頁 手機</b></figcaption><div class="ph phone"><div class="site" id="h2"></div></div></figure>
+<figure><figcaption><b>1c 更新日誌 電腦</b></figcaption><div class="ph "><div class="site" id="l1"></div></div></figure>
+<figure><figcaption><b>1d 更新日誌 手機</b></figcaption><div class="ph phone"><div class="site" id="l2"></div></div></figure>
+</div>
+<script>
+const logo=s=>`<svg width="${s}" height="${s}" viewBox="0 0 256 256" aria-hidden="true"><path fill="#ffc53d" d="M84 0H172C232 0 256 24 256 84V172C256 232 232 256 172 256H84C24 256 0 232 0 172V84C0 24 24 0 84 0Z"/><path fill="none" stroke="#2b2118" stroke-width="${s<30?32:22}" stroke-linecap="round" stroke-linejoin="round" d="${s<30?'M40 120 76 84M180 84 216 120M92 144 128 180 164 144':'M48 124 80 96M176 96 208 124M98 142 128 170 158 142'}"/></svg>`;
+const winmark=`<svg width="17" height="17" viewBox="0 0 17 17" fill="currentColor" aria-hidden="true"><path d="M0 0h8v8H0zM9 0h8v8H9zM0 9h8v8H0zM9 9h8v8H9z"/></svg>`;
+const caps=`<div class="cap" aria-hidden="true"><i>&#xE921;</i><i>&#xE922;</i><i>&#xE8BB;</i></div>`;
+const head=`<header class="w top"><b>${logo(28)}Typin 注音</b><nav><a href="#">使用說明</a><a href="#">常見問題</a><a href="#">更新日誌</a><a href="#" style="display:inline-flex;align-items:center;gap:7px"><svg width="20" height="20" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a></nav></header>`;
+const get=`<div class="get"><a class="dl" href="#">${winmark}下載 Windows 版</a><small>免費，適用 Windows 11</small></div><span class="ver">0.1.0 Beta<a href="#">更新日誌</a></span>`;
+const cand=(a,on=0,arrows='')=>`<div class="cand" role="img" aria-label="候選窗">${a.map((c,i)=>`<span class="${i===on?'on':''}"><small>${(i+1)%10}</small>${c}</span>`).join('')}${arrows}</div>`;
+const faq=`<div class="w sec"><h2>大家會問的</h2><div class="faq">
+<details open><summary>下載時 Windows 說「不常下載」或「已保護您的電腦」，正常嗎？</summary><p>正常，因為我們還沒買程式碼簽章。按「其他資訊」再按「仍要執行」就能安裝。</p></details>
+<details><summary>要錢嗎？</summary><p>不用，也沒有付費版。</p></details>
+<details><summary>我打的字會被傳出去嗎？</summary><p>不會，全部留在你的電腦裡。</p></details>
+<details><summary>可以和微軟注音一起用嗎？</summary><p>可以，按 <kbd>Win</kbd> <kbd>空白鍵</kbd> 切換。</p></details></div></div>`;
+const end=t=>`<div class="w end"><h2>${t}</h2><a class="dl" href="#">${winmark}下載 Windows 版</a></div><footer class="w foot"><span>Typin 注音</span><a href="#">原始碼</a><a href="#">更新日誌</a><a href="#">回報問題</a></footer>`;
+
+
+const av={'阿哲':['#5b7f95','哲'],'小夏':['#b0654f','夏'],'阿明':['#6f7a4f','明']};
+const m=(n,t,tm)=>`<div class="m"><span class="av" style="background:${av[n][0]}" aria-hidden="true">${av[n][1]}</span><div><div class="n">${n}</div><span class="b">${t}</span></div><time>${tm}</time></div>`;
+const me=(t,tm)=>`<div class="m me"><span class="b">${t}</span><time>${tm}</time></div>`;
+const chat=(title,num,body,box='')=>`<div class="win chat"><div class="hd">${title}<span>${num}</span>${caps}</div><div class="ms">${body}</div>${box}</div>`;
+const syl=a=>a.map(x=>`<span>${x}</span>`).join('');
+const k=(...z)=>z.map(c=>c.length>1?`<i class="bad" data-w="${c.slice(1)}">${c[0]}</i>`:`<i>${c}</i>`).join('');
+const shot=(inner,h,p)=>`<div><div class="shot"><div class="pane">${inner}</div></div><h3>${h}</h3><p>${p}</p></div>`;
+const EMO=['😂','🤣','😄','😆','😊','(≧▽≦)','XD','(＊´∀`)','ㄏㄏ','(´▽`)'];
+const home=`${head}
+<div class="w" style="display:grid;grid-template-columns:450px 1fr;gap:70px;padding-top:40px;align-items:center"><div><h1>打字，<br>不該這麼累。</h1>${get}</div>
+${chat('週末要幹嘛','4',m('阿哲','昨天去吃燒肉 超爽','22:14')+me('不糾','已讀 3\n22:14')+m('阿哲','糾什麼','22:15')+me('不揪！！','已讀 3\n22:15')+m('小夏','我也有去欸','22:16')+me('別片','已讀 3\n22:16')+m('小夏','有片啊 要看嗎','22:16'))}</div>
+
+<div class="w sec"><h2>主題詞庫，要哪包開哪包</h2><p style="margin-top:10px;color:#3d3d42">用得到再開，也能匯入自己的。</p><div class="tri">
+<figure><div class="win chat"><div class="hd" style="height:48px;font-size:15px">今晚不睡${caps}</div><div class="ms">${m('阿明','<mark>芙莉蓮</mark>跟<mark>炭治郎</mark>打誰會贏','')}${me('你先把作業交了','')}</div></div><figcaption>動漫與遊戲</figcaption></figure>
+<figure><div class="win"><div class="tbar" style="background:#f3f3f3"><span style="padding-left:16px;font-size:13px">環島行程</span>${caps}</div><div class="note2">第一天　<mark>鹿港</mark>老街<br>第二天　<mark>七股</mark>鹽山<br>第三天　<mark>太麻里</mark>看日出<br>第四天　<mark>太魯閣</mark></div></div><figcaption>台灣地名與路名</figcaption></figure>
+<figure><div class="win"><div class="tbar" style="background:#f3f3f3"><span style="padding-left:16px;font-size:13px">飲料店打工筆記</span>${caps}</div><div class="note2"><mark>四季春珍波椰</mark>　半糖少冰<br><mark>翡翠檸檬</mark>　去冰<br><mark>芋泥波波鮮奶</mark>　固定甜<br>店長要喝的　全糖</div></div><figcaption>你自己匯入的</figcaption></figure>
+</div></div>
+
+<div class="w sec split" style="grid-template-columns:minmax(0,1fr) 350px">${chat('週末要幹嘛','4',m('小夏','他把報告寄給教授的時候','22:31')+m('小夏','附件放成迷因圖','22:31'),`<div class="box" style="font-size:22px;padding-bottom:26px"><span class="seg cur">笑死</span><div style="height:12px"></div><div class="emo"><b>「笑死」的表情</b>${EMO.map((x,i)=>`<span class="${i?'':'on'}"><small>${(i+1)%10}</small>${x}</span>`).join('')}</div></div>`)}<div><h2>打字打到一半，<br>換成表情</h2><p>選字時按 <kbd>\`</kbd>。</p></div></div>
+
+<div class="w sec split"><div><h2>快速片語，<br>一長串只打兩個字</h2><p>地址、信箱、統編都可以。</p></div><div class="win"><div class="tbar" style="background:#f3f3f3"><span style="padding-left:16px;font-size:13px">新郵件</span>${caps}</div><div class="txt" style="font-size:20px;padding:20px 28px 34px">您好，包裹請寄到<br><span class="seg cur">地址</span><div style="margin:8px 0 18px">${cand(['地址','臺北市信義區市府路 1 號','抵制'],1)}</div>有問題請寫信到 <span class="seg">hello@example.com</span></div></div></div>
+
+<div class="w sec split" style="grid-template-columns:minmax(0,1fr) 350px"><div><div class="win"><div class="txt" style="font-size:22px;padding:22px 26px 26px"><span class="seg cur">不揪</span><div style="margin-top:10px;zoom:.85">${cand(['不揪','<span class="del" style="padding:0">不久</span>','揪','啾','糾'],0)}</div><span class="pill">不再優先選「不久」　再按一次復原</span></div></div><div class="win lst" style="margin:22px 0 0 90px;overflow:hidden"><div style="border:0;font-weight:600">學到的習慣</div>${['已讀不回','暈船','躺平'].map(x=>`<div><span>${x}</span><span>忘記</span></div>`).join('')}</div></div><div><h2>學習紀錄，<br>由你決定留不留</h2><p>每一筆都看得到、刪得掉。</p></div></div>
+
+<div class="w sec split"><div><h2>鄰鍵容錯，<br>按歪了幫你猜</h2><p>不用刪掉重來。</p></div><div class="win" style="overflow:hidden"><div class="keys" style="padding-bottom:36px">${syl([k('ㄒ','ㄧ','ㄠ','ˋ'),k('ㄖ本來要按ㄙ','ˇ'),k('ㄅ','ㄧ','ㄝ','ˊ'),k('ㄆ','ㄧ','ㄢ','ˋ')])}</div><div class="type" style="padding:16px 30px 20px"><span class="seg">笑死別騙</span></div><div class="keys last" style="padding-bottom:36px">${syl([k('ㄊ','ㄚ'),k('ㄧ','ㄡ','ˋ'),k('ㄩ','ㄣ'),k('ㄕ本來要按ㄔ','ㄨ','ㄢ','ˊ'),k('ㄌ','ㄜ','˙')])}</div><div class="type" style="padding:16px 30px 22px"><span class="seg">他又暈船了</span><span class="car"></span></div></div></div>
+
+<div class="w sec"><div class="two">
+${shot(`我們早上九點在門口集合，<br>明天<span class="seg cur">見</span>，不見不散<div style="height:8px"></div>${cand(['見','件','建','劍','健','鍵'],0)}`,'重新選字','選起來，按 <kbd>Win</kbd> <kbd>/</kbd>。')}
+${shot(`<span class="seg">這個 bug 我明天再修</span><span class="car"></span><br><span class="seg">記得帶 switch 來</span><br><span class="seg">今晚 deadline 救命</span>`,'中英混打','不用一直按 <kbd>Shift</kbd>。')}
+</div></div>
+
+<div class="w sec"><h2>整句選字的模型，只有 21 MB</h2><dl class="spec"><div><dt>選字模型</dt><dd class="v">21 MB</dd></div><div><dt>記憶體</dt><dd class="v">約 62 MB</dd></div><div><dt>按一個鍵</dt><dd class="v">3 毫秒內</dd></div><div><dt>啟動</dt><dd class="v">0.06 秒</dd></div></dl><p class="note">不同 CPU 可能有不同結果。</p></div>
+
+<div class="w sec"><h2>還有這些</h2><div class="also">${[['模糊音','ㄣㄥ、ㄓㄗ不分也能打'],['讀音查詢','不會念的字，直接看注音'],['自訂詞','綽號、店名，加一次就好'],['標點照你的習慣','半形、全形都可以'],['快捷鍵可以改','撞到就換一組'],['聲調漏打了','少按也幫你猜']].map(x=>`<div><b>${x[0]}</b><span>${x[1]}</span></div>`).join('')}</div></div>
+
+<div class="w sec"><h2>你打的字，只屬於你</h2><p style="margin-top:10px;color:#3d3d42">打字不連網，也不用帳號。</p></div>${faq}${end('下次，記得揪。')}`;
+const skin=(c,a)=>`<div class="cand ${c}" role="img" aria-label="候選窗外觀">${a.map((x,i)=>`<span class="${i?'':'on'}"><small>${i+1}</small>${x}</span>`).join('')}</div>`;
+const li=a=>`<ul>${a.map(x=>`<li>${x}</li>`).join('')}</ul>`;
+const rel=(v,d,body)=>`<section class="rel"><div><h2>${v}</h2><time>${d}</time><a class="gh" href="#">到 GitHub 下載</a></div><div>${body}</div></section>`;
+const W=['笑死','校史','孝史'];
+const log=head+`<div class="w log"><h1>更新日誌</h1>
+${rel('0.2.0','2027 年 X 月 X 日',`<div class="skins">${skin('s1',W)}${skin('s2',W)}</div><h3>新增</h3>${li(['候選窗可以換顏色、字級和排法'])}`)}
+${rel('0.1.1','2027 年 X 月 X 日',`<h3>修正</h3>${li(['切換視窗後，工作列的警告標示會自己消失','舊式輸入欄重新選字後，不再中斷'])}`)}
+${rel('0.1.0 Beta','2027 年 X 月 X 日',`<h3>第一個公開版本</h3>${li(['整句選字，模型在電腦裡執行','主題詞庫，也能匯入自己的','表情符號、顏文字與快速片語','鄰鍵容錯、模糊音與自動補聲調','重新選字與中英混打','學習紀錄可以逐筆刪除'])}`)}
+</div><footer class="w foot"><span>Typin 注音</span><a href="#">原始碼</a><a href="#">更新日誌</a><a href="#">回報問題</a></footer>`;
+const el=i=>document.getElementById(i);
+el('h1').innerHTML=el('h2').innerHTML=home;el('l1').innerHTML=el('l2').innerHTML=log;
+/* 手機裝不了 Typin，下載改成把連結傳到電腦 */
+const h2=el('h2');h2.querySelectorAll('.dl').forEach(a=>a.textContent='把下載連結傳到電腦');
+h2.querySelector('.get small').textContent='免費，要在 Windows 11 電腦上安裝';
+[...h2.querySelectorAll('h2')].find(x=>x.textContent.startsWith('整句選字的模型')).innerHTML='整句選字的模型，<br>只有 21&nbsp;MB';
+[h2,el('l2')].forEach(s=>s.querySelector('nav').outerHTML='<button class="menu" aria-label="選單"><i class="ic">&#xE700;</i></button>');
+document.querySelectorAll('.site a').forEach(a=>a.addEventListener('click',e=>e.preventDefault()));
+/* 內容本來就看得到，捲到時才逐一彈出；減少動態效果時不播 */
+const groups=[['.ms','.m',480],['.emo','span',55],['.keys','i',60],['.tri','figure',110],['.lst','div+div',90],['.spec','dd',110]];
+el('play').onclick=()=>{document.querySelectorAll('.pop').forEach(x=>x.classList.remove('pop'));
+document.querySelectorAll('.top svg').forEach(x=>{if(x.closest('b'))x.classList.add('hi')});
+groups.forEach(([sel,items,step])=>document.querySelectorAll(sel).forEach(box=>{const io=new IntersectionObserver(es=>{if(!es.some(e=>e.isIntersecting))return;io.disconnect();box.querySelectorAll(items).forEach((x,i)=>{x.style.animationDelay=i*step+'ms';x.classList.add('pop')})},{threshold:.05});io.observe(box)}))};
+</script></body></html>

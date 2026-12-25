@@ -1,4 +1,4 @@
-// 詞庫頁：自訂詞與主題詞庫（mockup 3d）。
+// 詞庫頁：自訂詞與主題詞庫（mockup `set-3d`）。
 
 import { api, type Changed, type Pack, type Preview } from "./api.js";
 import { importRow, userDictRow } from "./catalog.js";

@@ -53,7 +53,7 @@ use crate::theme::{self, Color, Palette};
 /// 候選窗的視窗類別；測試工具用它找候選窗。
 pub const CLASS: PCWSTR = w!("TypinCandidateWindow");
 
-/// 字級（DIP）。候選字 15 是 D7（mockup 原為 18，實機太厚重）；數字與箭頭同 mockup。
+/// 字級（DIP）。候選字 15 的理由見 D7。
 pub const WORD_SIZE: f32 = 15.0;
 const NUMBER_SIZE: f32 = 12.0;
 const GRID_NUMBER_SIZE: f32 = 10.0;

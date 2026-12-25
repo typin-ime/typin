@@ -1,4 +1,4 @@
-//! 用真的指示器圖示與小膠囊程式碼畫出 mockup 第 4 節的 frame，存成 PNG 給並排比較用
+//! 用真的指示器圖示與小膠囊程式碼畫出 mockup `ind-*` 的 frame，存成 PNG 給並排比較用
 //! （docs/design/mockups/README.md）。
 //!
 //! ```text

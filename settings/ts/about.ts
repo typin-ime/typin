@@ -1,4 +1,4 @@
-// 關於頁與 NOTICE 對話框（mockup 3k、3l）。
+// 關於頁與 NOTICE 對話框（mockup `set-3k`、`set-3l`）。
 
 import { api, type Subject } from "./api.js";
 import { attempt, button, h, icon, toast } from "./ui.js";

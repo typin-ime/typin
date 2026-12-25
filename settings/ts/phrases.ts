@@ -1,4 +1,4 @@
-// 快速片語：開關，加上展開後就地增刪的清單（mockup 3g）。
+// 快速片語：開關，加上展開後就地增刪的清單（mockup `set-3g`）。
 
 import { api, type Options, type QuickPhrase } from "./api.js";
 import type { Expandable } from "./catalog.js";

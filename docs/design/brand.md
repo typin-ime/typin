@@ -2,7 +2,7 @@
 
 原則：**打字時安靜，其他地方有個性。** 候選窗、組字區與指示器跟著 Windows 走；標誌、官方網站、安裝流程與 README 用這份規範。
 
-畫面以核准的 mockup 為準：[官方網站與更新日誌](mockups/2026-12-website.html)、[安裝流程](mockups/2026-12-installer.html)。
+畫面以 mockup 為準：[官方網站與更新日誌](mockups/2026-12-website.html)、[安裝流程](mockups/2026-12-installer.html)。
 
 ## 名稱
 

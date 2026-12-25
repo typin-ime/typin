@@ -37,7 +37,7 @@ pub struct Pressed {
     pub chord: Chord,
 }
 
-/// 叫出重新轉換的快捷鍵（D30）。
+/// 叫出重新轉換的快捷鍵（D9）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ReconvertKey {
     /// Win+/：Windows 自己的「輸入法重新轉換」鍵，由 TSF 攔下。

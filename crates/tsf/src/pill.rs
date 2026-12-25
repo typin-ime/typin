@@ -60,7 +60,7 @@ const NOTICE_GAP: f32 = 8.0;
 const SHADOW_Y: f32 = 8.0;
 const SHADOW_BLUR: f32 = 16.0;
 const SHADOW: f32 = SHADOW_Y + SHADOW_BLUR / 2.0;
-/// 膠囊和游標的距離（mockup 4f）：左緣在游標右邊這麼遠，底邊在游標頂端上方這麼遠。
+/// 膠囊和游標的距離（mockup `ind-4f`）：左緣在游標右邊這麼遠，底邊在游標頂端上方這麼遠。
 const GAP_X: f32 = 18.0;
 const GAP_Y: f32 = 12.0;
 
@@ -290,7 +290,7 @@ fn client_area_animation() -> bool {
 }
 
 /// 膠囊（`render` 畫的、含陰影邊的大小）左上角的螢幕座標：在 `anchor` 的右上方、
-/// 整顆在那一行之上，不遮字（mockup 4f）；上面沒空間時放到下方，並留在工作區內。
+/// 整顆在那一行之上，不遮字（mockup `ind-4f`）；上面沒空間時放到下方，並留在工作區內。
 pub fn place(size: (i32, i32), scale: f32, anchor: Bounds, work: Bounds) -> (i32, i32) {
     let margin = (SHADOW * scale).round() as i32;
     let gap_y = (GAP_Y * scale).round() as i32;

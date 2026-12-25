@@ -1,4 +1,4 @@
-//! 快速片語的清單（mockup 3g）。檔案是使用者可以手改的，格式見 [`ime_learn::QuickPhraseFile`]。
+//! 快速片語的清單（mockup `set-3g`）。檔案是使用者可以手改的，格式見 [`ime_learn::QuickPhraseFile`]。
 
 use ime_core::decoder::MAX_WORD_SYLLABLES;
 use ime_core::{InvalidPhrase, MAX_PHRASE_CHARS, MAX_PHRASES_PER_KEYWORD, QuickPhrase};

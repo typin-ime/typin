@@ -153,7 +153,7 @@ impl Palette {
         contrast(bar, self.surface).min(contrast(bar, selected))
     }
 
-    /// 對比佈景主題（mockup 1f）：全部用系統色，選取用 Highlight 底加 HighlightText 字與選取條，
+    /// 對比佈景主題（mockup `cand-1f`）：全部用系統色，選取用 Highlight 底加 HighlightText 字與選取條，
     /// 邊框 2 DIP，數字不再用次要色，停用箭頭用 GrayText。
     pub fn high_contrast() -> Self {
         // SAFETY: GetSysColor 沒有前置條件。

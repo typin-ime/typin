@@ -1,4 +1,4 @@
-// 自訂快捷鍵（mockup 3j）：按鈕顯示目前的鍵，點了直接按新的鍵；可以用就立刻儲存。
+// 自訂快捷鍵（mockup `set-3j`）：按鈕顯示目前的鍵，點了直接按新的鍵；可以用就立刻儲存。
 
 import { api, type Options, type ShortcutName } from "./api.js";
 import type { Expandable } from "./catalog.js";

@@ -1,4 +1,4 @@
-// 確認注音（mockup 3e）：每個疑問字都已預選最可能的讀音，不看也能直接匯入。
+// 確認注音（mockup `set-3e`）：每個疑問字都已預選最可能的讀音，不看也能直接匯入。
 
 import { api, type Changed, type ConfirmError, type PendingWord, type Preview } from "./api.js";
 import { attempt, button, count, h, message, toast, toggle } from "./ui.js";

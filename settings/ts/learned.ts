@@ -1,4 +1,4 @@
-// 學習紀錄頁（mockup 3b、3c、3i）：學到的偏好與不再優先。
+// 學習紀錄頁（mockup `set-3b`、`3c`、`3i`）：學到的偏好與不再優先。
 
 import { api, type LearnedChanged, type LearnedItem, type LearnedView, type Options } from "./api.js";
 import { forgetAllRow } from "./catalog.js";

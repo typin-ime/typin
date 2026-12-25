@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Typin 注音 mockup：打字畫面與設定</title>
+<style>
+/* ---------- 顏色：候選窗跟隨系統，這裡是 Windows 11 的預設值，實作一律取系統色 ---------- */
+:root {
+  --font-cjk: "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --font-icon: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+  --font-emoji: "Segoe UI Emoji";
+  --k: 1; /* 文字大小倍率，200% 時為 2 */
+}
+.light {
+  --host-bg: #ffffff; --host-text: #1b1b1b; --host-sel: #cce4f7;
+  --surface: #f9f9f9; --stroke: rgb(0 0 0 / .1); --shadow: 0 8px 16px rgb(0 0 0 / .14);
+  --text: #1b1b1b; --text-2: #616161; --reading-bg: rgb(0 0 0 / .035);
+  --accent: #005fb8; --sel-fill: rgb(0 0 0 / .06); --sel-text: #1b1b1b;
+  --desk: #e9eef3; --tb-bg: #eeeeee; --tb-stroke: #d6d6d6; --warn: #9d5d00;
+}
+.dark {
+  --host-bg: #1f1f1f; --host-text: #ffffff; --host-sel: #264f78;
+  --surface: #2c2c2c; --stroke: rgb(255 255 255 / .1); --shadow: 0 8px 16px rgb(0 0 0 / .4);
+  --text: #ffffff; --text-2: #c8c8c8; --reading-bg: rgb(255 255 255 / .045);
+  --accent: #60cdff; --sel-fill: rgb(255 255 255 / .08); --sel-text: #ffffff;
+  --desk: #121212; --tb-bg: #1c1c1c; --tb-stroke: #2e2e2e; --warn: #fce100;
+}
+/* 對比佈景主題「水生」 */
+.hc {
+  --host-bg: #202020; --host-text: #ffffff; --host-sel: #8ee3f0;
+  --surface: #202020; --stroke: #ffffff; --shadow: none;
+  --text: #ffffff; --text-2: #ffffff; --reading-bg: none;
+  --accent: #263b50; --sel-fill: #8ee3f0; --sel-text: #263b50;
+  --desk: #202020;
+}
+.x2 { --k: 2; }
+
+/* ---------- 說明文字 ---------- */
+* { box-sizing: border-box; }
+body { margin: 0; padding: 32px 40px 80px; font: 14px/1.7 var(--font-cjk); color: #3a3a3a; background: #f3f3f3; }
+h1, h2, figcaption b { color: #1b1b1b; }
+h1 { font-size: 26px; margin: 0 0 6px; }
+h2 { font-size: 20px; margin: 56px 0 4px; }
+p { max-width: 980px; margin: 4px 0 16px; }
+.toc a { margin-right: 16px; color: #005fb8; }
+.grid { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+figure { margin: 0; }
+figcaption { font-size: 13px; line-height: 1.6; max-width: 640px; margin-top: 8px; }
+.todo { font-size: 11px; line-height: 1; padding: 3px 6px; border: 1px solid #9d5d00; border-radius: 3px; color: #7a4800; margin-left: 6px; white-space: nowrap; }
+kbd { font: 12px/1 var(--font-ui); padding: 2px 5px; border: 1px solid #8a8a8a; border-radius: 4px; background: #fff; }
+
+/* 一個 frame 是一塊桌面（DIP，100% 縮放） */
+.ph { position: relative; background: var(--desk); padding: 20px; overflow: hidden; border-radius: 6px; }
+.ph:has(iframe) { padding: 0; }
+iframe { display: block; border: 0; width: 100%; height: 100%; }
+.host { background: var(--host-bg); color: var(--host-text); border-radius: 4px; padding: 14px 16px 18px; font-size: calc(18px * var(--k)); line-height: 1.9; }
+.host .label { font: 11px/1 var(--font-ui); opacity: .55; display: block; margin-bottom: 8px; }
+.hsel { background: var(--host-sel); }
+
+/* ---------- 組字區：TSF 只能指定底線樣式 ---------- */
+.seg { text-decoration: underline 1px currentColor; text-underline-offset: 5px; }
+.auto { text-decoration-style: dotted; }
+.cur { text-decoration-thickness: 3px; }
+.caret { display: inline-block; width: 1px; height: 1.1em; background: currentColor; vertical-align: -.15em; margin-left: 1px; }
+
+/* ---------- 候選窗 ---------- */
+.cw { position: absolute; background: var(--surface); color: var(--text); border: 1px solid var(--stroke); box-shadow: var(--shadow); border-radius: 8px; overflow: hidden; }
+.hc .cw, .hc .pill { border-width: 2px; }
+.cands { padding: calc(4px * var(--k)); display: flex; align-items: center; }
+.v .cands { flex-direction: column; align-items: stretch; }
+.c { position: relative; display: flex; align-items: baseline; gap: calc(6px * var(--k)); padding: calc(5px * var(--k)) calc(10px * var(--k)) calc(5px * var(--k)) calc(12px * var(--k)); border-radius: 4px; white-space: nowrap; }
+.c .n { font: calc(12px * var(--k)) var(--font-ui); color: var(--text-2); min-width: .7em; }
+.c .w { font-size: calc(15px * var(--k)); line-height: 1.35; }
+.c .emo { font-family: var(--font-emoji); }
+.c .rep { color: var(--text-2); margin-left: 10px; letter-spacing: .15em; }
+.sel { background: var(--sel-fill); color: var(--sel-text); }
+.sel .n, .sel .rep { color: var(--sel-text); }
+.sel::before { content: ""; position: absolute; left: 0; top: 50%; width: calc(3px * var(--k)); height: 55%; transform: translateY(-50%); border-radius: 2px; background: var(--accent); }
+.demoted .w { color: var(--text-2); text-decoration: line-through 1.5px; }
+.arrs { display: flex; justify-content: center; flex: none; }
+.arr { font: calc(10px * var(--k)) / calc(16px * var(--k)) var(--font-icon); color: var(--text-2); width: calc(18px * var(--k)); text-align: center; }
+.v .arrs .arr { width: calc(24px * var(--k)); }
+.off { opacity: .3; }
+.hc .off { opacity: 1; color: #a6a6a6; }
+/* 符號與表情：每列 10 格 */
+.symhead { display: flex; justify-content: space-between; align-items: center; font-size: 13px; line-height: 1.2; color: var(--text-2); padding: 8px 8px 2px 10px; }
+.symhead span { display: flex; }
+.sym .cands { display: grid; grid-template-columns: repeat(10, auto); gap: 2px; }
+.sym .c { flex-direction: column; align-items: center; gap: 0; padding: 4px 8px 4px 10px; }
+.sym .c .n { font-size: 10px; min-width: 0; }
+/* 讀音列：貼著組字區那一側 */
+.rd { display: flex; flex-wrap: wrap; align-items: baseline; gap: calc(4px * var(--k)) calc(16px * var(--k)); padding: calc(6px * var(--k)) calc(14px * var(--k)) calc(6px * var(--k)) calc(16px * var(--k)); background: var(--reading-bg); font-size: calc(12px * var(--k)); line-height: 1.35; color: var(--text-2); }
+.hc .rd { border-bottom: 1px solid var(--stroke); }
+.rd > span { display: flex; gap: calc(5px * var(--k)); white-space: nowrap; }
+.rd > :first-child { color: var(--text); font-weight: 700; }
+.rd i { font-style: normal; letter-spacing: -.08em; }
+
+/* ---------- 小膠囊、工作列 ---------- */
+.pill { position: absolute; background: var(--surface); color: var(--text); border: 1px solid var(--stroke); box-shadow: var(--shadow); border-radius: 999px; font-size: 15px; line-height: 1; padding: 6px 12px; white-space: nowrap; }
+.pill small { font-size: 13px; color: var(--text-2); margin-left: 12px; }
+.taskbar { position: absolute; inset: auto 0 0; height: 48px; display: flex; align-items: center; justify-content: flex-end; gap: 4px; padding: 0 10px; background: var(--tb-bg); color: var(--text); border-top: 1px solid var(--tb-stroke); }
+.tray { font: 16px var(--font-icon); padding: 0 8px; }
+.ind { position: relative; font-size: 16px; width: 32px; height: 32px; display: grid; place-items: center; }
+.badge { position: absolute; right: 1px; bottom: 2px; font: 11px/1 var(--font-icon); }
+.warn { color: var(--warn); }
+.clock { font: 12px/1.35 var(--font-ui); text-align: right; padding: 0 6px 0 8px; }
+</style>
+</head>
+<body>
+<h1>Typin 注音 mockup：打字畫面與設定</h1>
+<p>畫面的比較基準。每個 frame 用「區塊的 id＋代碼」稱呼，例如 <code>cand-1a</code>；怎麼在程式裡重現、怎麼轉成圖片，見同資料夾的 <a href="README.md">README.md</a>，為什麼這樣設計見 <a href="../decisions.md">decisions.md</a>。尺寸是 100% 縮放下的 DIP。標著<span class="todo">尚未實作</span>的畫面是之後的計畫，程式裡還沒有。</p>
+<p class="toc"><a href="#cand">候選窗</a><a href="#comp">組字區</a><a href="#sym">符號表</a><a href="#ind">指示器</a><a href="#re">重新轉換</a><a href="#dont">別再這樣選</a><a href="#feat">特殊輸入</a><a href="#look">讀音查詢</a><a href="#shell">設定的外框</a><a href="#set">設定的每一頁</a></p>
+
+<h2>候選窗</h2>
+<p>預設在組字區正下方，第一個候選的字對齊游標所在段的左緣，視線往正下方移就讀到首選。每頁 10 個，對應數字鍵 1–0。超過一頁時，兩個箭頭並排在最右邊（直式在最下面），不能翻的方向淡化，翻頁時候選不會跳動；只有一頁時不出現。出現、換頁、移動選取都沒有動畫。</p>
+<div class="grid" id="cand"></div>
+
+<h2>組字區</h2>
+<p>由打字的程式畫，輸入法只能指定底線：細虛線是自動選的、細實線是選定的、粗實線是游標所在段，也就是候選窗正在改的那一段。顏色跟著程式的文字。相鄰的同樣式底線會連成一條。</p>
+<div class="grid" id="comp"></div>
+
+<h2>符號表</h2>
+<p>按 <kbd>`</kbd> 打開，用候選窗呈現。先選分類，再選符號。</p>
+<div class="grid" id="sym"></div>
+
+<h2>指示器與小膠囊</h2>
+<p>工作列上常駐一個字，「中」或「英」。特殊狀態一律是字加圖形，不只靠顏色。小膠囊沒有按鈕，自己消失。</p>
+<div class="grid" id="ind"></div>
+
+<h2>重新轉換</h2>
+<p>選取已經送出的字，或送出後什麼都不選，按 <kbd>Win</kbd>＋<kbd>/</kbd>，文字原封不動回到組字區，底線是細實線，表示已經確認過，不會被重算改掉。只有一段時直接打開候選窗。<kbd>Enter</kbd> 送出改好的字，<kbd>Esc</kbd> 放回原文。</p>
+<div class="grid" id="re"></div>
+
+<h2>別再這樣選</h2>
+<p>候選窗開著時按 <kbd>Shift</kbd>＋<kbd>Delete</kbd>。自己加的詞會刪掉；其他候選留在原位、加刪除線，選取移到下一個，組字區立刻換成新的首選。對同一個候選再按一次就復原，所以不用確認。</p>
+<div class="grid" id="dont"></div>
+
+<h2>特殊輸入</h2>
+<p>都用同一個候選窗，不開新視窗。這些候選永遠不會排第一，所以不影響平常選字。</p>
+<div class="grid" id="feat"></div>
+
+<h2>讀音查詢</h2>
+<p>預設關閉。打開後，重新轉換一個字時，候選窗貼著組字區的那一側多一列讀音，每個讀音附一個常見詞。依上下文判斷的讀音排第一、加粗。只想查讀音時，看完按 <kbd>Esc</kbd>，原文不變。</p>
+<div class="grid" id="look"></div>
+
+<h2>設定的外框</h2>
+<p>標題列高 48，搜尋欄在視窗正中間；側邊欄寬 176。內容最寬 1000，視窗放大時置中。設定的畫面用程式的樣式表 <code>settings/web/styles.css</code>，所以要在 repo 裡打開才看得到樣式。</p>
+<div class="grid" id="shell"></div>
+
+<h2>設定的每一頁</h2>
+<p>一列一個選項：左邊圖示、名稱與一行說明，右邊控制項。改了立刻生效，沒有「套用」按鈕。視窗拉高是為了一次看到整頁。</p>
+<div class="grid" id="set"></div>
+
+<script>
+// ---------- 共用 ----------
+const ICON = (code) => `&#x${code};`;
+function frame(grid, code, title, note, { w, h, theme = "light", todo }, inner) {
+  const fig = document.createElement("figure");
+  fig.innerHTML = `<div class="ph ${theme}" style="width:${w}px;height:${h}px">${inner}</div>
+    <figcaption><b>${code} ${title}</b>${todo ? '<span class="todo">尚未實作</span>' : ""}${note ? `<br>${note}` : ""}</figcaption>`;
+  document.getElementById(grid).append(fig);
+  return fig;
+}
+
+// ---------- 打字畫面 ----------
+const at = (pos) => Object.entries(pos).map(([k, v]) => `${k}:${v}px`).join(";");
+const auto = (t) => `<span class="seg auto">${t}</span>`;
+const fixed = (t) => `<span class="seg">${t}</span>`;
+const cur = (t) => `<span class="seg cur">${t}</span>`;
+const caret = '<span class="caret"></span>';
+const host = (label, html, style = "") => `<div class="host" style="${style}">${label ? `<span class="label">${label}</span>` : ""}${html}</div>`;
+const pill = (pos, html) => `<div class="pill" style="${at(pos)}">${html}</div>`;
+const cands = (words, { sel = 0, demoted = -1 } = {}) => words.map((w, i) =>
+  `<span class="c ${i === sel ? "sel" : ""} ${i === demoted ? "demoted" : ""}"><span class="n">${(i + 1) % 10}</span><span class="w ${/\p{Emoji_Presentation}/u.test(w) ? "emo" : ""}">${w}</span></span>`).join("");
+/** `pages`：first（還有下一頁）、middle（前後都有）；省略是只有一頁。 */
+function arrows(pages, v) {
+  if (!pages) return "";
+  const [back, next] = v ? ["e70e", "e70d"] : ["e76b", "e76c"];
+  return `<span class="arrs"><span class="arr ${pages === "first" ? "off" : ""}">${ICON(back)}</span><span class="arr">${ICON(next)}</span></span>`;
+}
+const readings = (list) => `<div class="rd">${list.map(([zhuyin, word]) => `<span><i>${zhuyin}</i>${word}</span>`).join("")}</div>`;
+function win(pos, words, { v, pages, reading, up, width, ...o } = {}) {
+  const row = reading ? readings(reading) : "";
+  const body = `<div class="cands">${cands(words, o)}${arrows(pages, v)}</div>`;
+  return `<div class="cw ${v ? "v" : ""}" style="${at(pos)}${width ? `;width:${width}px` : ""}">${up ? body + row : row + body}</div>`;
+}
+const symbols = (pos, title, words) =>
+  `<div class="cw sym" style="${at(pos)}"><div class="symhead">${title}<span><span class="arr off">${ICON("e76b")}</span><span class="arr">${ICON("e76c")}</span></span></div><div class="cands">${cands(words)}</div></div>`;
+
+const BAN = ["版本", "板本", "坂本", "阪本", "版", "板", "闆", "坂", "阪", "舨"];
+const SAKA = ["坂本", "版本", "板本", "阪本", "坂", "版", "板", "闆", "阪", "舨"];
+const update = `今天${cur("版本")}${auto("更新")}${caret}`;
+const wide = { w: 760, h: 170 }, tall = { w: 300, h: 500 };
+
+frame("cand", "1a", "橫式", "還沒有上一頁，左箭頭淡化。", wide, host("記事本", update) + win({ left: 41, top: 112 }, BAN, { pages: "first" }));
+frame("cand", "1b", "翻到中間頁", "候選的起點和第一頁相同，選取回到第一個。", wide,
+  host("記事本", update) + win({ left: 41, top: 112 }, ["鈑", "昄", "本", "苯", "畚", "笨", "奔", "賁", "犇", "錛"], { pages: "middle" }));
+frame("cand", "1c", "直式", "", tall, host("記事本", update) + win({ left: 41, top: 112 }, BAN, { pages: "first", v: true, width: 128 }));
+frame("cand", "1d", "橫式　深色", "", { ...wide, theme: "dark" }, host("記事本", update) + win({ left: 41, top: 112 }, BAN, { pages: "first" }));
+frame("cand", "1e", "直式　深色", "", { ...tall, theme: "dark" }, host("記事本", update) + win({ left: 41, top: 112 }, BAN, { pages: "first", v: true, width: 128 }));
+frame("cand", "1f", "橫式　高對比", "全部用系統色。選取是反白底加直條，邊框 2 DIP，沒有陰影。", { ...wide, theme: "hc" },
+  host("對比佈景主題「水生」", update) + win({ left: 41, top: 112 }, BAN, { pages: "first" }));
+frame("cand", "1g", "文字大小 200%", "字、數字、間距、直條與箭頭一起放大，不截斷。", { w: 1320, h: 250, theme: "light x2" },
+  host("記事本", update) + win({ left: 46, top: 160 }, BAN, { pages: "first" }));
+frame("cand", "1h", "靠近螢幕底部，翻到上方", "下方放不下時整個窗翻上去，不遮住組字區。", { w: 760, h: 300 },
+  host("視窗貼近螢幕底部", `<div style="height:148px"></div>${update}`, "position:absolute;inset:20px 20px 48px") +
+  win({ left: 41, top: 136 }, BAN, { pages: "first" }) +
+  '<div class="taskbar"><span class="clock">下午 3:24<br>2026/12/25</span></div>');
+frame("cand", "1i", "放大後放不下，自動改直式", "候選數與數字鍵不變。放得下時恢復橫式。", { w: 560, h: 900, theme: "light x2" },
+  host("文字大小 200%，螢幕放不下橫式", update) + win({ left: 44, top: 160 }, BAN, { pages: "first", v: true, width: 220 }));
+
+const line = { w: 520, h: 110 };
+frame("comp", "2a", "打字中", "最後是還沒打完的注音。", line, host("打長句中", auto("我們明天下午開會ㄊㄠ") + caret));
+const editing = auto("我們") + fixed("明天") + caret + cur("下午") + auto("開會討論");
+frame("comp", "2b", "改字中", "「明天」選定了，現在改「下午」。", line, host("移動游標、選過字", editing));
+frame("comp", "2c", "改字中　深色", "底線跟著文字變白。", { ...line, theme: "dark" }, host("深色的程式", editing));
+
+const groups = ["標點 ，、。", "括號 「」『』", "箭頭 →←↑", "數字 ①Ⅰ㈠", "單位 ℃㎡％", "數學 ±×÷", "圖形 ※○★", "希臘 αβγ", "注音 ㄅㄆㄇ", "框線 ─│┌"]
+  .map((g) => g.replace(/ (.+)/, '<span class="rep">$1</span>'));
+frame("sym", "3a", "選分類", "每一類直接看得到三個符號。", { w: 360, h: 460 }, host("按下 `", `今天${caret}`) + win({ left: 41, top: 112 }, groups, { v: true, width: 220 }));
+frame("sym", "3b", "選符號", "每列 10 格，數字在上方。頂端寫著目前的分類，超過一頁時右邊有箭頭。<kbd>Esc</kbd> 回到分類。", { w: 620, h: 220 },
+  host("選了「箭頭」", `今天${caret}`) + symbols({ left: 41, top: 112 }, "箭頭", [..."→←↑↓↖↗↙↘⇒⇔"]));
+
+const taskbar = (word, badge = "", warn = "") =>
+  `<div class="taskbar"><span class="tray">${ICON("e701")}${ICON("e767")}</span><span class="ind">${word}${badge && `<span class="badge ${warn}">${ICON(badge)}</span>`}</span><span class="ind">ㄅ</span><span class="clock">下午 3:24<br>2026/12/25</span></div>`;
+const tray = { w: 300, h: 88 };
+frame("ind", "4a", "中文", "", tray, taskbar("中"));
+frame("ind", "4b", "英文", "", tray, taskbar("英"));
+frame("ind", "4c", "引擎沒有回應", "滑鼠停留時寫「輸入法暫時無法使用，正在重新啟動」。恢復後自動還原。", tray, taskbar("中", "e7ba", "warn"));
+frame("ind", "4d", "密碼欄位", "滑鼠停留時寫「密碼欄位只能輸入英文」。", tray, taskbar("英", "e72e"));
+frame("ind", "4e", "引擎沒有回應　深色", "", { ...tray, theme: "dark" }, taskbar("中", "e7ba", "warn"));
+frame("ind", "4f", "切到英文", "單按 <kbd>Shift</kbd> 後在游標右上方出現，約 0.6 秒後淡出，不遮住組字區。", { w: 420, h: 130 },
+  host("", auto("我們明天") + caret, "padding-top:44px") + pill({ left: 128, top: 24 }, "英"));
+frame("ind", "4g", "切到中文　深色", "", { w: 420, h: 130, theme: "dark" }, host("", `meeting at 3${caret}`, "padding-top:44px") + pill({ left: 150, top: 24 }, "中"));
+
+const again = `今天${cur("坂本")}更新了`;
+frame("re", "1a", "選取送出後的錯字", "選取的底色是程式自己的。", { w: 560, h: 110 }, host("記事本", '今天<span class="hsel">坂本</span>更新了'));
+frame("re", "1b", "只有一段：直接打開候選窗", "第一個是原本的字，按 <kbd>2</kbd> 就改成「版本」。", wide, host("記事本", again) + win({ left: 41, top: 112 }, SAKA, { pages: "first" }));
+frame("re", "1c", "沒有選取：拿回剛送出的那一句", "游標在最後，和送出前一樣。", { w: 560, h: 110 }, host("剛按 Enter 送出", fixed("我們明天下午開會討論") + caret));
+frame("re", "1d", "沒有可以重新轉換的字", "約 1.5 秒後淡出。選取超過 40 個字時寫「一次最多 40 個字」，選取裡沒有中文時寫「選取的文字裡沒有中文」。", { w: 560, h: 130 },
+  host("", caret, "padding-top:44px") + pill({ left: 50, top: 22 }, "沒有可以重新轉換的字"));
+frame("re", "1e", "同 1b　深色", "", { ...wide, theme: "dark" }, host("深色的程式", again) + win({ left: 41, top: 112 }, SAKA, { pages: "first" }));
+
+const roomy = { w: 760, h: 210 };
+const demotedPill = pill({ left: 23, top: 162 }, "不再優先選「坂本」<small>移回去再按一次復原</small>");
+frame("dont", "2a", "按之前", "首選被學歪成「坂本」。", wide, host("記事本", `今天${cur("坂本")}${auto("更新")}${caret}`) + win({ left: 41, top: 112 }, SAKA, { pages: "first" }));
+frame("dont", "2b", "按下之後", "「坂本」留在 1 的位置，數字鍵不會錯位。膠囊約 1.5 秒後淡出。", roomy,
+  host("記事本", update) + win({ left: 41, top: 112 }, SAKA, { pages: "first", sel: 1, demoted: 0 }) + demotedPill);
+frame("dont", "2c", "自己加的詞：刪除", "「信賞」從清單消失，其餘候選往前補。", roomy,
+  host("記事本", `我在用${cur("欣酷音")}${caret}`) + win({ left: 59, top: 112 }, [..."新心信辛欣薪鋅馨昕芯"], { pages: "first" }) + pill({ left: 77, top: 162 }, "已刪除你加的詞「信賞」"));
+frame("dont", "2d", "同 2b　高對比", "次要色和主要色一樣，靠刪除線分辨。螢幕報讀：「坂本，不再優先選」。", { ...roomy, theme: "hc" },
+  host("對比佈景主題「水生」", update) + win({ left: 41, top: 112 }, SAKA, { pages: "first", sel: 1, demoted: 0 }) + demotedPill);
+
+frame("feat", "4a", "日期與民國年", "打「今天」「明天」「昨天」時，第 2 位起是日期，最多三個。", { w: 960, h: 170, todo: true },
+  host("記事本", `日期：${cur("今天")}${caret}`) + win({ left: 59, top: 112 }, ["今天", "2026/12/25", "民國115年12月25日", "115/12/25", "金天", "今", "金", "斤", "巾", "津"], { pages: "first" }));
+frame("feat", "4b", "國字大寫", "選取數字後重新轉換。第一個永遠是原樣。", { ...wide, todo: true },
+  host("選取 1234 按 Win＋/", `金額：${cur("1234")}元`) + win({ left: 59, top: 112 }, ["1234", "壹仟貳佰參拾肆", "一千二百三十四", "1,234", "一二三四", "１２３４"]));
+frame("feat", "4c", "西元與民國年", "反過來也可以。", { w: 560, h: 170, todo: true },
+  host("選取 2026年 按 Win＋/", `成立於${cur("2026年")}`) + win({ left: 59, top: 112 }, ["2026年", "民國115年", "二〇二六年", "貳零貳陸年"]));
+frame("feat", "4d", "表情符號與顏文字", "候選窗開著時按 <kbd>`</kbd>。不混進平常的候選，常用字的位置才不會被擠動。<kbd>Esc</kbd> 回到候選。", { w: 620, h: 220 },
+  host("「笑」的候選窗開著時按 `", `好好${cur("笑")}${caret}`) + symbols({ left: 23, top: 112 }, "「笑」的表情", ["😂", "🤣", "😄", "😆", "😊", "(≧▽≦)", "XD", "(＊´∀`)", "ㄏㄏ", "(´▽`)"]));
+frame("feat", "4e", "快速片語", "打出關鍵詞，第 2 位是整段內容。超過 16 個字時截斷，多行的只顯示第一行；螢幕報讀唸完整內容。", { w: 860, h: 170 },
+  host("記事本", `寄到${cur("地址")}${caret}`) + win({ left: 41, top: 112 }, ["地址", "110 臺北市信義區市府路 1…", "地支", "地", "第", "弟", "帝", "遞", "締", "蒂"], { pages: "first" }));
+
+const CHONG = [["ㄔㄨㄥˊ", "重新"], ["ㄓㄨㄥˋ", "重要"]], XING = [["ㄒㄧㄥˊ", "行走"], ["ㄏㄤˊ", "銀行"], ["ㄒㄧㄥˋ", "品行"], ["ㄏㄥˋ", "道行"]];
+const restart = `我們${cur("重")}新開始吧`, one = { w: 620, h: 210 };
+const look = win({ left: 41, top: 112 }, [..."重蟲崇种"], { reading: CHONG });
+frame("look", "5a", "選一個字", "讀音列靠左，淡底小字，不和候選搶眼。螢幕報讀：「重，讀 ㄔㄨㄥˊ，如重新；也讀 ㄓㄨㄥˋ，如重要」。", one, host("選取「重」按 Win＋/", restart) + look);
+frame("look", "5b", "選兩個字以上：沒有讀音列", "多半是要改錯字，和平常的重新轉換一樣。", { w: 620, h: 110 }, host("選取「重新開始」按 Win＋/", `我們${fixed("重新開始")}${caret}吧`));
+frame("look", "5c", "靠近螢幕底部，翻到上方", "讀音列換到底端，仍然緊貼組字區。", { w: 620, h: 210 },
+  win({ left: 23, bottom: 84 }, [..."行型形刑邢滎"], { reading: XING, up: true }) + host("", `步${cur("行")}上學`, "position:absolute;inset:auto 20px 20px;padding-top:10px"));
+frame("look", "5d", "同 5a　深色", "", { ...one, theme: "dark" }, host("深色的程式", restart) + look);
+frame("look", "5e", "同 5a　高對比", "沒有淡底，改用一條分隔線。", { ...one, theme: "hc" }, host("對比佈景主題「水生」", restart) + look);
+frame("look", "5f", "文字大小 200%，改直式", "讀音跟著窗寬換行，不截斷。", { w: 620, h: 720, theme: "light x2" },
+  host("文字大小 200%", `步${cur("行")}上學`) + win({ left: 8, top: 160 }, [..."行型形刑邢滎"], { reading: XING, v: true, width: 300 }));
+
+// ---------- 設定：標記和 settings/ts 產生的相同，樣式用 settings/web/styles.css ----------
+const I = (c) => `<span class="i" aria-hidden="true">${ICON(c)}</span>`;
+const sw = (on) => `<label class="switch"><span>${on ? "開" : "關"}</span><input type="checkbox" role="switch" ${on ? "checked" : ""}></label>`;
+const btn = (t, { icon = "", cls = "", off = false } = {}) => `<button class="btn ${cls}" ${off ? "disabled" : ""}>${icon && I(icon)}${t}</button>`;
+const chev = (open) => btn("", { icon: open ? "e70e" : "e70d", cls: "icon" });
+const pick = (t) => `<select><option>${t}</option></select>`;
+const tip = (t, text = "") => `<span class="titled">${t}<span class="tip"><button type="button">${I("e783")}</button>${text && `<span class="bubble">${text}</span>`}</span></span>`;
+const samples = (...words) => `<span class="samples">${words.map((s) => `<span>${s}</span>`).join("")}</span>`;
+const card = (icon, title, text, end = "", more = "", cls = "") =>
+  `<div class="card ${cls}"><div class="head">${icon.length > 4 ? icon : I(icon)}<div class="tx"><div class="t1">${title}</div><div class="t2">${text}</div></div><div class="end">${end}</div></div>${more}</div>`;
+const panel = (html) => `<div class="panel">${html}</div>`;
+const pic = '<span class="pic">ㄅ</span>注音';
+const facePic = '<img class="pic" src="../../../settings/web/icon-tone-face.svg" alt="">聲調臉';
+
+const top4 = (icon = `<div class="pick"><div class="val">${pic}${I("e70d")}</div></div>`) =>
+  card("e8a9", "候選窗方向", "橫式放不下時，自動改用直式", pick("橫式")) +
+  card("e7f4", "工作列圖示", "顯示在工作列右側，用來辨識輸入法", icon) +
+  card("e8d3", "半形標點", "？！：；（）改用半形，其他標點維持全形", sw(false)) +
+  card("e92e", tip("Ctrl 標點"), "Ctrl 加逗號鍵或句號鍵也能打出標點，和 Shift 相同", sw(false));
+const openPick = `<div class="pick"><div class="val">${pic}${I("e70d")}</div><ul><li>${I("e73e")}${pic}</li><li><span class="i"></span>${facePic}</li></ul></div>`;
+const pairs = panel(`<fieldset class="checks">${[["ㄣ ㄥ", "陳、程"], ["ㄢ ㄤ", "班、幫"], ["ㄓ ㄗ", "找、早"], ["ㄔ ㄘ", "超、操"], ["ㄕ ㄙ", "少、掃"], ["ㄈ ㄏ", "飛、灰"], ["ㄌ ㄋ", "藍、南"]]
+  .map(([p, eg], i) => `<label><input type="checkbox" ${i === 5 ? "" : "checked"}><span class="pair">${p}</span><span class="eg">${eg}</span></label>`).join("")}</fieldset>`);
+const tolerance = (fuzzy) => "<h2>容錯</h2>" +
+  card("e8d2", "自動補聲調", "漏打聲調時，依整句判斷最可能的字", sw(false)) +
+  card("e765", "鄰鍵容錯", "只在原本的讀音明顯不合理時才介入", sw(true)) +
+  card("e8c1", tip("模糊音", fuzzy ? "可能降低選字準確度" : ""), "把容易混淆的音當成同一個音，例如ㄣ與ㄥ", sw(fuzzy) + chev(fuzzy), fuzzy ? pairs : "");
+const mixed = "<h2>中英文</h2>" + card('<span class="i pair"><span>ㄅ</span><span>A</span></span>', tip("中英混打"), "在中文狀態打英文時不必切換", sw(false));
+const phrases = panel(`<ul class="phrases">${[["地址", "110 臺北市信義區市府路 1 號 5 樓"], ["簽名", "王小明 敬上（兩行）"]]
+  .map(([k, v]) => `<li><span class="wd">${k}</span><span class="content">${v}</span>${btn("", { icon: "e74d", cls: "icon" })}</li>`).join("")}</ul><div class="actions">${btn("新增快速片語", { icon: "e710" })}${btn("開啟檔案")}</div>`);
+const segs = panel(`<div class="actions">${[["台", "臺", 0], ["裡", "裏", 2], ["著", "着", 0], ["峰", "峯", 0]].map(([a, b, on], n) =>
+  `<span class="chips" style="margin-right:1rem">${[a, b, "不統一"].map((t, i) => `<label class="chip"><input type="radio" name="glyph${n}" ${i === on ? "checked" : ""}><span>${t}</span></label>`).join("")}</span>`).join("")}</div>`);
+const special = (full) => "<h2>特殊輸入</h2>" +
+  (full ? card("e8ef", "數字轉國字大寫", "選取 1234 按重新轉換　壹仟貳佰參拾肆", sw(true)) + card("e787", "日期與民國年", "打「今天」　2026/12/25　民國115年12月25日", sw(true)) : "") +
+  card("e76e", "表情符號與顏文字", "候選窗開著時按 `　打「笑」找到 😂 (≧▽≦)", sw(true)) +
+  card("e82d", "讀音查詢", "選取一個字按重新轉換，候選窗多一列讀音　重 ㄓㄨㄥˋ 重要　ㄔㄨㄥˊ 重新", sw(false)) +
+  card("e8c8", "快速片語", "打出關鍵詞時，候選裡會出現你設定的長文字", sw(true) + chev(full), full ? phrases : "") +
+  (full ? card("e8d2", "字形偏好", "送出時統一用字", chev(true), segs) : "");
+const key = (...k) => `<button class="btn keys">${k.map((x) => `<kbd>${x}</kbd>`).join("")}</button>`;
+const shortcuts = (recording) => "<h2>快捷鍵</h2>" +
+  card("e72c", "重新轉換", "把剛送出的字放回組字區重新選字", recording ? btn("", { icon: "e7a7", cls: "icon restore" }) + key("Ctrl", "Alt", "R") : key("Win", "/")) +
+  card("e74d", "別再這樣選", "候選窗開著時，壓低選取中的候選；移回去再按一次復原", recording ? '<button class="btn keys recording">按下新的按鍵…</button>' : key("Shift", "Delete")) +
+  card("e710", "新增自訂詞", "將游標前 2 到 9 個字存成自訂詞；數字是字數", '<select><button><selectedcontent></selectedcontent></button><option><span><kbd>Ctrl</kbd> 加 2–9</span></option></select>') +
+  card("e76e", "符號表與表情", "打開符號表；候選窗開著時找選取的詞的表情", key("`"));
+
+const row = ([word, zhuyin, why, strength, when], actions) =>
+  `<div class="row"><div class="entry"><div class="wd">${word}<span class="zy">${zhuyin}</span></div><div class="why">${why}</div></div><span class="meter">${[1, 2, 3, 4, 5].map((i) => `<b class="${i <= strength ? "f" : ""}"></b>`).join("")}</span><span class="num">${when}</span><div class="row-actions">${actions.map((i) => btn("", { icon: i, cls: "icon" })).join("")}</div></div>`;
+const learned = (rejected) => `<h1>學習紀錄</h1>
+  <div class="tabs"><button aria-selected="${!rejected}">學到的偏好<span class="cnt">214</span></button><button aria-selected="${rejected}">不再優先<span class="cnt">5</span></button></div>
+  <div class="learned-bar"><div class="search-field"><input class="input" type="search" placeholder="搜尋字或注音">${I("e721")}</div>${pick("最近用過")}</div>
+  <div class="list learned"><div class="row th"><span>這段讀音${rejected ? "不再優先選" : "現在優先選"}</span><span>強度</span><span class="num">${rejected ? "壓下去的時間" : "最近一次"}</span><span style="width:${rejected ? 66 : 32}px"></span></div>
+  ${(rejected
+    ? [["坂本", "ㄅㄢˇ ㄅㄣˇ", "接在「今天」之後　在候選窗按過「別再這樣選」", 3, "今天"], ["從新", "ㄘㄨㄥˊ ㄒㄧㄣ", "句首　在候選窗按過「別再這樣選」", 2, "3 天前"]]
+    : [["版本", "ㄅㄢˇ ㄅㄣˇ", "接在「今天」之後　手動選過 4 次　送出過 12 次", 4, "今天"], ["重新", "ㄔㄨㄥˊ ㄒㄧㄣ", "接在「我們」等 2 個前文之後　手動選過 2 次", 3, "3 天前"], ["佳樹", "ㄐㄧㄚ ㄕㄨˋ", "句首　手動選過 1 次　送出過 5 次", 2, "上週"], ["餐廳", "ㄘㄢ ㄊㄧㄥ", "接在「這間」之後　手動選過 1 次", 1, "2 個月前"]]
+  ).map((r) => row(r, rejected ? ["e7a7", "ed1a"] : ["e74d"])).join("")}</div>
+  ${card("e74d", "忘記全部", "清除所有學到的偏好與「不再優先」，保留自訂詞", btn("忘記全部"), "", "forget-all")}`;
+
+const about = (update) => `<h1>關於</h1>
+  <div class="card"><div class="head status"><img class="logo" src="../../../settings/web/logo.svg" alt=""><div class="tx"><div class="t1">Typin 注音</div><div class="t2">${samples("版本 0.1.0", "基礎詞庫 2026.12.10", "鍵盤配列 大千")}</div></div><div class="end">${btn("複製版本資訊", { icon: "e8c8" })}</div></div></div>
+  <h2>隱私</h2><ul class="card promises">${[["輸入法引擎完全不連網，沒有任何遙測", "你打的字只在這台電腦上處理"], ["游標前的文字只用來選字，不會存下來", "選完字就丟掉，不寫進任何檔案"], update && ["更新程序只下載、永遠不上傳", "已開啟　每天檢查一次，上次 今天 09:12"]]
+    .filter(Boolean).map(([a, b]) => `<li>${I("e73e")}<div class="tx"><div class="t1">${a}</div><div class="t2">${b}</div></div></li>`).join("")}</ul>
+  ${update ? "" : `<h2>授權與資料來源</h2><ul class="list lic">${[["輸入法程式", "本專案", "MIT 或 Apache-2.0"], ["基礎詞庫", "由新酷音的詞庫衍生；你可以換成自己修改的版本", "LGPL-2.1"], ["詞頻", "由新酷音的雙詞頻資料衍生", "CC BY 4.0"], ["符號表", "本專案依 Unicode 標準編選", "MIT 或 Apache-2.0"], ["表情符號與顏文字", "表情的名稱與關鍵字由 Unicode CLDR 衍生；顏文字由本專案編選", "Unicode-3.0"]]
+    .map(([a, b, c]) => `<li><div class="tx"><div class="t1">${a}</div><div class="t2">${b}</div></div><span class="tag">${c}</span>${btn("檢視")}</li>`).join("")}</ul>
+  <div class="links">${btn("開啟資料夾", { icon: "e838" })}${btn("原始碼", { icon: "e8a7" })}${btn("回報問題", { icon: "e939" })}</div>`}`;
+
+const packFields = panel(`<dl>${[["詞數", "21,502"], ["版本", "2026-12-23"], ["來源", "Wikidata 與中文維基百科"], ["授權", "CC BY-SA 4.0"]].map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join("")}</dl><div class="actions">${btn("開啟檔案")}</div>`);
+const lexicon = `<h1>詞庫</h1>${card("e8a5", "自訂詞", "以文字檔儲存，可直接編輯和備份", btn("開啟檔案"))}
+  <h2>主題詞庫</h2><h3>官方提供</h3>
+  ${card("e8f2", "流行語", samples("傻眼", "母湯", "已讀不回", "暈船", "踩雷"), sw(true) + chev(false))}
+  ${card("e7fc", "動漫與遊戲", samples("炭治郎", "芙莉蓮", "鬼滅之刃", "原神", "薩爾達傳說"), sw(true) + chev(true), packFields)}
+  ${card("e707", "台灣地名與路名", samples("信義路", "北投", "員林", "鹿港", "和平東路"), sw(false) + chev(false))}
+  <h3 style="margin-top:.75rem">已匯入</h3>
+  ${card("e8a5", "我的動漫清單", samples("重雲", "行秋", "長門", "薙切繪里奈", "和泉紗霧"), sw(true) + chev(false))}
+  ${card("e8b5", "匯入主題詞庫", "任何文字檔或 CSV，一行一個詞；注音會自動標好，只請你確認破音字與罕用字", btn("選擇檔案", { cls: "primary" }))}
+  <p class="note">匯入的主題詞庫只存在這台電腦。開著的時候，裡面的詞不會搶走更常用的同音詞。</p>`;
+
+const choice = (word, options) => `<div class="row"><div class="wd">${word}<span class="tag">破音字</span></div><div class="choices"><div class="chips">${options.map((o, i) =>
+  `<label class="chip"><input type="radio" name="${word}" ${i ? "" : "checked"}><span>${o.replace(/\[(.+?)\]/, '<span class="hl">$1</span>')}</span></label>`).join("")}</div></div></div>`;
+const confirmPage = `<h1>確認注音</h1><p class="sub">我的動漫清單</p>
+  <div class="sums">${[[312, "個詞"], [294, "個已自動標好"], [18, "個請你看一下"]].map(([n, t], i) => `<div class="card ${i === 2 ? "todo" : ""}"><span class="big">${n}</span><span class="t2">${t}</span></div>`).join("")}</div>
+  <div class="list"><div class="row th"><span>詞</span><span>讀音（底線是有疑問的字）</span></div>
+  ${choice("重雲", ["[ㄔㄨㄥˊ] ㄩㄣˊ", "[ㄓㄨㄥˋ] ㄩㄣˊ"])}${choice("行秋", ["[ㄒㄧㄥˊ] ㄑㄧㄡ", "[ㄏㄤˊ] ㄑㄧㄡ"])}${choice("長門", ["[ㄔㄤˊ] ㄇㄣˊ", "[ㄓㄤˇ] ㄇㄣˊ"])}
+  <div class="row"><div class="wd">薙切繪里奈<span class="tag">罕用字</span></div><div class="chips"><input class="input zhuyin" value="ㄊㄧˋ ㄑㄧㄝ ㄏㄨㄟˋ ㄌㄧˇ ㄋㄞˋ"><span class="hint">「薙」沒有把握，可以直接改</span></div></div>
+  ${choice("和泉紗霧", ["[ㄏㄜˊ] ㄑㄩㄢˊ ㄕㄚ ㄨˋ", "[ㄏㄜˋ] ㄑㄩㄢˊ ㄕㄚ ㄨˋ"])}</div>
+  <div class="foot"><div class="left"><details><summary>3 個不會匯入</summary></details></div>${btn("取消")}${btn("匯入 312 個詞", { cls: "primary" })}</div>`;
+
+const updates = `<h1>更新</h1>
+  <div class="card"><div class="head status">${I("e72e")}<div class="tx"><div class="t1">輸入法現在完全不連網</div><div class="t2">打開下面的開關後，才會下載新詞、新主題詞庫與新模型</div></div></div></div>
+  ${card("e895", "自動更新", "只下載，永遠不上傳任何東西；下載的檔案驗證簽章後才會載入", sw(false))}
+  ${card("e72c", "立即檢查", "上次檢查：從未", btn("檢查", { off: true }))}`;
+
+const dialog = (cls, body, foot) => `<dialog class="${cls}"><div class="dbody">${body}</div><div class="dfoot">${foot}</div></dialog>`;
+const forget = dialog("confirm", '<h1>忘記學到的全部偏好？</h1><p>214 個偏好與 5 個「不再優先」會被清掉，選字回到剛安裝時的樣子。</p><p class="detail">37 個自訂詞會保留。清掉之後無法復原；想留一份的話，先複製學習紀錄檔。</p>',
+  btn("忘記全部", { cls: "danger" }) + '<button class="btn primary" autofocus>取消</button>');
+const notice = dialog("", `<h1>基礎詞庫的授權與出處</h1><p id="notice-file">base.dict.NOTICE.txt</p><pre>基礎詞庫 base.dict
+
+來源：新酷音（libchewing）的詞庫資料
+授權：GNU Lesser General Public License 2.1（LGPL-2.1）
+
+本檔由上述資料衍生，同樣以 LGPL-2.1 釋出。
+輸入法在執行時才載入這個檔案，你可以把它換成自己修改的版本。</pre>`,
+  btn("複製全文", { icon: "e8c8" }) + '<button class="btn primary" autofocus>關閉</button>');
+const other = (name, words, on) => `<label style="min-height:3.5rem"><input type="checkbox" ${on ? "checked" : ""}><span><span class="t1">${name}</span><span class="t2" style="display:block">${words}</span></span></label>`;
+const migrate = dialog("confirm", `<h1>從其他輸入法匯入</h1><p class="detail">在這台電腦上找到這些使用者詞庫：</p><div class="checks" style="display:block;margin-top:.5rem">${other("新酷音", "佳樹　版本號　共 1,284 個詞", true)}${other("微軟注音", "信義路　拍拚　共 96 個詞", false)}</div><p class="detail"><button class="link">從檔案匯入…</button>（小麥注音、威注音或找不到的詞庫）</p>`,
+  btn("取消") + btn("匯入 1,284 個詞", { cls: "primary" }));
+const toastBar = '<div id="toast"><div class="toast"><span>已忘記「版本」</span><button class="link">復原</button></div></div>';
+
+const extra = `.pick{position:relative}.pick .val,.pick li{display:flex;align-items:center;gap:.5rem;min-height:2rem}
+.pick .val{min-width:8.75rem;padding:.25rem .625rem .25rem .75rem;border:1px solid var(--card-stroke);border-bottom-color:var(--ctl-stroke);border-radius:4px;background:var(--input-bg)}
+.pick .val>.i{margin-left:auto;font-size:.75rem;color:var(--text-2)}
+.pick ul{position:absolute;z-index:2;top:calc(100% + .25rem);inset-inline:0;padding:.25rem;border:1px solid var(--stroke);border-radius:8px;background:var(--card);box-shadow:0 8px 16px rgb(0 0 0/.14)}
+.pick li{padding:.25rem .625rem;border-radius:4px}.pick li>.i{width:1rem;font-size:.75rem}.pick li:first-child{background:var(--nav-sel)}`;
+const found = [["e8a5", "自訂詞", "以文字檔儲存，可直接編輯和備份", "詞庫"], ["e710", "新增自訂詞", "將游標前 2 到 9 個字存成自訂詞；數字是字數", "輸入"], ["e74d", "忘記全部", "清除所有學到的偏好與「不再優先」，保留自訂詞", "學習紀錄"]];
+const flyout = (q) => !q ? "" : `<div class="flyout">${q === "自訂詞"
+  ? `<ul>${found.map(([i, t, d, where], n) => `<li aria-selected="${!n}">${I(i)}<div class="tx"><div>${t}</div><div class="t2">${d}</div></div><span class="where">${where}</span></li>`).join("")}</ul>`
+  : `<p>找不到「${q}」</p>`}</div>`;
+const NAV = [["e765", "輸入"], ["e8f1", "詞庫"], ["e7be", "學習紀錄"], ["e946", "關於"]];
+
+function settings(grid, code, title, note, { w = 1000, h = 700, page = "輸入", dark, q = "", max, open, after = "", todo, updater }, content) {
+  const nav = updater ? [...NAV.slice(0, 3), ["e895", "更新"], NAV[3]] : NAV;
+  const fig = frame(grid, code, title, note, { w, h, todo, theme: dark ? "dark" : "light" }, `<iframe title="${title}"></iframe>`);
+  fig.querySelector("iframe").srcdoc = `<!doctype html><html lang="zh-Hant-TW"><head><meta charset="utf-8"><link rel="stylesheet" href="../../../settings/web/styles.css"><style>${extra}:root{color-scheme:${dark ? "dark" : "light"}}</style></head><body>
+<header class="bar"><div class="app"><button class="btn icon menu" popovertarget="nav">${I("e700")}</button><img class="name" src="../../../settings/web/logo.svg" alt="Typin 設定"></div>
+<div class="search"><input class="input" type="search" placeholder="尋找設定" value="${q}">${I("e721")}${flyout(q)}</div>
+<div class="caption"><button>${ICON("e921")}</button><button>${ICON(max ? "e923" : "e922")}</button><button>${ICON("e8bb")}</button></div></header>
+<nav id="nav" popover><ul>${nav.map(([i, t]) => `<li><a href="#" ${t === page ? 'aria-current="page"' : ""}>${I(i)}${t}</a></li>`).join("")}</ul></nav>
+<main><section>${content}</section></main>${after}
+<script>${open ? "document.getElementById('nav').showPopover();" : ""}document.querySelector("dialog")?.showModal()<\/script></body></html>`;
+}
+
+const typing = (o) => `<h1>輸入</h1>${top4(o)}${tolerance(false)}${mixed}${special(false)}${shortcuts(false)}`;
+settings("shell", "6a", "預設視窗", "1000 × 700。", {}, typing());
+settings("shell", "6b", "視窗放大", "內容置中，側邊欄留在左邊。", { w: 1920, h: 1000, max: true }, typing());
+settings("shell", "6c", "搜尋", "結果在搜尋欄下方展開，不換掉目前這一頁。", { q: "自訂詞" }, typing());
+settings("shell", "6d", "深色", "", { dark: true }, typing());
+settings("shell", "6e", "窄視窗，或文字放大", "側邊欄收進選單鈕；卡片拿掉圖示，控制項換行、不截斷。", { w: 520 }, typing());
+settings("shell", "6f", "窄視窗，打開導覽", "", { w: 520, open: true }, typing());
+settings("shell", "6g", "最小寬度，找不到", "寬 360。", { w: 360, q: "倉頡" }, typing());
+settings("shell", "6h", "工作列圖示的選單", "", {}, typing(openPick));
+
+settings("set", "3a", "輸入", "最常改的放最上面。每一列都是現在能用的，還沒做好的不列出來。", { h: 1360 }, typing());
+settings("set", "3b", "學習紀錄", "每一列寫著現在優先選什麼、為什麼。最右邊的按鈕忘記那一筆，馬上生效，可以復原。", { page: "學習紀錄" }, learned(false));
+settings("set", "3c", "忘記全部：確認", "唯一不能復原的動作，所以要確認。焦點預設在「取消」。", { page: "學習紀錄", after: forget }, learned(false));
+settings("set", "3d", "詞庫", "每一包直接看得到五個詞。「官方提供」這一區尚未實作，現在只有自訂詞與匯入。", { page: "詞庫", h: 880 }, lexicon);
+settings("set", "3e", "匯入：確認注音", "只列出需要看的詞，而且都選好最可能的讀音，不看也能直接匯入。", { page: "詞庫" }, confirmPage);
+settings("set", "3f", "從其他輸入法匯入", "自動找出電腦裡的詞庫，列出幾個詞與數量。讀音有疑問的詞接著到 3e 確認。", { page: "學習紀錄", todo: true, after: migrate }, learned(false));
+settings("set", "3g", "特殊輸入", "捲到這一區，展開快速片語。「數字轉國字大寫」「日期與民國年」「字形偏好」尚未實作。", { h: 860 }, `<h1>輸入</h1>${special(true)}`);
+settings("set", "3h", "更新", "預設關閉。第一張卡片回答「它會不會連網」。", { page: "更新", h: 420, todo: true, updater: true }, updates);
+settings("set", "3i", "不再優先　深色", "列尾的兩個按鈕是「復原」與「完全不出現」。底部是忘記一筆之後的提示。", { page: "學習紀錄", dark: true, after: toastBar }, learned(true));
+settings("set", "3j", "改快捷鍵", "按一下目前的鍵，再按新的鍵就換好了。改過的那一列多一個「還原預設」。", { h: 460 }, `<h1>輸入</h1>${shortcuts(true)}`);
+settings("set", "3k", "關於", "隱私寫成兩句白話，不是法律文字。", { page: "關於", h: 820 }, about(false));
+settings("set", "3l", "授權全文", "照資料檔附的 NOTICE 原文顯示，不改寫。<kbd>Esc</kbd> 關閉後，焦點回到原本的「檢視」。", { page: "關於", after: notice }, about(false));
+settings("set", "3m", "關於　深色，更新已開啟", "第三句跟著更新的開關改變。", { page: "關於", dark: true, h: 480, todo: true, updater: true }, about(true));
+settings("set", "3n", "模糊音　打開", "打開就展開，關掉就收合。每一組附兩個例字。圖中的說明是滑鼠移到驚嘆號上時的樣子。", { h: 520 }, `<h1>輸入</h1>${tolerance(true)}`);
+</script>
+</body>
+</html>

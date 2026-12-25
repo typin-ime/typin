@@ -57,7 +57,7 @@ pub fn candidate_announcement(list: &CandidateList) -> Option<String> {
     }
 }
 
-/// 在候選窗按 Shift+Delete 之後，螢幕報讀器朗讀的結果（mockup 2d）。
+/// 在候選窗按 Shift+Delete 之後，螢幕報讀器朗讀的結果（mockup `dont-2d`）。
 pub fn notice_announcement(notice: &Notice) -> String {
     match notice {
         Notice::Rejected(word) => format!("{word}，不再優先選"),
@@ -67,7 +67,7 @@ pub fn notice_announcement(notice: &Notice) -> String {
     }
 }
 
-/// 螢幕報讀器朗讀的讀音列（mockup 5a）。
+/// 螢幕報讀器朗讀的讀音列（mockup `look-5a`）。
 pub fn lookup_announcement(lookup: &Lookup) -> String {
     let readings = lookup.readings.iter().map(|r| {
         if r.example.is_empty() {

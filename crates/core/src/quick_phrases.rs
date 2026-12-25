@@ -5,7 +5,7 @@
 
 use crate::decoder::MAX_WORD_SYLLABLES;
 
-/// 同一個關鍵詞在候選裡最多出現幾個（mockup 4）。
+/// 同一個關鍵詞在候選裡最多出現幾個（mockup `feat-*`）。
 pub const MAX_PER_KEYWORD: usize = 3;
 /// 內容最多幾個字：它會整個放進組字區。
 pub const MAX_CONTENT_CHARS: usize = 1000;

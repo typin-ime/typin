@@ -39,7 +39,7 @@ fn replaces_text(list: &CandidateList) -> bool {
     )
 }
 
-/// 橫式與直式候選窗裡一個候選最多顯示幾個字（mockup 4e）。
+/// 橫式與直式候選窗裡一個候選最多顯示幾個字（mockup `feat-4e`）。
 const MAX_SHOWN_CHARS: usize = 16;
 
 /// 候選在窗裡顯示的文字：長的快速片語只顯示第一行的前 [`MAX_SHOWN_CHARS`] 個字，後面加「…」。
@@ -213,7 +213,7 @@ pub struct Geometry {
     pub readings: Option<ReadingRow>,
 }
 
-/// 候選窗貼著組字區那一側的一列讀音（mockup 第 5 節）。
+/// 候選窗貼著組字區那一側的一列讀音（mockup `look-*`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReadingRow {
     /// 每個讀音（注音加例詞）的位置。
@@ -697,7 +697,7 @@ mod tests {
 
     #[test]
     fn typing_at_the_end_marks_every_segment_dotted() {
-        // mockup 2a：我們明天下午開會 + 未完成的 ㄊㄠˇ。
+        // mockup `comp-2a`：我們明天下午開會 + 未完成的 ㄊㄠˇ。
         let segs = [
             ("我們", 2, false),
             ("明天", 2, false),
@@ -720,7 +720,7 @@ mod tests {
 
     #[test]
     fn pinned_segments_are_solid_and_the_cursor_segment_is_bold() {
-        // mockup 2b：「明天」被固定，游標移到「下午」前面。
+        // mockup `comp-2b`：「明天」被固定，游標移到「下午」前面。
         let segs = [
             ("我們", 2, false),
             ("明天", 2, true),
@@ -737,7 +737,7 @@ mod tests {
 
     #[test]
     fn open_candidates_mark_the_segment_they_replace() {
-        // mockup 1a：今天版本更新，候選窗正在改「版本」；游標在尾端也一樣。
+        // mockup `cand-1a`：今天版本更新，候選窗正在改「版本」；游標在尾端也一樣。
         let segs = [("今天", 2, false), ("版本", 2, false), ("更新", 2, false)];
         let m = marks(&preedit(&segs, 6, ""), Some(&candidates(2, 2)));
         assert_eq!(m.underlines, [(0..2, Dotted), (2..4, Bold), (4..6, Dotted)]);
@@ -906,7 +906,7 @@ mod tests {
 
     #[test]
     fn readings_sit_above_the_candidates_aligned_with_the_numbers() {
-        // mockup 5a。
+        // mockup `look-5a`。
         let g = with_readings(Orientation::Horizontal, &[70.0, 70.0], 1000.0);
         let row = g.readings.as_ref().unwrap();
         // 上下各留 6，兩個讀音隔 16。
@@ -923,7 +923,7 @@ mod tests {
 
     #[test]
     fn readings_move_to_the_bottom_when_the_window_is_above_the_text() {
-        // mockup 5c：窗在上方時讀音列在底端，窗的大小不變。
+        // mockup `look-5c`：窗在上方時讀音列在底端，窗的大小不變。
         let mut g = with_readings(Orientation::Horizontal, &[70.0, 70.0], 1000.0);
         let frame = Frame {
             orientation: Orientation::Horizontal,
@@ -946,7 +946,7 @@ mod tests {
         assert!(approx(g.width, 250.0), "{}", g.width);
         assert_rect(row.boxes[1], 103.0, 7.0, 70.0, 20.0);
         assert_rect(row.boxes[2], 17.0, 31.0, 70.0, 20.0);
-        // mockup 5f：直式照窗寬（138），一行放不下兩個。
+        // mockup `look-5f`：直式照窗寬（138），一行放不下兩個。
         let g = with_readings(Orientation::Vertical, &[70.0, 70.0], 1000.0);
         let row = g.readings.as_ref().unwrap();
         assert!(approx(g.width, 138.0), "{}", g.width);
@@ -959,7 +959,7 @@ mod tests {
 
     #[test]
     fn text_scale_enlarges_every_spacing() {
-        // mockup 1g：文字 200% 時字、數字、間距、箭頭整組放大。
+        // mockup `cand-1g`：文字 200% 時字、數字、間距、箭頭整組放大。
         let frame = Frame {
             orientation: Orientation::Horizontal,
             scale: 2.0,

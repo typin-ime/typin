@@ -1,0 +1,102 @@
+name: comparison
+
+# 只手動執行：會下載並執行其他輸入法，規則見 comparison/README.md。
+on:
+  workflow_dispatch:
+
+env:
+  QUESTIONS: comparison/questions.tsv
+
+permissions:
+  contents: read
+
+jobs:
+  mcbopomofo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: build
+        run: |
+          git clone -q --filter=blob:none https://github.com/openvanilla/McBopomofoWeb.git engine
+          cd engine
+          git checkout -q --detach 92d9277de730935c51f26c96038179e3fa16cb75
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx tsc
+      - name: type
+        run: |
+          mkdir out
+          python comparison/typing_keys.py $QUESTIONS > typing.tsv
+          node comparison/runners/mcbopomofo.js engine typing.tsv > out/mcbopomofo.tsv
+          tail -5 out/mcbopomofo.tsv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcbopomofo
+          path: out
+
+  lingxi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache: false
+      - name: build
+        run: |
+          git clone -q --depth 1 --branch v0.9.8-1 https://github.com/0c-biggo/0c-ime.git engine
+          cd engine
+          test "$(git rev-parse HEAD)" = e8e744a997c2c6701e0e7cf0996209ceaf67ad15
+          make assets RELEASE=v0.9.8-1
+          make native-cli
+          python3 scripts/prepare_neural.py --platform linux-amd64 --dictionary assets/data --models models --out build/neural-linux-amd64
+      - name: type
+        run: |
+          mkdir out
+          python comparison/typing_keys.py $QUESTIONS > typing.tsv
+          N=engine/build/neural-linux-amd64
+          python comparison/runners/lingxi.py engine/build/native/0c-server engine/assets/data $N/0c-neural $N/select typing.tsv > out/lingxi.tsv 2> out/lingxi.log || { cat out/lingxi.log; exit 1; }
+          tail -1 out/lingxi.log
+          tail -5 out/lingxi.tsv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lingxi
+          path: out
+
+  rime:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download 1.19.0 -R rime/librime -p rime-1.19.0-Windows-msvc-x64.7z -p rime-deps-1.19.0-Windows-msvc-x64.7z
+          sha256sum *.7z
+          7z x -y -orime rime-1.19.0-Windows-msvc-x64.7z > /dev/null
+          7z x -y -odeps rime-deps-1.19.0-Windows-msvc-x64.7z > /dev/null
+          mkdir shared user
+          get() { git clone -q --filter=blob:none "https://github.com/rime/$1.git" "src/$1"; git -C "src/$1" checkout -q --detach "$2"; cp "src/$1"/*.yaml "src/$1"/*.txt shared/ 2>/dev/null || true; }
+          get rime-bopomofo 03edcf12bc5bcabf79a876eefc849943e8323eda
+          get rime-terra-pinyin 9883eb491ee51be286767c48999a47b6749fdba6
+          get rime-essay 231c194e114d0cdd33cb8efb436d31faac55b8bc
+          get rime-prelude f84155789a78912f7b7dada7549618a7146345b7
+          get rime-stroke f82e1d854e8bed022a743e6bbdeb798b6193ce07
+          cp -r "$(find deps -type d -name opencc -path '*share*' | head -1)" shared/opencc
+          ls shared shared/opencc | head -60
+          find rime -name rime.dll
+      - name: type
+        run: |
+          mkdir out
+          python comparison/typing_keys.py $QUESTIONS > typing.tsv
+          python comparison/runners/rime.py "$(find rime -name rime.dll | head -1)" shared user typing.tsv > out/rime.tsv
+          tail -5 out/rime.tsv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rime
+          path: out

@@ -8,9 +8,6 @@ use ime_learn::{PackEntry, PackStore};
 use ime_options::Options;
 use serde::{Deserialize, Serialize};
 
-/// 第一次安裝就先勾好的主題詞庫。
-const RECOMMENDED: [&str; 1] = ["流行語"];
-
 /// 每包主題詞庫露出幾個詞。
 const SAMPLES: usize = 3;
 
@@ -98,7 +95,7 @@ impl Choices {
         Feature::ALL.map(current).into()
     }
 
-    /// 安裝檔裡有的官方主題詞庫。以前裝過的沿用原本的開關。
+    /// 安裝檔裡有的官方主題詞庫。以前裝過的沿用原本的開關，沒裝過的先勾好。
     pub fn packs(&self) -> Vec<Pack> {
         let mine = self.store.list();
         let mut folders: Vec<PathBuf> = std::fs::read_dir(&self.official)
@@ -113,10 +110,7 @@ impl Choices {
             .filter_map(|from| {
                 let (name, samples) = describe(&from)?;
                 let mut had = mine.iter().filter(|e| group(e) == name).peekable();
-                let on = match had.peek() {
-                    Some(_) => had.any(|e| e.enabled),
-                    None => RECOMMENDED.contains(&name.as_str()),
-                };
+                let on = had.peek().is_none() || had.any(|e| e.enabled);
                 Some(Pack {
                     name,
                     samples,
@@ -242,7 +236,7 @@ mod tests {
         for FeatureChoice { id, on } in env.choices.features() {
             assert_eq!(on, id.is_on(&env.choices.options), "{id:?}");
         }
-        assert_eq!(env.packs(), [on("動漫", false), on("流行語", true)]);
+        assert_eq!(env.packs(), [on("動漫", true), on("流行語", true)]);
         let packs = env.choices.packs();
         assert_eq!(packs[0].samples, ["阪本", "坂本"], "照順序，一個小詞庫一個");
         assert_eq!(packs[1].samples, ["母湯", "暈船", "踩雷"]);

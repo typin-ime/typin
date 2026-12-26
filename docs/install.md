@@ -44,4 +44,4 @@ Your words, learned records and options are kept, so that you can continue after
 
 ## Install with the MSI only
 
-`Typin.msi` has the same content without the pages for choosing features. Features start with their default values and phrase packs are off; you can change both in 「Typin 設定」. `msiexec /i Typin.msi /qn` shows no window at all, which is useful for many computers.
+`Typin.msi` has the same content without the pages for choosing features. Features start with their default values and all phrase packs are on; you can change both in 「Typin 設定」. `msiexec /i Typin.msi /qn` shows no window at all, which is useful for many computers.

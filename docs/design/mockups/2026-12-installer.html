@@ -118,7 +118,7 @@ const F=[
  ['表情符號與顏文字',1,res('笑死',0)+res('😂 🤣 😆 XD',3)],
  ['快速片語',1,res('地址',0)+res('臺北市信義區市府路 1 號',3,'sm')],
  ['讀音查詢',0,res('犇',0)+ks(['ㄅ','ㄣ'])]];
-const P=[['流行語','不揪、尊嘟假嘟、歸剛欸',1,'不揪'],['動漫與遊戲','鬼滅之刃、炭治郎、阿姆羅',0,'鬼滅之刃'],['台灣地名與路名','福興路、漁港路、茄苳路',0,'福興路']];
+const P=[['流行語','不揪、尊嘟假嘟、歸剛欸',1,'不揪'],['動漫與遊戲','鬼滅之刃、炭治郎、阿姆羅',1,'鬼滅之刃'],['台灣地名與路名','福興路、漁港路、茄苳路',1,'福興路']];
 let step=0,timer;
 const foot=(next,back=true,skip='')=>{$('foot').innerHTML=`<div class="dots" role="img" aria-label="第 ${step+1} 步，共 5 步">${[0,1,2,3,4].map(i=>`<i class="${i===step?'on':''}"></i>`).join('')}</div>${back?'<button class="b" data-go="back">上一步</button>':''}${next?`<button class="b p" data-go="next">${next}</button>`:''}`;
  if(back)win.querySelector('[data-go=back]').onclick=()=>go(step-1);if(next)win.querySelector('[data-go=next]').onclick=()=>go(step===4?0:step+1)};

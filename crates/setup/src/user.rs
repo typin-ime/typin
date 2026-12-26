@@ -42,7 +42,8 @@ impl User {
         icon.restore_missing(&self.icon())
     }
 
-    /// `official` 底下一個資料夾是一包。新的一包是關著的，已經有的維持原本的開關。
+    /// `official` 底下一個資料夾是一包。第一次安裝時全部打開；之後已經有的維持原本的開關，
+    /// 新的一包是關著的。
     /// 下載過比 `dict` 旁邊更新的資料時不動，免得換回舊的。
     pub fn install_packs(&self, official: &Path, dict: &Path) -> io::Result<()> {
         let bundled = DataFiles::locate(Some(dict.into()), None)?.current();
@@ -50,11 +51,18 @@ impl User {
         if files.current().serial() > bundled.serial() {
             return Ok(());
         }
-        let store = PackStore::open(self.roaming.join("packs"));
+        let packs = self.roaming.join("packs");
+        let first = !packs.try_exists()?;
+        let store = PackStore::open(packs);
         for entry in std::fs::read_dir(official)? {
             let from = entry?.path();
             if from.is_dir() {
                 store.install_group(&from)?;
+            }
+        }
+        if first {
+            for entry in store.list() {
+                store.set_enabled(&entry.id, true)?;
             }
         }
         Ok(())
@@ -203,16 +211,30 @@ mod tests {
     }
 
     #[test]
-    fn an_update_replaces_packs_and_keeps_them_on() {
+    fn a_first_install_turns_packs_on_and_an_update_keeps_the_choice() {
         let env = Env::new("packs");
         env.install();
-        assert!(!env.enabled(), "沒選過就不打開");
-        let store = PackStore::open(env.user.roaming.join("packs"));
-        store.set_group_enabled("流行語", true).unwrap();
+        assert!(env.enabled(), "第一次安裝就打開");
         env.pack("ㄇㄨˊ ㄊㄤ");
         env.install();
         assert!(env.mine().contains("ㄇㄨˊ"));
         assert!(env.enabled());
+        let store = PackStore::open(env.user.roaming.join("packs"));
+        store.set_group_enabled("流行語", false).unwrap();
+        env.install();
+        assert!(!env.enabled(), "關掉的更新之後還是關著");
+    }
+
+    #[test]
+    fn an_update_leaves_a_new_pack_off() {
+        let env = Env::new("new-pack");
+        env.install();
+        let text = "# 名稱：動漫\n# 群組：動漫\n坂本 ㄅㄢˇ ㄅㄣˇ\n";
+        env.write("program/packs/anime/anime.txt", text);
+        env.install();
+        let list = PackStore::open(env.user.roaming.join("packs")).list();
+        let on: Vec<_> = list.iter().map(|e| (e.id.as_str(), e.enabled)).collect();
+        assert_eq!(on, [("anime", false), ("slang", true)]);
     }
 
     #[test]

@@ -15,7 +15,7 @@
 3. **越用越懂你，但不會學壞**：學習有上限，學到的東西看得到、也刪得掉（[ADR 0006](adr/0006-layered-capped-user-learning.md)）。
 4. **穩**：引擎是獨立的程式，當掉也不影響正在打字的程式（[ADR 0013](adr/0013-stability-and-resource-gates.md)）。
 5. **可以信任**：輸入法與引擎不連網，也不收集資料（[ADR 0007](adr/0007-engine-never-touches-network.md)）。
-6. **台灣在地**：用字、譯名與地名以台灣為準。動漫、地名這類詞放在主題詞庫，需要時再打開（[ADR 0012](adr/0012-phrase-packs-and-taiwan-naming.md)）。
+6. **台灣在地**：用字、譯名與地名以台灣為準。動漫、地名這類詞放在主題詞庫，不需要的可以關掉（[ADR 0012](adr/0012-phrase-packs-and-taiwan-naming.md)）。
 
 ## 怎麼知道有沒有變好
 

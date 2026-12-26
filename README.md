@@ -12,7 +12,7 @@ Typin is a free, open-source Zhuyin (Bopomofo) input method for Windows, made fo
 
 ## Features
 
-- **Phrase packs**: names from anime, games and other topics, one pack each. Turn on the ones you need, or import your own word list.
+- **Phrase packs**: names from anime, games and other topics, one pack each. Turn off the ones you do not need, or import your own word list.
 - **Emoji and kaomoji**: type 笑, press `` ` ``, and pick 😂 or (≧▽≦).
 - **Quick phrases**: type a short word to insert a long text, such as your address.
 - **Numbers and dates**: select 1234 and turn it into 壹仟貳佰參拾肆, type 今天 to get the date, and convert between Western and Minguo years.

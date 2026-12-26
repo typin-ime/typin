@@ -44,4 +44,4 @@ Get-FileHash .\TypinSetup-*.exe
 
 ## 只用 MSI 安裝
 
-`Typin.msi` 是同樣的內容，沒有選擇功能的畫面，功能用預設值，主題詞庫都是關著的，之後可以在「Typin 設定」改。`msiexec /i Typin.msi /qn` 可以不顯示任何畫面，適合一次裝很多台電腦。
+`Typin.msi` 是同樣的內容，沒有選擇功能的畫面，功能用預設值，主題詞庫都打開，之後可以在「Typin 設定」改。`msiexec /i Typin.msi /qn` 可以不顯示任何畫面，適合一次裝很多台電腦。

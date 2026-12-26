@@ -119,6 +119,7 @@ try {
     cargo test --release --locked --target $target --manifest-path settings/Cargo.toml -p ime-installer the_window_installs -- --ignored --nocapture | Out-Host
     Assert '安裝視窗的測試通過' ($LASTEXITCODE -eq 0)
     Assert-Installed $version
+    Assert '第一次安裝就打開所有主題詞庫' (@(Get-Content (Join-Path $roaming 'packs/enabled.list')).Count -eq @(Get-ChildItem (Join-Path $roaming 'packs') -Filter *.txt).Count)
     Assert-Types
 
     Write-Host "`n使用者用了一陣子"

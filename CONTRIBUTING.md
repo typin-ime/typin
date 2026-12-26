@@ -12,9 +12,58 @@ Thank you for helping with Typin. You do not have to write code: a clear report 
 
 ## Before you start
 
-- Comment on the issue you want to work on. For a new feature, open an issue first, so that nobody builds something that cannot be merged.
+- Pick an issue labelled [`ready`](https://github.com/typin-ime/typin/issues?q=is%3Aopen+label%3Aready) and comment that you are working on it. For a new feature, open an issue first, so that nobody builds something that cannot be merged.
+- [Typin 0.1.0 Beta 進度](https://github.com/typin-ime/typin/issues/1) lists what is left before the first release.
 - Set up your computer with the [development guide](docs/development.md).
 - Read the [decision records](docs/adr/) for the area you are changing. If your change goes against one, say so in the issue.
+
+## Writing issues
+
+The [forms](https://github.com/typin-ime/typin/issues/new/choose) ask for the first sections; leave out what you do not know. A maintainer adds the rest before the issue is labelled `ready`. The sections always come in this order:
+
+| Feature or task | Bug |
+|---|---|
+| 為什麼 (why): who runs into what today | 發生什麼事 (what happened), and what you expected |
+| 內容 (what): what it will be like for users | 怎麼重現 (steps to reproduce) |
+| 完成條件 (done when): a checklist | 在哪個程式裡 (program) |
+| 備註 (notes): limits and related issues, if any | 目前知道的 (known so far): causes, marked as confirmed or not |
+| 完成於 (done in): the pull request, once closed | 完成條件 (done when): a checklist |
+
+- **Title**: say what users get or what goes wrong, such as 「匯入其他輸入法的詞庫」 or 「舊式輸入欄重新轉換整句後，無法選字」. No prefix such as `[Bug]`.
+- **Words**: write so that somebody who has never seen the code understands why it matters. Explain or leave out internal names. File and function names belong in 內容, 目前知道的 or 備註.
+- **Checklist**: each item can be checked by somebody else. Tick it only after checking; if something was left out, say so and link the issue that covers it.
+- **Claims**: give the numbers and how they were measured, or leave the claim out.
+- **Size**: one problem or one feature per issue. Link related issues by number; GitHub shows their titles.
+- **Privacy**: the edit history of an issue is public too. Editing does not remove private text from it.
+
+Example:
+
+```markdown
+## 為什麼
+
+換輸入法時，不該丟掉累積多年的詞。
+
+## 內容
+
+- 設定裡列出這台電腦上找到的詞庫，按一下就匯入。
+- 匯入後可以隨時關掉。原本的檔案不會更動。
+
+## 完成條件
+
+- [ ] 找不到檔案或格式錯誤時，有清楚的訊息
+- [ ] 每種格式都有自動測試
+```
+
+Every issue has one label for its type: `bug`, `enhancement` or `documentation`. Open issues also have one that says what happens next:
+
+| Label | Meaning |
+|---|---|
+| `needs-triage` | New; a maintainer has not looked at it yet |
+| `needs-info` | Waiting for an answer from the reporter |
+| `ready` | The scope is clear and anybody can start |
+| `maintainer` | Needs a decision, an account or a computer that only a maintainer has |
+
+`good first issue` marks `ready` issues that need little knowledge of the code. An issue that will not be done is closed with `wontfix` and the reason. Issues that only track others, such as #1, need no such label.
 
 ## Rules that are not negotiable
 

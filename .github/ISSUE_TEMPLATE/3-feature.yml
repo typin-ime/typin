@@ -5,12 +5,12 @@ body:
   - type: textarea
     id: problem
     attributes:
-      label: 遇到什麼不方便 / Problem
-      description: 你在做什麼、現在怎麼處理。
+      label: 為什麼 / Why
+      description: 你在做什麼、遇到什麼不方便、現在怎麼處理。
     validations:
       required: true
   - type: textarea
     id: idea
     attributes:
-      label: 希望怎麼做 / Idea
-      description: 其他輸入法有類似功能的話，也可以寫。
+      label: 內容 / What
+      description: 希望怎麼做。其他輸入法有類似功能的話，也可以寫。

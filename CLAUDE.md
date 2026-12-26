@@ -9,11 +9,11 @@
 
 ### Issue tracker
 
-Issue 與 spec 放在 GitHub Issues（typin-ime/typin），用 `gh` CLI 操作。See `docs/agents/issue-tracker.md`.
+Issue 與 spec 放在 GitHub Issues（typin-ime/typin），用 `gh` CLI 操作，格式依 `CONTRIBUTING.md`。See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-使用預設的五個標籤：`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`。See `docs/agents/triage-labels.md`.
+標籤：`needs-triage`、`needs-info`、`ready`、`maintainer`、`wontfix`。See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 

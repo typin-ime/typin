@@ -1,8 +1,10 @@
 """取得官方主題詞庫「動漫與遊戲」的來源快照（ADR 0012）。
 
-    python scripts/fetch-pack-sources.py
+    python scripts/fetch-pack-sources.py            # 全部重新抓
+    python scripts/fetch-pack-sources.py --series   # 只更新既有快照的作品關聯
 
-- Wikidata（CC0）：動漫、遊戲、角色與招式的標籤，用查詢服務取得，不下載整份資料庫。
+- Wikidata（CC0）：動漫、遊戲、角色與招式的標籤，以及角色出自哪部作品、作品屬於哪個系列，
+  用查詢服務取得，不下載整份資料庫。
 - 中文維基百科（CC BY-SA 4.0）：公共轉換組（CGroup）與條目開頭 NoteTA 的字詞轉換規則，
   裡面寫明各地的譯名。每條規則記下修訂版本。
 - OpenCC 的字典（Apache-2.0）：固定在 commit。
@@ -55,6 +57,18 @@ CLASSES = {
     "招式與能力": "?i wdt:P31 wd:Q104698487",
     "格鬥遊戲招式": "?i wdt:P31 wd:Q135907582",
 }
+# 用來把項目歸到系列的關聯。「改編自」（P144）會連到聯動作品的每一部原作，不用。
+SERIES = {
+    "出自作品": "P1441",
+    "系列": "P179",
+    "媒體企劃": "P8345",
+    "虛構世界": "P1080",
+    "屬於": "P361",
+}
+# 招式與能力的類別，不是作品的名稱。
+MOVES = ("忍術", "寶可夢特性", "招式與能力", "格鬥遊戲招式")
+# 角色 → 作品 → 系列 → 媒體企劃。
+SERIES_HOPS = 3
 CHINESE = ("zh-tw", "zh-hant", "zh", "zh-hans", "zh-cn")
 ORIGINAL = ("ja", "en")
 LANGUAGES = (*ORIGINAL, *CHINESE)
@@ -187,6 +201,33 @@ def fetch_items():
         for row in (row for rows in labels for row in rows):
             items[row["i"].rsplit("/", 1)[1]][row["g"]] = clean(row["v"])
     return dict(sorted(items.items(), key=lambda kv: int(kv[0][1:])))
+
+
+def fetch_series(ids):
+    """（項目, 屬性, 目標）的清單：作品關聯，加上招式與能力的類別（P31）。"""
+
+    def related(ids, triple):
+        batches = [" ".join(f"wd:{i}" for i in ids[n : n + 500]) for n in range(0, len(ids), 500)]
+        found = pool.map(
+            lambda batch: sparql(f"SELECT ?i ?p ?o WHERE {{ VALUES ?i {{ {batch} }} {triple} }}"),
+            batches,
+        )
+        rows = {tuple(row[k].rsplit("/", 1)[1] for k in "ipo") for part in found for row in part}
+        # 「不明」與「沒有」的值不是項目。
+        return {r for r in rows if re.fullmatch(r"Q\d+", r[2])}
+
+    properties = " ".join(f"wdt:{p}" for p in SERIES.values())
+    classes = " ".join(CLASSES[name].rsplit(" ", 1)[1] for name in MOVES)
+    with ThreadPoolExecutor(SPARQL_WORKERS) as pool:
+        out = related(ids, f"VALUES ?p {{ wdt:P31 }} VALUES ?o {{ {classes} }} ?i ?p ?o.")
+        seen, new = set(), set(ids)
+        for _ in range(SERIES_HOPS):
+            links = related(sorted(new), f"VALUES ?p {{ {properties} }} ?i ?p ?o.")
+            out |= links
+            seen |= new
+            new = {target for _, _, target in links} - seen
+    print(f"  作品關聯 {len(out)}", flush=True)
+    return sorted(out, key=lambda r: (int(r[0][1:]), r[1], int(r[2][1:])))
 
 
 def fetch_surnames():
@@ -332,11 +373,33 @@ def fetch_rules(pages):
     return sorted(out, key=lambda line: line.split("\t", 1)[0])
 
 
+def write_snapshot(dest, files, date, series_date):
+    """寫好整份快照後才換掉舊的。"""
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        digest.update(files[name].encode("utf-8"))
+    files["source.tsv"] = (
+        row("date", date)
+        + row("series", series_date)
+        + row("opencc", OPENCC_VERSION)
+        + row("sha256", digest.hexdigest())
+    )
+    staging = dest.with_name(dest.name + ".new")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    for name, text in files.items():
+        (staging / name).write_text(text, encoding="utf-8", newline="\n")
+    shutil.rmtree(dest, ignore_errors=True)
+    staging.rename(dest)
+    shutil.rmtree(PARTIAL, ignore_errors=True)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--dest", type=Path, default=ROOT / "data/corpora/anime-games")
+    parser.add_argument("--series", action="store_true", help="只更新既有快照的作品關聯")
     args = parser.parse_args()
 
     # 續傳時用第一次開始抓的日期，因為暫存的回應是那時候的。
@@ -346,6 +409,18 @@ def main():
         started.write_text(datetime.datetime.now(datetime.timezone.utc).date().isoformat())
     date = started.read_text()
 
+    if args.series:
+        source = dict(line.split("\t") for line in (args.dest / "source.tsv").read_text("utf-8").splitlines())
+        items = (args.dest / "items.tsv").read_text("utf-8").splitlines()
+        files = {
+            f.name: f.read_text("utf-8")
+            for f in args.dest.iterdir()
+            if f.name not in ("series.tsv", "source.tsv")
+        }
+        files["series.tsv"] = "".join(row(*r) for r in fetch_series([i.split("\t")[1] for i in items]))
+        write_snapshot(args.dest, files, source["date"], date)
+        return
+
     files = {name: get(f"{OPENCC}/{name}").decode("utf-8") for name in OPENCC_FILES}
     print("Wikidata 項目", flush=True)
     items = fetch_items()
@@ -353,25 +428,12 @@ def main():
         row(v["kind"], i, v.get("page", ""), *(v.get(language, "") for language in LANGUAGES))
         for i, v in items.items()
     )
+    files["series.tsv"] = "".join(row(*r) for r in fetch_series(list(items)))
     files["surnames.txt"] = "".join(s + "\n" for s in fetch_surnames())
     print("維基百科的轉換規則", flush=True)
     files["rules.tsv"] = "".join(fetch_rules(sorted({v["page"] for v in items.values() if "page" in v})))
 
-    digest = hashlib.sha256()
-    for name in sorted(files):
-        digest.update(files[name].encode("utf-8"))
-    files["source.tsv"] = (
-        row("date", date) + row("opencc", OPENCC_VERSION) + row("sha256", digest.hexdigest())
-    )
-
-    staging = args.dest.with_name(args.dest.name + ".new")
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True)
-    for name, text in files.items():
-        (staging / name).write_text(text, encoding="utf-8", newline="\n")
-    shutil.rmtree(args.dest, ignore_errors=True)
-    staging.rename(args.dest)
-    shutil.rmtree(PARTIAL, ignore_errors=True)
+    write_snapshot(args.dest, files, date, date)
     print(f"{len(items)} 個項目 -> {args.dest}")
 
 

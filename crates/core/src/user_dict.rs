@@ -182,6 +182,29 @@ fn collect_readings<V>(
     }
 }
 
+/// 把相鄰、沒有隱藏任何詞的主題詞庫併成一層，查詢結果和分開疊時相同（上層的詞在前）。
+///
+/// 解碼要逐層查，幾十層時每鍵會慢十倍；有隱藏詞的那層會蓋掉下層的詞，所以維持原樣。
+pub fn merge_packs(packs: &[Arc<UserDictData>]) -> Vec<Arc<UserDictData>> {
+    packs
+        .chunk_by(|a, b| a.hidden.is_empty() && b.hidden.is_empty())
+        .map(|run| match run {
+            [only] => Arc::clone(only),
+            run => {
+                let mut merged = UserDictData::new();
+                for pack in run.iter().rev() {
+                    for (reading, texts) in &pack.added {
+                        for text in texts {
+                            merged.insert_added(reading.clone(), text.clone());
+                        }
+                    }
+                }
+                Arc::new(merged)
+            }
+        })
+        .collect()
+}
+
 fn list_removed(before: usize, after: usize) -> bool {
     after < before
 }

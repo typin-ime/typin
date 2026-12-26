@@ -18,6 +18,7 @@
 //!
 //! 之後的選項在功能完成時以新欄位加入。
 
+use ime_core::user_dict::merge_packs;
 use ime_core::{FuzzySounds, Learned, Reranker, Syllable, Tolerance, UserDict, UserDictData};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -95,11 +96,11 @@ impl EngineConfig {
             .packs
             .iter()
             .map(|path| load_layer_file(path))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
         let user = self.user_dict.as_deref().map(load_layer_file).transpose()?;
         let learned = self.learned.as_deref().map(load_learned).transpose()?;
         Ok(Layers {
-            packs,
+            packs: merge_packs(&packs), // 和引擎一樣（`PackStore::enabled`）
             user,
             learned,
             reranker: self.reranker.as_deref().map(load_reranker).transpose()?,
@@ -232,12 +233,9 @@ mod tests {
         std::fs::remove_file(&places).unwrap();
         let layers = layers.unwrap();
         let banben: Vec<Syllable> = vec!["ㄅㄢˇ".parse().unwrap(), "ㄅㄣˇ".parse().unwrap()];
-        let words: Vec<&str> = layers
-            .packs
-            .iter()
-            .map(|p| p.phrases(&banben)[0].as_str())
-            .collect();
-        assert_eq!(words, ["坂本", "阪本"], "bottom pack first");
+        assert_eq!(layers.packs.len(), 1, "merged like in the engine");
+        let words = layers.packs[0].phrases(&banben);
+        assert_eq!(words, ["阪本", "坂本"], "top pack first");
         assert!(layers.user.is_none());
     }
 

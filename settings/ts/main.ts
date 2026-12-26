@@ -34,8 +34,8 @@ const sections = (page: Page, options: Options) =>
 /** 目前的選項；搜尋結果的說明也要寫出現在的快捷鍵。 */
 let known: Options | undefined;
 
-async function draw(page: Page) {
-  if (page.id === "lexicon") return packsPage(content);
+async function draw(page: Page, row?: string) {
+  if (page.id === "lexicon") return packsPage(content, row);
   if (page.id === "learned") return learnedPage(content);
   if (page.id === "about") return aboutPage(content);
   const options = await api.options();
@@ -59,7 +59,7 @@ async function navigate(row?: string) {
     if (id === page.id) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
-  await attempt(() => draw(page));
+  await attempt(() => draw(page, row));
   content.scrollTop = 0;
   const target = row && document.getElementById(`row-${row}`);
   if (target) {

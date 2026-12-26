@@ -11,8 +11,12 @@
 //! 伊拉橋 ㄧ ㄌㄚ ㄑㄧㄠˊ
 //! ```
 //!
+//! 官方主題詞庫切成幾個小詞庫時，每個小詞庫是一個檔，多寫幾個選填的欄位（見
+//! [`PackMeta`]），設定介面就把同一個群組的排在一起，可以整組開關。
+//!
 //! 資料夾裡每個 `*.txt` 是一個主題詞庫；`enabled.list` 一行一個，列出開啟中的主題詞庫
-//! （檔名去掉 `.txt`），先列的在下面。沒列到的就是關閉。
+//! （檔名去掉 `.txt`），先列的在下面。沒列到的就是關閉。`paused.list` 格式相同，記著整組
+//! 關掉的群組原本開了哪幾個。
 
 use std::collections::HashMap;
 use std::io;
@@ -20,12 +24,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ime_core::UserDictData;
-use ime_core::user_dict::MAX_LAYERS;
+use ime_core::user_dict::{MAX_LAYERS, merge_packs};
 
 use crate::{FileStamp, UserDictError, format_entries, parse_user_dict_bytes, read_stamp};
 
 /// 開啟中的主題詞庫清單檔。
 const ENABLED_FILE: &str = "enabled.list";
+
+/// 整組關掉時原本開著的小詞庫，整組打開時恢復。
+const PAUSED_FILE: &str = "paused.list";
 
 /// 移除的主題詞庫改成這個副檔名，復原時再改回來。
 const REMOVED_EXTENSION: &str = "removed";
@@ -37,17 +44,33 @@ pub struct PackMeta {
     pub version: String,
     pub source: String,
     pub license: String,
+    /// 屬於哪個群組；空的就是單獨一個主題詞庫，下面三欄也用不到。
+    pub group: String,
+    /// 在群組裡歸在哪一類，例如「依作品」。
+    pub category: String,
+    /// 在群組裡排第幾個，從 1 開始。
+    pub order: String,
+    /// 讓人一眼認出內容的幾個詞，以空白分隔。
+    pub samples: String,
 }
 
 impl PackMeta {
-    /// 欄位名稱與值，依寫進檔案的順序。
-    pub fn fields(&self) -> [(&'static str, &str); 4] {
-        [
-            ("名稱", &self.name),
+    /// 欄位名稱與值，依寫進檔案的順序。群組的欄位沒寫就不列。
+    pub fn fields(&self) -> Vec<(&'static str, &str)> {
+        let always = [
+            ("名稱", self.name.as_str()),
             ("版本", &self.version),
             ("來源", &self.source),
             ("授權", &self.license),
-        ]
+        ];
+        let grouped = [
+            ("群組", self.group.as_str()),
+            ("分類", &self.category),
+            ("順序", &self.order),
+            ("代表詞", &self.samples),
+        ];
+        let written = grouped.into_iter().filter(|(_, value)| !value.is_empty());
+        always.into_iter().chain(written).collect()
     }
 
     fn field(&mut self, key: &str) -> Option<&mut String> {
@@ -56,6 +79,10 @@ impl PackMeta {
             "版本" => Some(&mut self.version),
             "來源" => Some(&mut self.source),
             "授權" => Some(&mut self.license),
+            "群組" => Some(&mut self.group),
+            "分類" => Some(&mut self.category),
+            "順序" => Some(&mut self.order),
+            "代表詞" => Some(&mut self.samples),
             _ => None,
         }
     }
@@ -119,6 +146,14 @@ type Loaded = Result<Arc<PhrasePack>, String>;
 pub struct PackStore {
     dir: PathBuf,
     cache: Mutex<HashMap<String, (FileStamp, Loaded)>>,
+    merged: Mutex<Merged>,
+}
+
+/// 上次合併的主題詞庫。每條連線都要用，沒有變就共用同一份。
+#[derive(Debug, Default)]
+struct Merged {
+    from: Vec<Arc<UserDictData>>,
+    layers: Vec<Arc<UserDictData>>,
 }
 
 impl PackStore {
@@ -126,6 +161,7 @@ impl PackStore {
         Self {
             dir: dir.into(),
             cache: Mutex::default(),
+            merged: Mutex::default(),
         }
     }
 
@@ -190,9 +226,11 @@ impl PackStore {
         self.dir.join(format!("{id}.{REMOVED_EXTENSION}"))
     }
 
-    /// 開啟中的主題詞庫，由下而上，直接交給組字狀態機。讀不進來的略過並印出原因。
+    /// 開啟中的主題詞庫，由下而上，直接交給組字狀態機；能併成一層的已經併好
+    /// （見 [`merge_packs`]）。讀不進來的略過並印出原因。
     pub fn enabled(&self) -> Vec<Arc<UserDictData>> {
-        self.enabled_ids()
+        let packs: Vec<_> = self
+            .enabled_ids()
             .unwrap_or_default()
             .iter()
             .take(MAX_LAYERS - 1) // 使用者層佔一層
@@ -203,7 +241,15 @@ impl PackStore {
                     None
                 }
             })
-            .collect()
+            .collect();
+        let mut merged = self.merged.lock().expect("merged packs lock");
+        let same = merged.from.len() == packs.len()
+            && std::iter::zip(&merged.from, &packs).all(|(a, b)| Arc::ptr_eq(a, b));
+        if !same {
+            merged.layers = merge_packs(&packs);
+            merged.from = packs;
+        }
+        merged.layers.clone()
     }
 
     /// 資料夾裡的所有主題詞庫，依檔名排序。
@@ -260,35 +306,177 @@ impl PackStore {
         if listed == on {
             return Ok(());
         }
+        // 另外選過，就不再恢復整組關掉之前的選擇。
+        if let Some(group) = file.as_deref().and_then(|file| self.group_of(file)) {
+            self.pause(&self.members(&group), &[])?;
+        }
         match file {
-            Some(_) if on && ids.len() >= MAX_LAYERS - 1 => {
-                return Err(io::Error::other(format!(
-                    "最多同時開啟 {} 個主題詞庫",
-                    MAX_LAYERS - 1
-                )));
-            }
             Some(file) if on => ids.push(file),
             _ => ids.retain(|x| !same_id(x, id)),
         }
+        self.write_enabled(&ids)
+    }
+
+    /// 開關整個群組。關掉時記住開了哪幾個小詞庫，打開時恢復；沒有記住的就全部開啟。
+    pub fn set_group_enabled(&self, group: &str, on: bool) -> io::Result<()> {
+        let members = self.members(group);
+        let mut ids = self.enabled_ids()?;
+        if on {
+            if members.iter().any(|m| contains_id(&ids, m)) {
+                return Ok(());
+            }
+            let paused = self.read_list(PAUSED_FILE)?;
+            let chosen: Vec<String> = members
+                .iter()
+                .filter(|m| contains_id(&paused, m))
+                .cloned()
+                .collect();
+            return self.enable_all(ids, if chosen.is_empty() { members } else { chosen });
+        }
+        let chosen: Vec<String> = ids
+            .iter()
+            .filter(|id| contains_id(&members, id))
+            .cloned()
+            .collect();
+        // 先記住再關，中途失敗時才不會忘了原本的選擇。已經關著就保留上次記住的。
+        if chosen.is_empty() {
+            return Ok(());
+        }
+        self.pause(&members, &chosen)?;
+        ids.retain(|id| !contains_id(&members, id));
+        self.write_enabled(&ids)
+    }
+
+    /// 開啟群組裡的每一個小詞庫。
+    pub fn enable_whole_group(&self, group: &str) -> io::Result<()> {
+        self.enable_all(self.enabled_ids()?, self.members(group))
+    }
+
+    /// 安裝或更新 `from` 資料夾裡的一整個群組，回傳小詞庫的數量。
+    ///
+    /// 已經有的維持原本的開關。原本整組都開著、或開著切開之前的單一詞庫，新增的也開啟；
+    /// 新版沒有的小詞庫與切開之前的單一詞庫會移除。
+    pub fn install_group(&self, from: &Path) -> io::Result<usize> {
+        let source = Self::open(from);
+        let new: Vec<(String, Arc<PhrasePack>)> = source
+            .ids()
+            .into_iter()
+            .filter_map(|id| Some((source.load(&id).ok()?, id)))
+            .filter(|(pack, _)| !pack.meta.group.is_empty())
+            .map(|(pack, id)| (id, pack))
+            .collect();
+        let Some((_, first)) = new.first() else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{} 裡沒有主題詞庫群組", from.display()),
+            ));
+        };
+        let meta = &first.meta;
+        if new.iter().any(|(_, pack)| pack.meta.group != meta.group) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} 裡有不只一個群組", from.display()),
+            ));
+        }
+
+        let old = self.members(&meta.group);
+        let enabled = self.enabled_ids()?;
+        // 切開之前的詞庫名稱就是群組名稱；授權不同的是使用者自己做的，不能動。
+        let whole: Vec<String> = self
+            .list()
+            .into_iter()
+            .filter(|entry| {
+                entry.pack.as_ref().is_ok_and(|p| {
+                    p.meta.group.is_empty()
+                        && p.meta.name == meta.group
+                        && p.meta.license == meta.license
+                })
+            })
+            .map(|entry| entry.id)
+            .collect();
+        let all_on = !old.is_empty() && old.iter().all(|id| contains_id(&enabled, id));
+        let enable_new = all_on || whole.iter().any(|id| contains_id(&enabled, id));
+
+        for (id, _) in &new {
+            self.write(id, &std::fs::read_to_string(source.path(id))?)?;
+        }
+        let ids: Vec<String> = new.into_iter().map(|(id, _)| id).collect();
+        if enable_new {
+            self.enable_all(enabled, ids.clone())?;
+        }
+        for id in old.iter().chain(&whole).filter(|id| !contains_id(&ids, id)) {
+            self.remove(id)?;
+        }
+        Ok(ids.len())
+    }
+
+    /// 屬於 `group` 的小詞庫，依檔名排序。
+    fn members(&self, group: &str) -> Vec<String> {
+        let mut ids = self.ids();
+        ids.retain(|id| self.group_of(id).as_deref() == Some(group));
+        ids
+    }
+
+    fn group_of(&self, id: &str) -> Option<String> {
+        let group = &self.load(id).ok()?.meta.group;
+        (!group.is_empty()).then(|| group.clone())
+    }
+
+    /// 記住 `members` 這個群組關掉之前開了 `chosen`。
+    fn pause(&self, members: &[String], chosen: &[String]) -> io::Result<()> {
+        let before = self.read_list(PAUSED_FILE)?;
+        let mut paused = before.clone();
+        paused.retain(|id| !contains_id(members, id));
+        paused.extend_from_slice(chosen);
+        if paused == before {
+            return Ok(());
+        }
+        self.write_list(PAUSED_FILE, &paused)
+    }
+
+    fn enable_all(&self, mut ids: Vec<String>, more: Vec<String>) -> io::Result<()> {
+        for id in more {
+            if !contains_id(&ids, &id) {
+                ids.push(id);
+            }
+        }
+        self.write_enabled(&ids)
+    }
+
+    fn enabled_ids(&self) -> io::Result<Vec<String>> {
+        self.read_list(ENABLED_FILE)
+    }
+
+    fn write_enabled(&self, ids: &[String]) -> io::Result<()> {
+        if ids.len() >= MAX_LAYERS && ids.len() > self.enabled_ids()?.len() {
+            return Err(io::Error::other(format!(
+                "最多同時開啟 {} 個主題詞庫",
+                MAX_LAYERS - 1
+            )));
+        }
+        self.write_list(ENABLED_FILE, ids)
+    }
+
+    fn write_list(&self, file: &str, ids: &[String]) -> io::Result<()> {
         let mut text = String::new();
         for id in ids {
-            text.push_str(&id);
+            text.push_str(id);
             text.push('\n');
         }
-        let path = self.dir.join(ENABLED_FILE);
+        let path = self.dir.join(file);
         let tmp = path.with_extension("list.tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, &path)
     }
 
-    fn enabled_ids(&self) -> io::Result<Vec<String>> {
-        let text = match std::fs::read_to_string(self.dir.join(ENABLED_FILE)) {
+    fn read_list(&self, file: &str) -> io::Result<Vec<String>> {
+        let text = match std::fs::read_to_string(self.dir.join(file)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             text => text?,
         };
         let mut ids: Vec<String> = Vec::new();
         for id in text.trim_start_matches('\u{FEFF}').lines().map(str::trim) {
-            if !id.is_empty() && !ids.iter().any(|x| same_id(x, id)) {
+            if !id.is_empty() && !contains_id(&ids, id) {
                 ids.push(id.to_owned());
             }
         }
@@ -319,6 +507,10 @@ impl PackStore {
 /// Windows 的檔名不分大小寫。
 fn same_id(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
+}
+
+fn contains_id(ids: &[String], id: &str) -> bool {
+    ids.iter().any(|x| same_id(x, id))
 }
 
 /// 使用者詞庫檔旁的主題詞庫資料夾：預設是 `%APPDATA%\Typin\packs`。
@@ -352,6 +544,7 @@ mod tests {
                 version: "2026.12".into(),
                 source: "Wikidata".into(),
                 license: "CC0 1.0".into(),
+                ..PackMeta::default()
             }
         );
         assert_eq!(pack.data.phrases(&syl("ㄅㄢˇ ㄅㄣˇ")), ["坂本"]);
@@ -393,9 +586,10 @@ mod tests {
         store.set_enabled("anime", true).unwrap();
         let engine = PackStore::open(&dir);
         let on = engine.enabled();
-        assert_eq!(on.len(), 2);
+        assert_eq!(on.len(), 1, "併成一層，查詢才不會隨詞庫數量變慢");
         assert_eq!(on[0].phrases(&syl("ㄒㄧㄚˋ ㄧㄥˊ")), ["下營"]);
-        assert_eq!(on[1].phrases(&syl("ㄅㄢˇ ㄅㄣˇ")), ["坂本"]);
+        assert_eq!(on[0].phrases(&syl("ㄅㄢˇ ㄅㄣˇ")), ["坂本"]);
+        assert!(Arc::ptr_eq(&on[0], &engine.enabled()[0]), "每條連線共用");
 
         store.set_enabled("places", false).unwrap();
         assert_eq!(engine.enabled().len(), 1);
@@ -411,6 +605,92 @@ mod tests {
         assert!(store.list().iter().all(|e| e.enabled));
         store.set_enabled("Places", false).unwrap();
         assert_eq!(engine.enabled().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const GROUPED: &str = "# 名稱：{}\n# 版本：2\n# 來源：\n# 授權：CC0 1.0\n# 群組：動漫與遊戲\n# 分類：依作品\n# 順序：2\n# 代表詞：坂本 伊拉橋\n坂本 ㄅㄢˇ ㄅㄣˇ\n";
+
+    fn on(store: &PackStore) -> Vec<String> {
+        let list = store.list().into_iter();
+        list.filter(|e| e.enabled).map(|e| e.id).collect()
+    }
+
+    #[test]
+    fn a_group_remembers_its_choices_while_it_is_off() {
+        let dir = temp_dir("packs-group");
+        let store = PackStore::open(&dir);
+        for id in ["g-a", "g-b", "g-c"] {
+            store.write(id, GROUPED).unwrap();
+        }
+        store.write("mine", "下營 ㄒㄧㄚˋ ㄧㄥˊ\n").unwrap();
+        store.set_enabled("mine", true).unwrap();
+        let pack = store.list().remove(0).pack.unwrap();
+        assert_eq!(
+            (&*pack.meta.group, &*pack.meta.category, &*pack.meta.order),
+            ("動漫與遊戲", "依作品", "2")
+        );
+        assert_eq!(pack.meta.samples, "坂本 伊拉橋");
+        assert_eq!(pack.to_text(), GROUPED);
+
+        // 沒有選過就全開；別的主題詞庫不受影響。
+        store.set_group_enabled("動漫與遊戲", true).unwrap();
+        assert_eq!(on(&store), ["g-a", "g-b", "g-c", "mine"]);
+        store.set_enabled("g-b", false).unwrap();
+        store.set_group_enabled("動漫與遊戲", false).unwrap();
+        assert_eq!(on(&store), ["mine"]);
+        // 重新啟動之後仍記得；重複關掉不會忘記。
+        let store = PackStore::open(&dir);
+        store.set_group_enabled("動漫與遊戲", false).unwrap();
+        store.set_group_enabled("動漫與遊戲", true).unwrap();
+        assert_eq!(on(&store), ["g-a", "g-c", "mine"]);
+
+        // 群組關著時打開一個，就只開那一個，之後也以它為準。
+        store.set_group_enabled("動漫與遊戲", false).unwrap();
+        store.set_enabled("g-b", true).unwrap();
+        assert_eq!(on(&store), ["g-b", "mine"]);
+        store.set_enabled("g-b", false).unwrap();
+        store.set_group_enabled("動漫與遊戲", true).unwrap();
+        assert_eq!(on(&store), ["g-a", "g-b", "g-c", "mine"]);
+
+        store.set_enabled("g-a", false).unwrap();
+        store.enable_whole_group("動漫與遊戲").unwrap();
+        assert_eq!(on(&store).len(), 4);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn installing_a_group_replaces_the_whole_pack_and_keeps_choices() {
+        let dir = temp_dir("packs-install");
+        let from = PackStore::open(dir.join("new"));
+        for id in ["g-a", "g-b"] {
+            from.write(id, GROUPED).unwrap();
+        }
+        // 授權說明也放在同一個資料夾，不是主題詞庫。
+        from.write("g.NOTICE", "授權：CC0 1.0\n").unwrap();
+        let store = PackStore::open(dir.join("packs"));
+        store.write("old", ANIME).unwrap();
+        // 使用者自己取了一樣的名稱。
+        let mine = ANIME.replace("CC0 1.0", "僅供個人使用");
+        store.write("mine", &mine).unwrap();
+        store.set_enabled("old", true).unwrap();
+
+        assert_eq!(store.install_group(&from.dir).unwrap(), 2);
+        assert_eq!(on(&store), ["g-a", "g-b"]);
+        let ids: Vec<String> = store.list().into_iter().map(|e| e.id).collect();
+        assert_eq!(ids, ["g-a", "g-b", "mine"]);
+
+        // 更新：整組開著時新增的也開，不再有的移除。
+        from.write("g-c", GROUPED).unwrap();
+        std::fs::remove_file(from.path("g-b")).unwrap();
+        store.install_group(&from.dir).unwrap();
+        assert_eq!(on(&store), ["g-a", "g-c"]);
+        // 只開一部分時，新增的不會自己打開。
+        store.set_enabled("g-a", false).unwrap();
+        from.write("g-d", GROUPED).unwrap();
+        store.install_group(&from.dir).unwrap();
+        assert_eq!(on(&store), ["g-c"]);
+
+        assert!(store.install_group(&dir.join("missing")).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -455,7 +735,7 @@ mod tests {
         let store = PackStore::open(&dir);
         store.set_enabled("a", true).unwrap();
         store.set_enabled("b", true).unwrap();
-        assert_eq!(store.enabled().len(), 2);
+        assert_eq!(store.enabled()[0].added().len(), 2);
 
         std::fs::write(dir.join("a.txt"), "壞掉的一行\n").unwrap();
         let on = store.enabled();

@@ -112,6 +112,7 @@ pub fn personal_meta(name: &str, input: &Path) -> PackMeta {
         version: "1".into(),
         source: format!("個人匯入（{file_name}）"),
         license: "僅供個人使用".into(),
+        ..PackMeta::default()
     }
 }
 

@@ -40,8 +40,9 @@ const KEY_GAP: Duration = Duration::from_millis(5);
 /// 開始組字後的間隔：引擎這時在背景算周邊文字，人的下一鍵不會比這更快。
 const FIRST_KEY_GAP: Duration = Duration::from_millis(40);
 
-/// 官方主題詞庫「動漫與遊戲」的詞數。
+/// 官方主題詞庫「動漫與遊戲」的詞數與小詞庫數。每個詞依類型、依作品各出現一次。
 const PACK_WORDS: usize = 21_502;
+const PACKS: usize = 38;
 /// 只有主題詞庫有的詞，讀音是三個 `ㄘㄟˋ`；打得出來才表示主題詞庫真的載入了。
 const PACK_PROBE: &str = "丁丁丁";
 const PACK_PROBE_KEYS: &str = "ho4";
@@ -216,10 +217,11 @@ impl Setup {
         );
         let dir = std::env::temp_dir().join(unique("resources"));
         std::fs::create_dir_all(dir.join("packs")).unwrap();
-        std::fs::write(dir.join("packs/large.txt"), large_pack()).unwrap();
-        ime_learn::PackStore::open(dir.join("packs"))
-            .set_enabled("large", true)
-            .unwrap();
+        let packs = ime_learn::PackStore::open(dir.join("packs"));
+        for (i, text) in small_packs().iter().enumerate() {
+            packs.write(&format!("pack-{i}"), text).unwrap();
+            packs.set_enabled(&format!("pack-{i}"), true).unwrap();
+        }
         let real = data.join("reranker.bin");
         let (model, model_kind) = if real.exists() {
             (real, "data/reranker.bin")
@@ -382,21 +384,24 @@ impl Random {
     }
 }
 
-/// 和官方主題詞庫一樣多詞的主題詞庫，每個詞三個字。
-fn large_pack() -> String {
+/// 和官方主題詞庫一樣多詞、一樣多個的小詞庫，每個詞三個字。前兩個依類型分，其餘依作品分。
+fn small_packs() -> Vec<String> {
     let syllables: Vec<String> = sentences()
         .iter()
         .flat_map(|s| s.syllables.iter().map(ToString::to_string))
         .collect();
     let mut random = Random(0x1234_5678_9ABC_DEF1);
-    let mut out = format!("{PACK_PROBE} ㄘㄟˋ ㄘㄟˋ ㄘㄟˋ\n");
+    let mut packs = vec![String::new(); PACKS];
+    writeln!(packs[0], "{PACK_PROBE} ㄘㄟˋ ㄘㄟˋ ㄘㄟˋ").unwrap();
     for i in 1..PACK_WORDS {
         let chars =
             [i / 1000, i / 30 % 1000, i % 1000].map(|n| char::from_u32(0x4E00 + n as u32).unwrap());
         let reading = [(); 3].map(|()| syllables[random.below(syllables.len())].as_str());
-        writeln!(out, "{} {}", String::from_iter(chars), reading.join(" ")).unwrap();
+        let line = format!("{} {}\n", String::from_iter(chars), reading.join(" "));
+        packs[i % 2].push_str(&line);
+        packs[2 + i % (PACKS - 2)].push_str(&line);
     }
-    out
+    packs
 }
 
 /// 詞庫裡最常用的 5,157 個字，和重排模型 v1 的字表一樣多。字表外的字編號都相同，

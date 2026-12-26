@@ -4944,6 +4944,41 @@ mod tests {
     }
 
     #[test]
+    fn merged_packs_give_the_same_result_as_stacked_packs() {
+        use crate::user_dict::{LayeredDict, UserDictData, merge_packs};
+        let bytes = user_dict_fixture_bytes();
+        let dict = BaseDict::from_bytes(&bytes).unwrap();
+        let mut hiding = UserDictData::new();
+        hiding.insert_hidden(syl("ㄅㄢˇ ㄐㄧㄣ"), "坂今".into());
+        hiding.insert_added(syl("ㄅㄢˇ ㄅㄣˇ"), "阪本".into());
+        let packs = [
+            test_pack(&[("ㄅㄢˇ ㄐㄧㄣ", "坂今"), ("ㄅㄢˇ ㄅㄣˇ", "坂本")]),
+            test_pack(&[("ㄅㄢˇ ㄐㄧㄣ", "版金"), ("ㄅㄢˇ ㄐㄧㄣ", "半金")]),
+            Arc::new(hiding),
+            test_pack(&[("ㄅㄢˇ ㄐㄧㄣ", "版金"), ("ㄅㄢˇ ㄅㄣˇ", "版本")]),
+            test_pack(&[("ㄅㄢˇ ㄐㄧㄣ", "板金"), ("ㄅㄢˇ ㄅㄣˇ", "坂本")]),
+        ];
+        let merged = merge_packs(&packs);
+        assert_eq!(merged.len(), 3, "有隱藏詞的那層自成一層");
+        let phrases = |packs: &[Arc<UserDictData>], reading| -> Vec<(String, f32)> {
+            let layers = DictLayers {
+                packs: packs.to_vec(),
+                ..DictLayers::default()
+            };
+            LayeredDict::stacked(&dict, layers)
+                .phrases(&syl(reading))
+                .iter()
+                .map(|p| (p.text.to_owned(), p.log_prob))
+                .collect()
+        };
+        for reading in ["ㄅㄢˇ ㄐㄧㄣ", "ㄅㄢˇ ㄅㄣˇ"] {
+            let stacked = phrases(&packs, reading);
+            assert!(stacked.len() > 2, "{stacked:?}");
+            assert_eq!(phrases(&merged, reading), stacked);
+        }
+    }
+
+    #[test]
     fn phrase_pack_sits_between_base_model_and_user_layer() {
         let bytes = user_dict_fixture_bytes();
         let dict = BaseDict::from_bytes(&bytes).unwrap();

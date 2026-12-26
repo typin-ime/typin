@@ -1,6 +1,7 @@
 // 標題列的搜尋欄：符合的選項列在下面的清單，不換掉目前這一頁（D23）。
 
 import { pages, type Page, type Row } from "./catalog.js";
+import { packRows } from "./packs.js";
 import { h, icon } from "./ui.js";
 
 const input = document.getElementById("search") as HTMLInputElement;
@@ -17,6 +18,9 @@ interface Match {
 /** 說明裡的快捷鍵換成目前的鍵。 */
 let describe = (row: Row) => row.description;
 
+/** 有哪些主題詞庫要問過才知道，每次開始搜尋時更新。 */
+let lexicon: Row[] = [];
+
 /** 名稱開頭就符合的排最前面，再來是名稱其他地方、說明或頁名符合的；同級的照頁面上的順序。 */
 function find(query: string): Match[] {
   const has = (text: string) => text.toLowerCase().includes(query.toLowerCase());
@@ -25,7 +29,9 @@ function find(query: string): Match[] {
     if (has(row.title)) return 1;
     return has(`${describe(row)}${row.caution ?? ""}${page.title}`) ? 2 : 3;
   };
-  const all = pages.flatMap((page) => page.sections.flatMap((s) => s.rows).map((row) => ({ page, row })));
+  const all = pages.flatMap((page) =>
+    [...page.sections.flatMap((s) => s.rows), ...(page.id === "lexicon" ? lexicon : [])].map((row) => ({ page, row })),
+  );
   return all.filter((match) => rank(match) < 3).sort((a, b) => rank(a) - rank(b));
 }
 
@@ -79,7 +85,11 @@ export function setUpSearch(open: (page: Page, row: Row) => void, description: (
   };
 
   input.addEventListener("input", update);
-  input.addEventListener("focus", update);
+  input.addEventListener("focus", async () => {
+    update();
+    lexicon = await packRows().catch(() => []);
+    if (document.activeElement === input) update();
+  });
   input.addEventListener("blur", close);
   // 點清單時焦點留在搜尋欄，清單才不會先關掉。
   flyout.addEventListener("mousedown", (e) => e.preventDefault());

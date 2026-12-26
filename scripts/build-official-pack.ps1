@@ -1,4 +1,4 @@
-# 產生官方主題詞庫「動漫與遊戲」到 data/packs/（ADR 0012）。說明見 docs/official-packs.md。
+# 產生官方主題詞庫「動漫與遊戲」的小詞庫到 data/packs/anime-games/（ADR 0012）。說明見 docs/official-packs.md。
 #
 # 已經有來源快照時直接使用，結果可重現；-Refresh 重新抓最新的資料。
 param([switch]$Refresh)

@@ -58,10 +58,28 @@ export interface Pack {
   version: string;
   source: string;
   license: string;
+  /** 在群組裡屬於哪一類。 */
+  category: string;
 }
 
-export interface Changed {
+/** 可以整組開關的一群小詞庫。 */
+export interface Group {
+  name: string;
+  words: number;
+  samples: string[];
+  version: string;
+  source: string;
+  license: string;
   packs: Pack[];
+}
+
+export interface Packs {
+  groups: Group[];
+  /** 不屬於群組的。 */
+  packs: Pack[];
+}
+
+export interface Changed extends Packs {
   warning: string | null;
 }
 
@@ -174,8 +192,10 @@ export const api = {
   pressCaptionButton: (button: CaptionButton) => invoke<void>("press_caption_button", { button }),
   about: () => invoke<About>("about"),
   notice: (subject: Subject) => invoke<{ file: string; text: string }>("notice", { subject }),
-  packs: () => invoke<Pack[]>("packs"),
+  packs: () => invoke<Packs>("packs"),
   setPackEnabled: (id: string, on: boolean) => invoke<Changed>("set_pack_enabled", { id, on }),
+  setGroupEnabled: (group: string, on: boolean) => invoke<Changed>("set_group_enabled", { group, on }),
+  enableWholeGroup: (group: string) => invoke<Changed>("enable_whole_group", { group }),
   removePack: (id: string) => invoke<Changed & { wasEnabled: boolean }>("remove_pack", { id }),
   restorePack: (id: string, enabled: boolean) => invoke<Changed>("restore_pack", { id, enabled }),
   chooseImport: () => invoke<Preview | null>("choose_import"),

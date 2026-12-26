@@ -42,10 +42,11 @@ impl Env {
             "rules.tsv",
             tsv(rules.iter().map(|r| r.join("\t") + "\n").collect()),
         );
+        write("series.tsv", String::new());
         write("surnames.txt", "竈門\n龍\n高町\n小野\n小野寺\n".into());
         write(
             "source.tsv",
-            "date\t2026-12-24\nopencc\tver.1.4.2\nsha256\t0123abcd\n".into(),
+            "date\t2026-12-24\nseries\t2026-12-25\nopencc\tver.1.4.2\nsha256\t0123abcd\n".into(),
         );
         // OpenCC 的格式：詞、Tab、以空白分隔的對應，第一個優先。
         write(
@@ -108,12 +109,24 @@ impl Env {
         Self { dir }
     }
 
-    /// 執行 `ime-tools build-pack`，回傳主題詞庫。
+    /// 執行 `ime-tools build-pack`，回傳所有小詞庫合起來的詞。
     fn build(&self) -> PhrasePack {
+        self.build_parts("other\t其他作品\t依作品\t\t\t\t\n");
+        self.part("other")
+    }
+
+    fn part(&self, id: &str) -> PhrasePack {
+        PhrasePack::parse(self.read(&format!("pack-{id}.txt")).as_bytes()).unwrap()
+    }
+
+    /// 照 `parts` 這份清單切開。
+    fn build_parts(&self, parts: &str) {
+        std::fs::write(self.dir.join("parts.tsv"), parts).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_ime-tools"))
             .current_dir(&self.dir)
             .args(["build-pack", "--source", "source", "--dict", "base.dict"])
-            .args(["--name", "動漫與遊戲", "--out", "out/pack.txt"])
+            .args(["--parts", "parts.tsv"])
+            .args(["--name", "動漫與遊戲", "--out", "out/pack"])
             .output()
             .unwrap();
         assert!(
@@ -121,11 +134,10 @@ impl Env {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        PhrasePack::parse(&std::fs::read(self.dir.join("out/pack.txt")).unwrap()).unwrap()
     }
 
     fn read(&self, file: &str) -> String {
-        std::fs::read_to_string(self.dir.join("out").join(file)).unwrap()
+        std::fs::read_to_string(self.dir.join("out/pack").join(file)).unwrap()
     }
 }
 
@@ -180,17 +192,17 @@ fn taiwan_labels_become_a_pack_that_records_versions_and_licenses() {
 
     assert_eq!(words(&pack), sorted(&["達爾", "龍劍"]));
     assert_eq!(pack.data.phrases(&syl("ㄉㄚˊ ㄦˇ")), ["達爾"]);
-    assert_eq!(pack.meta.name, "動漫與遊戲");
-    assert_eq!(pack.meta.version, "2026-12-24");
+    assert_eq!(pack.meta.group, "動漫與遊戲");
+    assert_eq!(pack.meta.version, "2026-12-25");
     for part in ["Wikidata", "CC0", "維基百科", "ver.1.4.2", "0123abcd"] {
         assert!(pack.meta.source.contains(part), "{:?}", pack.meta);
     }
     assert!(pack.meta.license.contains("CC BY-SA 4.0"));
 
     // 同一份快照每次產生同樣的檔案。
-    let first = env.read("pack.txt");
+    let first = env.read("pack-other.txt");
     env.build();
-    assert_eq!(env.read("pack.txt"), first);
+    assert_eq!(env.read("pack-other.txt"), first);
 }
 
 #[test]
@@ -219,7 +231,7 @@ fn names_only_convertible_from_simplified_are_listed_as_pending_not_published() 
         rows.iter()
             .any(|r| r.contains("Q1") && r.contains("梦里飞龙"))
     );
-    assert!(!env.read("pack.txt").contains("夢裡飛龍"));
+    assert!(!env.read("pack-other.txt").contains("夢裡飛龍"));
 }
 
 #[test]
@@ -419,4 +431,71 @@ fn mainland_names_known_from_one_item_are_caught_in_the_others() {
     for id in ["Q2", "Q4", "Q5", "Q6"] {
         assert!(pending.contains(id), "{id}: {pending}");
     }
+}
+
+#[test]
+fn one_snapshot_is_divided_by_kind_and_by_series() {
+    let env = Env::new(
+        "parts",
+        &[
+            ["Q1", "", "", "", "龍劍", "", "", "", ""],
+            // 角色 → 作品 → 系列，隔一層也算。
+            ["C2", "", "竈門炭治郎", "", "竈門炭治郎", "", "", "", ""],
+            // 沒有關聯，但名稱裡有系列的名稱。
+            ["Q3", "", "", "", "寶可夢：飛龍", "", "", "", ""],
+            // 招式不是作品。
+            ["Q4", "", "", "", "鬼滅", "", "", "", ""],
+            ["C5", "", "", "", "魯夫", "", "", "", ""],
+        ],
+        &[[
+            "Module:CGroup/OnePiece",
+            "111",
+            "group",
+            "人物",
+            "",
+            "zh-cn:路飞;zh-tw:達爾;",
+        ]],
+    );
+    std::fs::write(
+        env.dir.join("source/series.tsv"),
+        "Q4\tP31\tQ99\nC2\tP1441\tQ1\nQ1\tP179\tQ900\nQ900\tP8345\tQ901\nQ901\tP361\tQ900\n",
+    )
+    .unwrap();
+    env.build_parts(
+        "# 註解\n\
+         works\t作品名稱\t依類型\t龍劍|寶可夢|飛龍\t\t\t\n\
+         characters\t角色名稱\t依類型\t魯夫|炭治郎|竈門炭治郎\t\t\t\n\
+         sword\t龍劍\t依作品\t龍劍|炭治郎|竈門炭治郎\tQ901\t\t\n\
+         mixed\t寶可夢與航海王\t依作品\t寶可夢|飛龍|達爾\t\t寶可夢\tOnePiece\n\
+         other\t其他作品\t依作品\t鬼滅|魯夫\t\t\t\n",
+    );
+    let parts = ["works", "characters", "sword", "mixed", "other"].map(|id| env.part(id));
+
+    assert_eq!(words(&parts[0]), sorted(&["龍劍", "寶可夢", "飛龍"]));
+    assert_eq!(words(&parts[1]), sorted(&["魯夫", "炭治郎", "竈門炭治郎"]));
+    assert_eq!(words(&parts[2]), sorted(&["龍劍", "炭治郎", "竈門炭治郎"]));
+    assert_eq!(words(&parts[3]), sorted(&["寶可夢", "飛龍", "達爾"]));
+    assert_eq!(words(&parts[4]), sorted(&["鬼滅", "魯夫"]));
+    let meta = &parts[2].meta;
+    assert_eq!(
+        [&meta.name, &meta.category, &meta.order, &meta.samples],
+        ["龍劍", "依作品", "3", "龍劍 炭治郎 竈門炭治郎"]
+    );
+}
+
+/// 漏列的小詞庫不會經過「不得變錯」閘門，也不會有錯誤訊息。
+#[test]
+fn the_gate_covers_every_small_pack() {
+    let list = include_str!("../packs/anime-games.tsv");
+    let rows = list.lines().filter(|l| !l.starts_with('#'));
+    let mut expected: Vec<String> = rows
+        .filter_map(|row| row.split_once('\t'))
+        .map(|(id, _)| format!("data/packs/anime-games/anime-games-{id}.txt"))
+        .collect();
+    let config = include_str!("../../../gold/packs/official.json");
+    let quoted = config.split('"').filter(|s| s.ends_with(".txt"));
+    let mut listed: Vec<String> = quoted.map(str::to_owned).collect();
+    expected.sort();
+    listed.sort();
+    assert_eq!(listed, expected);
 }

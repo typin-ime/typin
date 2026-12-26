@@ -64,12 +64,24 @@ export function tip(name: string, text: string, id: string): HTMLElement {
   return h("span", { class: "tip", onpointerenter: show, onpointerleave: hide }, mark, bubble);
 }
 
-export function toggle(name: string, on: boolean, change: (on: boolean) => Promise<void>, key?: string): HTMLElement {
-  const text = h("span", { "aria-hidden": "true" });
+const onOff = (on: boolean) => (on ? "開" : "關");
+
+export const toggle = (name: string, on: boolean, change: (on: boolean) => Promise<void>, key?: string): HTMLElement =>
+  toggleWith(name, on, change, onOff, key).element;
+
+/** 旁邊的字由 `state` 決定的開關，`null` 是不寫字；`show` 從外面改變它。 */
+export function toggleWith(
+  name: string,
+  on: boolean,
+  change: (on: boolean) => Promise<void>,
+  state: ((on: boolean) => string) | null,
+  key?: string,
+) {
+  const text = state && h("span", { "aria-hidden": "true" });
   const input = h("input", { type: "checkbox", role: "switch", "aria-label": name, "data-key": key });
   const show = (value: boolean) => {
     input.checked = value;
-    text.textContent = value ? "開" : "關";
+    if (text) text.textContent = state(value);
   };
   show(on);
   input.addEventListener("change", async () => {
@@ -82,7 +94,7 @@ export function toggle(name: string, on: boolean, change: (on: boolean) => Promi
       toast(message(e));
     }
   });
-  return h("label", { class: "switch" }, text, input);
+  return { element: h("label", { class: "switch" }, text, input), show, input };
 }
 
 /** 展開或收合 `panel` 的按鈕。 */

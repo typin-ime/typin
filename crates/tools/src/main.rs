@@ -16,9 +16,10 @@ const USAGE: &str = "usage:
   ime-tools build-gold [--lexicon <dict/chewing_v4 資料夾>] [--corpus <Common Voice zh-TW 資料夾>] [--out <評測句檔>] [--rev <語料 commit>]
   ime-tools build-context [--lexicon <dict/chewing_v4 資料夾>] [--list <條目清單>] [--corpus <條目文字資料夾>] [--out <評測句檔>] [--per-article <每篇最多幾句>]
   ime-tools review-gold [--lexicon <dict/chewing_v4 資料夾>] [--input <自動標註集 TSV>] [--out <黃金集 TSV>] [--rejected <略過清單>] [--sample <目標句數>] [--port <埠號>]
-  ime-tools build-pack [--source <來源快照資料夾>] [--name <名稱>] [--dict <基礎詞庫檔>] [--out <主題詞庫檔>]
+  ime-tools build-pack [--source <來源快照資料夾>] [--name <群組名稱>] [--parts <小詞庫清單>] [--dict <基礎詞庫檔>] [--out <輸出資料夾>]
   ime-tools build-emoji [--source <zh_Hant.xml 與 emoji-test.txt 所在資料夾>] [--cldr <CLDR 版本>] [--out <表情資料檔>]
   ime-tools import-pack --input <文字檔、CSV 或 TSV> [--name <名稱>] [--column <欄名或第幾欄>] [--version <版本>] [--source <來源>] [--license <授權>] [--dict <基礎詞庫檔>] [--dir <主題詞庫資料夾>]
+  ime-tools install-packs --from <一個群組的資料夾> [--dir <主題詞庫資料夾>]
   ime-tools packs [--dir <主題詞庫資料夾>]
   ime-tools enable-pack --name <主題詞庫> [--dir <主題詞庫資料夾>]
   ime-tools disable-pack --name <主題詞庫> [--dir <主題詞庫資料夾>]
@@ -36,6 +37,7 @@ fn main() -> ExitCode {
         Some("build-pack") => build_official_pack(&args[1..]),
         Some("build-emoji") => build_emoji(&args[1..]),
         Some("import-pack") => import_personal_pack(&args[1..]),
+        Some("install-packs") => install_packs(&args[1..]),
         Some("packs") => list_packs(&args[1..]),
         Some("enable-pack") => switch_pack(&args[1..], true),
         Some("disable-pack") => switch_pack(&args[1..], false),
@@ -352,22 +354,36 @@ fn build_official_pack(args: &[String]) -> Result<(), Error> {
         &[
             ("source", "data/corpora/anime-games"),
             ("name", "動漫與遊戲"),
+            ("parts", "crates/tools/packs/anime-games.tsv"),
             ("dict", "data/base.dict"),
-            ("out", "data/packs/anime-games.txt"),
+            ("out", "data/packs/anime-games"),
         ],
     )?;
     let snapshot = official_pack::Snapshot::load(Path::new(&f["source"]))?;
     let dict_bytes = std::fs::read(&f["dict"]).map_err(|e| format!("{}: {e}", f["dict"]))?;
     let g2p = G2p::from_base(&ime_core::BaseDict::from_bytes(&dict_bytes)?);
-    let build = snapshot.build(&g2p);
+    let parts = std::fs::read_to_string(&f["parts"]).map_err(|e| format!("{}: {e}", f["parts"]))?;
+    let division = official_pack::Division::parse(&f["parts"], &parts)?;
+    let build = snapshot.build(&g2p, &division);
+    let packs = snapshot.divide(&f["name"], &build, &division)?;
 
     let out = PathBuf::from(&f["out"]);
-    if let Some(dir) = out.parent() {
-        std::fs::create_dir_all(dir)?;
+    let prefix = out.file_name().ok_or("--out 要是資料夾")?.to_string_lossy();
+    let file = |suffix: &str| out.join(format!("{prefix}{suffix}"));
+    std::fs::create_dir_all(&out)?;
+    // 清單裡拿掉的小詞庫不留在資料夾裡。
+    for entry in std::fs::read_dir(&out)? {
+        let path = entry?.path();
+        let old = std::fs::read(&path)
+            .ok()
+            .and_then(|b| PhrasePack::parse(&b).ok());
+        if old.is_some_and(|p| p.meta.group == f["name"]) {
+            std::fs::remove_file(&path)?;
+        }
     }
-    let pending = out.with_extension("pending.tsv");
-    let readings = out.with_extension("readings.txt");
-    let notice = out.with_extension("NOTICE.txt");
+    let pending = file(".pending.tsv");
+    let readings = file(".readings.txt");
+    let notice = file(".NOTICE.txt");
     std::fs::write(&pending, official_pack::unconfirmed_tsv(&build.unconfirmed))?;
     std::fs::write(&readings, official_pack::readings_report(&build.import))?;
     std::fs::write(&notice, snapshot.notice(&f["name"], &build))?;
@@ -384,12 +400,24 @@ fn build_official_pack(args: &[String]) -> Result<(), Error> {
         readings.display()
     );
     println!("授權說明     {}", notice.display());
-    let pack = PhrasePack {
-        meta: snapshot.meta(&f["name"]),
-        data: Arc::new(build.import.data),
-    };
-    std::fs::write(&out, pack.to_text())?;
+    println!("小詞庫       {} 個", packs.len());
+    for (id, pack) in packs {
+        let words: usize = pack.data.added().values().map(Vec::len).sum();
+        println!("  {words:>6} {}", pack.meta.name);
+        std::fs::write(file(&format!("-{id}.txt")), pack.to_text())?;
+    }
     println!("輸出         {}", out.display());
+    Ok(())
+}
+
+/// 安裝或更新一整個群組的官方主題詞庫。
+fn install_packs(args: &[String]) -> Result<(), Error> {
+    let f = flags(args, &[("from", ""), ("dir", "")])?;
+    if f["from"].is_empty() {
+        return Err(format!("install-packs 需要 --from\n{USAGE}").into());
+    }
+    let count = pack_store(&f["dir"])?.install_group(Path::new(&f["from"]))?;
+    println!("已安裝 {count} 個小詞庫");
     Ok(())
 }
 

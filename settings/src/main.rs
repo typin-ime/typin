@@ -433,6 +433,8 @@ fn main() {
             about::notice,
             packs::packs,
             packs::set_pack_enabled,
+            packs::set_group_enabled,
+            packs::enable_whole_group,
             packs::remove_pack,
             packs::restore_pack,
             quick_phrases::quick_phrases,

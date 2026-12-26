@@ -14,21 +14,136 @@
 //!
 //! 公共轉換組的台灣用字本身也收進主題詞庫；一般用語的段落除外。只寫 `zh-hant` 的規則
 //! 照第 4 條檢查。
+//!
+//! 收下的詞再照 [`Division`] 分進小詞庫；一個詞可以在好幾個裡，沒有歸到任何系列的在
+//! 「其他作品」，所以不會漏。
 
 use crate::g2p::{G2p, han_clauses, is_han};
 use crate::import_pack::{self, Import, SourceWord};
 use crate::opencc::OpenCc;
+use ime_core::UserDictData;
 use ime_core::decoder::MAX_WORD_SYLLABLES;
-use ime_learn::PackMeta;
+use ime_learn::{PackMeta, PhrasePack};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::Arc;
 
 /// 從這個字數起，名稱才夠獨特：可以跨作品比對，或在別的名稱裡面找。
 const DISTINCTIVE_CHARS: usize = 3;
 
 /// 來源裡沒有規則可以證明、但確定不是台灣譯名的寫法。發現漏網的就加在這裡。
 const KNOWN_FOREIGN: [&str; 2] = ["口袋妖怪", "馬里奧"];
+
+/// 一個小詞庫收哪些詞；依類型的和其他作品由代號決定，其餘是系列。
+enum Kind {
+    Works,
+    Characters,
+    /// 沒有歸到任何系列的。
+    Other,
+    Series(Series),
+}
+
+/// 怎麼認出屬於這個系列的詞，符合一項就算。
+struct Series {
+    /// Wikidata 上的系列或媒體企劃；項目直接或間接連到它。
+    roots: Vec<String>,
+    /// 名稱裡有這些字。
+    titles: Vec<String>,
+    /// 維基百科的公共轉換組，不含 `CGroup/`。
+    groups: Vec<String>,
+}
+
+/// 切出來的一個小詞庫。
+struct Part {
+    id: String,
+    name: String,
+    category: String,
+    samples: Vec<String>,
+    kind: Kind,
+}
+
+/// 一個官方主題詞庫切成哪些小詞庫，依畫面上的順序。
+pub struct Division(Vec<Part>);
+
+impl Division {
+    /// 清單的格式見 `crates/tools/packs/anime-games.tsv`。
+    pub fn parse(file: &str, text: &str) -> Result<Self, String> {
+        let list = |cell: &str| -> Vec<String> {
+            let values = cell.split('|').filter(|v| !v.is_empty());
+            values.map(str::to_owned).collect()
+        };
+        let mut parts: Vec<Part> = Vec::new();
+        for [id, name, category, samples, roots, titles, groups] in rows::<7>(file, text)? {
+            if parts.iter().any(|p| p.id == id) {
+                return Err(format!("{file}：代號 {id} 重複"));
+            }
+            parts.push(Part {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                category: category.to_owned(),
+                samples: list(samples),
+                kind: match id {
+                    "works" => Kind::Works,
+                    "characters" => Kind::Characters,
+                    "other" => Kind::Other,
+                    _ => Kind::Series(Series {
+                        roots: list(roots),
+                        titles: list(titles),
+                        groups: list(groups),
+                    }),
+                },
+            });
+        }
+        if !parts.iter().any(|p| matches!(p.kind, Kind::Other)) {
+            return Err(format!("{file}：要有 other，才不會漏詞"));
+        }
+        Ok(Self(parts))
+    }
+
+    fn series(&self) -> impl Iterator<Item = (usize, &Series)> {
+        let parts = self.0.iter().enumerate();
+        parts.filter_map(|(i, p)| match &p.kind {
+            Kind::Series(series) => Some((i, series)),
+            _ => None,
+        })
+    }
+}
+
+/// 一個詞從哪裡來，用來決定放進哪些小詞庫。
+#[derive(Debug, Clone, Default)]
+struct Origin {
+    work: bool,
+    character: bool,
+    /// [`Division`] 裡的第幾個。
+    series: BTreeSet<usize>,
+}
+
+impl Origin {
+    fn belongs(&self, index: usize, kind: &Kind) -> bool {
+        match kind {
+            Kind::Works => self.work,
+            Kind::Characters => self.character,
+            Kind::Other => self.series.is_empty(),
+            Kind::Series(_) => self.series.contains(&index),
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.work |= other.work;
+        self.character |= other.character;
+        self.series.extend(&other.series);
+    }
+}
+
+/// 收下的詞與它們的來源。
+type Words = BTreeMap<String, Origin>;
+
+fn collect<'a>(words: &mut Words, pieces: impl Iterator<Item = &'a str>, origin: &Origin) {
+    for piece in pieces {
+        words.entry(piece.to_owned()).or_default().merge(origin);
+    }
+}
 
 /// 一個 Wikidata 項目（作品、角色或招式）；沒有的欄位是空字串。
 struct Item {
@@ -69,10 +184,16 @@ struct Rule {
 pub struct Snapshot {
     items: Vec<Item>,
     rules: Vec<Rule>,
+    /// 項目 → 它出自的作品、所屬的系列等。
+    related: HashMap<String, Vec<String>>,
+    /// 招式與能力，不是作品的名稱。
+    moves: HashSet<String>,
     /// 日文姓氏的漢字寫法。
     surnames: HashSet<String>,
     opencc: OpenCc,
     date: String,
+    /// 作品關聯的取得日期。
+    series_date: String,
     opencc_version: String,
     sha256: String,
 }
@@ -97,6 +218,7 @@ pub struct Unconfirmed {
 
 pub struct Build {
     pub import: Import,
+    origins: Words,
     pub unconfirmed: Vec<Unconfirmed>,
     /// 用到的維基百科頁面與修訂版本。
     pub pages: BTreeMap<String, String>,
@@ -141,6 +263,16 @@ impl Snapshot {
             .into_iter()
             .filter_map(|row| Rule::parse(row, &opencc))
             .collect();
+        let mut related: HashMap<String, Vec<String>> = HashMap::new();
+        let mut moves = HashSet::new();
+        for [item, property, target] in rows::<3>("series.tsv", &read("series.tsv")?)? {
+            if property == "P31" {
+                moves.insert(item.to_owned());
+            } else {
+                let targets = related.entry(item.to_owned()).or_default();
+                targets.push(target.to_owned());
+            }
+        }
         let source = read("source.tsv")?;
         let source = rows::<2>("source.tsv", &source)?;
         let field = |key: &str| {
@@ -151,30 +283,79 @@ impl Snapshot {
         Ok(Self {
             items,
             rules,
+            related,
+            moves,
             surnames: read("surnames.txt")?.lines().map(str::to_owned).collect(),
             date: field("date")?,
+            series_date: field("series")?,
             opencc_version: field("opencc")?,
             sha256: field("sha256")?,
             opencc,
         })
     }
 
-    /// 寫進主題詞庫的中繼資料：來源版本與授權。
-    pub fn meta(&self, name: &str) -> PackMeta {
+    /// 寫進每個小詞庫的中繼資料：來源版本與授權。
+    fn meta(&self, group: &str) -> PackMeta {
         PackMeta {
-            name: name.to_owned(),
-            version: self.date.clone(),
+            version: self.series_date.clone(),
             source: format!(
-                "Wikidata（CC0 1.0）、中文維基百科（CC BY-SA 4.0）、OpenCC {}（Apache-2.0）；{} 取得，快照 SHA-256 {}",
-                self.opencc_version, self.date, self.sha256
+                "Wikidata（CC0 1.0）、中文維基百科（CC BY-SA 4.0）、OpenCC {}（Apache-2.0）；{} 取得，作品關聯 {} 取得，快照 SHA-256 {}",
+                self.opencc_version, self.date, self.series_date, self.sha256
             ),
             license: "CC BY-SA 4.0".to_owned(),
+            group: group.to_owned(),
+            ..PackMeta::default()
         }
     }
 
+    /// 把 `build` 的詞分進 `division` 的小詞庫，回傳代號與內容。代表詞不在裡面是錯誤。
+    pub fn divide(
+        &self,
+        group: &str,
+        build: &Build,
+        division: &Division,
+    ) -> Result<Vec<(String, PhrasePack)>, String> {
+        let mut packs = Vec::new();
+        let mut errors = Vec::new();
+        for (index, part) in division.0.iter().enumerate() {
+            let mut data = UserDictData::new();
+            for (syllables, texts) in build.import.data.added() {
+                for text in texts {
+                    if build.origins[text].belongs(index, &part.kind) {
+                        data.insert_added(syllables.clone(), text.clone());
+                    }
+                }
+            }
+            let words: HashSet<&String> = data.added().values().flatten().collect();
+            let missing = part.samples.iter().filter(|s| !words.contains(s));
+            let missing: Vec<&str> = missing.map(String::as_str).collect();
+            if !missing.is_empty() {
+                errors.push(format!(
+                    "「{}」裡沒有這些代表詞：{}",
+                    part.name,
+                    missing.join("、")
+                ));
+            }
+            let meta = PackMeta {
+                name: part.name.clone(),
+                category: part.category.clone(),
+                order: (index + 1).to_string(),
+                samples: part.samples.join(" "),
+                ..self.meta(group)
+            };
+            let data = Arc::new(data);
+            packs.push((part.id.clone(), PhrasePack { meta, data }));
+        }
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+        Ok(packs)
+    }
+
     /// 依台灣譯名原則挑詞並標注音。
-    pub fn build(&self, g2p: &G2p) -> Build {
-        let mut words = BTreeSet::new();
+    pub fn build(&self, g2p: &G2p, division: &Division) -> Build {
+        let mut words = Words::new();
+        let membership = Membership::new(self, division);
         let mut pages = BTreeMap::new();
         let mut cite = |rule: &Rule| {
             pages.insert(rule.page.clone(), rule.revision.clone());
@@ -182,7 +363,8 @@ impl Snapshot {
         let names = Names::new(self);
         for rule in self.rules.iter().filter(|r| r.group && !r.term) {
             if rule.explicit || !names.is_foreign(&rule.taiwan) {
-                words.extend(pieces(&rule.taiwan).map(str::to_owned));
+                let origin = membership.of_rule(rule);
+                collect(&mut words, pieces(&rule.taiwan), &origin);
                 cite(rule);
             }
         }
@@ -203,7 +385,7 @@ impl Snapshot {
                 rest.push(item);
                 continue;
             };
-            self.accept(item, name, &mut words);
+            self.accept(item, name, &membership, &mut words);
             let name = self.key(name);
             for label in [&item.zh_hans, &item.zh_cn].map(|n| self.key(n)) {
                 foreign.extend(series_names(&name, &label));
@@ -218,7 +400,7 @@ impl Snapshot {
         for item in rest {
             if let Some(rule) = names.grouped(item) {
                 cite(rule);
-                self.accept(item, &rule.taiwan, &mut words);
+                self.accept(item, &rule.taiwan, &membership, &mut words);
                 continue;
             }
             let hant = &item.zh_hant;
@@ -226,7 +408,7 @@ impl Snapshot {
             let is_foreign =
                 foreign.contains(&key) || contains_any(&foreign, &key) || names.is_foreign(hant);
             if self.is_traditional(hant) && !is_foreign {
-                self.accept(item, hant, &mut words);
+                self.accept(item, hant, &membership, &mut words);
                 continue;
             }
             let labels = [&item.zh_tw, hant, &item.zh_hans, &item.zh_cn, &item.zh];
@@ -247,31 +429,33 @@ impl Snapshot {
         // 別的項目已經證明是台灣譯名的，不必再確認。
         unconfirmed.retain(|u: &Unconfirmed| {
             let mut parts = pieces(&u.name).peekable();
-            parts.peek().is_some() && !parts.all(|p| words.contains(p))
+            parts.peek().is_some() && !parts.all(|p| words.contains_key(p))
         });
         unconfirmed.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
 
         // 最後一道檢查：台灣譯名切開後的一段，也不能是其他地區的譯名（《惡靈古堡7 生化危機》）。
         // 基礎模型有的詞本來就打得出來；再加分只會改變它和同音詞的先後（「大和」與「大河」）。
         let source: Vec<SourceWord> = words
-            .into_iter()
+            .keys()
             .filter(|w| !g2p.has_word(w) && !names.is_foreign_word(w))
             .map(|text| SourceWord {
-                text,
+                text: text.clone(),
                 reading: None,
             })
             .collect();
         Build {
             import: import_pack::import(g2p, &source),
+            origins: words,
             unconfirmed,
             pages,
         }
     }
 
     /// 收下一個項目的台灣譯名；日文姓名另外收只有名字的部分（「竈門炭治郎」的「炭治郎」）。
-    fn accept(&self, item: &Item, name: &str, words: &mut BTreeSet<String>) {
+    fn accept(&self, item: &Item, name: &str, membership: &Membership, words: &mut Words) {
+        let origin = membership.of_item(item, name);
         let name = bare(name);
-        words.extend(pieces(name).map(str::to_owned));
+        collect(words, pieces(name), &origin);
         if !item.character || !name.chars().all(is_han) {
             return;
         }
@@ -283,7 +467,7 @@ impl Snapshot {
             .find(|&n| self.surnames.contains(&ja[..n].iter().collect::<String>()));
         if let Some(n) = surname {
             let given: String = name.chars().skip(n).collect();
-            words.extend(pieces(&given).map(str::to_owned));
+            collect(words, pieces(&given), &origin);
         }
     }
 
@@ -303,17 +487,85 @@ impl Snapshot {
             "主題詞庫「{name}」（{}）由 ime-tools build-pack 產生。\n\n\
              授權：CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/deed.zh-hant）\n\n\
              來源：\n\
-             - Wikidata（https://www.wikidata.org/），CC0 1.0，{} 取得\n\
+             - Wikidata（https://www.wikidata.org/），CC0 1.0，{} 取得，作品關聯 {} 取得\n\
              - OpenCC {}（https://github.com/BYVoid/OpenCC），Apache-2.0，只用來比對與轉換字形\n\
              - 中文維基百科，CC BY-SA 4.0；取出下列頁面的字詞轉換規則中的台灣用字，並標上注音。\n  \
              各頁面的作者見其編輯歷史，原文在 https://zh.wikipedia.org/w/index.php?oldid=<修訂版本>\n\n\
              修訂版本\t頁面\n",
-            self.date, self.date, self.opencc_version
+            self.series_date, self.date, self.series_date, self.opencc_version
         );
         for (page, revision) in &build.pages {
             let _ = writeln!(out, "{revision}\t{page}");
         }
         out
+    }
+}
+
+/// 判斷一個項目或一條規則屬於哪些系列。
+struct Membership<'s> {
+    snapshot: &'s Snapshot,
+    /// 系列的 Wikidata 編號 → 第幾個小詞庫。
+    roots: HashMap<&'s str, usize>,
+    /// 公共轉換組 → 第幾個小詞庫。
+    groups: HashMap<&'s str, usize>,
+    /// 名稱裡的字，已轉成比對用的寫法。
+    titles: Vec<(String, usize)>,
+}
+
+impl<'s> Membership<'s> {
+    fn new(snapshot: &'s Snapshot, division: &'s Division) -> Self {
+        let (mut roots, mut groups, mut titles) = (HashMap::new(), HashMap::new(), Vec::new());
+        for (i, series) in division.series() {
+            roots.extend(series.roots.iter().map(|r| (r.as_str(), i)));
+            groups.extend(series.groups.iter().map(|g| (g.as_str(), i)));
+            titles.extend(
+                series
+                    .titles
+                    .iter()
+                    .map(|t| (snapshot.opencc.convert(t), i)),
+            );
+        }
+        Self {
+            snapshot,
+            roots,
+            groups,
+            titles,
+        }
+    }
+
+    fn of_item(&self, item: &Item, name: &str) -> Origin {
+        let mut series = self.of_name(name);
+        let mut seen = HashSet::from([item.id.as_str()]);
+        let mut next = vec![item.id.as_str()];
+        while let Some(id) = next.pop() {
+            series.extend(self.roots.get(id));
+            for target in self.snapshot.related.get(id).into_iter().flatten() {
+                if seen.insert(target) {
+                    next.push(target);
+                }
+            }
+        }
+        Origin {
+            work: !item.character && !self.snapshot.moves.contains(&item.id),
+            character: item.character,
+            series,
+        }
+    }
+
+    fn of_rule(&self, rule: &Rule) -> Origin {
+        let mut series = self.of_name(&rule.taiwan);
+        let group = rule.page.split_once("CGroup/").map_or("", |(_, name)| name);
+        series.extend(self.groups.get(group));
+        Origin {
+            series,
+            ..Origin::default()
+        }
+    }
+
+    fn of_name(&self, name: &str) -> BTreeSet<usize> {
+        let key = self.snapshot.key(name);
+        let found = self.titles.iter().filter(|(t, _)| key.contains(t.as_str()));
+        found.map(|(_, i)| *i).collect()
     }
 }
 

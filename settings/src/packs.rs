@@ -1,5 +1,7 @@
 //! 主題詞庫的列出、開關、移除與復原。
 
+use std::collections::HashSet;
+
 use ime_learn::{PackEntry, PackStore};
 use serde::Serialize;
 use tauri::State;
@@ -22,6 +24,8 @@ pub struct Pack {
     version: String,
     source: String,
     license: String,
+    /// 在群組裡屬於哪一類；不屬於群組時是空的。
+    category: String,
 }
 
 impl From<PackEntry> for Pack {
@@ -36,6 +40,7 @@ impl From<PackEntry> for Pack {
             version: String::new(),
             source: String::new(),
             license: String::new(),
+            category: String::new(),
         };
         match entry.pack {
             Ok(p) => {
@@ -45,12 +50,17 @@ impl From<PackEntry> for Pack {
                 let step = (words.len() / SAMPLES).max(1);
                 let samples = words.into_iter().step_by(step).take(SAMPLES);
                 pack.samples = samples.cloned().collect();
+                if !p.meta.samples.is_empty() {
+                    let chosen = p.meta.samples.split_whitespace();
+                    pack.samples = chosen.map(str::to_owned).collect();
+                }
                 if !p.meta.name.is_empty() {
                     pack.name.clone_from(&p.meta.name);
                 }
                 pack.version.clone_from(&p.meta.version);
                 pack.source.clone_from(&p.meta.source);
                 pack.license.clone_from(&p.meta.license);
+                pack.category.clone_from(&p.meta.category);
             }
             Err(e) => pack.error = Some(e),
         }
@@ -58,11 +68,58 @@ impl From<PackEntry> for Pack {
     }
 }
 
+/// 可以整組開關的一群小詞庫。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    name: String,
+    /// 同一個詞在好幾個小詞庫裡只算一次。
+    words: usize,
+    samples: Vec<String>,
+    version: String,
+    source: String,
+    license: String,
+    packs: Vec<Pack>,
+}
+
+impl Group {
+    fn new(name: String, entries: Vec<PackEntry>) -> Self {
+        let loaded = || entries.iter().filter_map(|e| e.pack.as_ref().ok());
+        let words: HashSet<_> = loaded()
+            .flat_map(|p| p.data.added())
+            .flat_map(|(reading, texts)| texts.iter().map(move |text| (reading, text)))
+            .collect();
+        let words = words.len();
+        let meta = loaded().next().map(|p| p.meta.clone()).unwrap_or_default();
+        let packs: Vec<Pack> = entries.into_iter().map(Pack::from).collect();
+        let samples = packs.iter().filter_map(|p| p.samples.first());
+        Self {
+            name,
+            words,
+            samples: samples.take(SAMPLES).cloned().collect(),
+            version: meta.version,
+            // 後面是取得日期與快照的 SHA-256，要看可以開檔案。
+            source: meta.source.split('；').next().unwrap_or_default().into(),
+            license: meta.license,
+            packs,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Packs {
+    groups: Vec<Group>,
+    /// 不屬於群組的。
+    packs: Vec<Pack>,
+}
+
 /// 改動之後的清單，以及存好了但沒有立刻生效時要說的話。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Changed {
-    packs: Vec<Pack>,
+    #[serde(flatten)]
+    packs: Packs,
     warning: Option<String>,
 }
 
@@ -73,8 +130,34 @@ pub fn changed(app: &App) -> Changed {
     }
 }
 
-fn list(store: &PackStore) -> Vec<Pack> {
-    store.list().into_iter().map(Pack::from).collect()
+fn list(store: &PackStore) -> Packs {
+    let mut groups: Vec<(String, Vec<PackEntry>)> = Vec::new();
+    let mut packs = Vec::new();
+    for entry in store.list() {
+        let name = match &entry.pack {
+            Ok(pack) if !pack.meta.group.is_empty() => pack.meta.group.clone(),
+            _ => {
+                packs.push(Pack::from(entry));
+                continue;
+            }
+        };
+        match groups.iter_mut().find(|(group, _)| *group == name) {
+            Some((_, entries)) => entries.push(entry),
+            None => groups.push((name, vec![entry])),
+        }
+    }
+    let order = |entry: &PackEntry| {
+        let pack = entry.pack.as_ref().ok();
+        pack.and_then(|p| p.meta.order.parse().ok())
+            .unwrap_or(u32::MAX)
+    };
+    for (_, entries) in &mut groups {
+        entries.sort_by_key(order);
+    }
+    Packs {
+        groups: groups.into_iter().map(|(n, e)| Group::new(n, e)).collect(),
+        packs,
+    }
 }
 
 /// 資料夾裡真的有的主題詞庫；畫面給的 `id` 一律經過這裡才拿去當檔名。
@@ -86,7 +169,7 @@ pub fn find(store: &PackStore, id: &str) -> Result<PackEntry, String> {
 }
 
 #[tauri::command(async)]
-pub fn packs(app: State<App>) -> Vec<Pack> {
+pub fn packs(app: State<App>) -> Packs {
     list(&app.store)
 }
 
@@ -94,6 +177,23 @@ pub fn packs(app: State<App>) -> Vec<Pack> {
 pub fn set_pack_enabled(app: State<App>, id: String, on: bool) -> Result<Changed, String> {
     let _changing = app.changing.lock().expect("changing lock");
     let saved = app.store.set_enabled(&id, on);
+    saved.map_err(|e| not_saved(&e))?;
+    Ok(changed(&app))
+}
+
+/// 開關整個群組；再打開時恢復關掉之前的選擇。
+#[tauri::command(async)]
+pub fn set_group_enabled(app: State<App>, group: String, on: bool) -> Result<Changed, String> {
+    let _changing = app.changing.lock().expect("changing lock");
+    let saved = app.store.set_group_enabled(&group, on);
+    saved.map_err(|e| not_saved(&e))?;
+    Ok(changed(&app))
+}
+
+#[tauri::command(async)]
+pub fn enable_whole_group(app: State<App>, group: String) -> Result<Changed, String> {
+    let _changing = app.changing.lock().expect("changing lock");
+    let saved = app.store.enable_whole_group(&group);
     saved.map_err(|e| not_saved(&e))?;
     Ok(changed(&app))
 }
@@ -123,4 +223,40 @@ pub fn restore_pack(app: State<App>, id: String, enabled: bool) -> Result<Change
     let restored = app.store.restore(&id, enabled);
     restored.map_err(|e| format!("沒有復原成功：{e}"))?;
     Ok(changed(&app))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_packs_are_listed_under_their_group_in_order() {
+        let dir = std::env::temp_dir().join(format!("ime-settings-packs-{}", std::process::id()));
+        let store = PackStore::open(&dir);
+        let small = |name: &str, order: u32, words: &str| {
+            format!(
+                "# 名稱：{name}\n# 來源：Wikidata；2026-12-23 取得\n# 群組：動漫與遊戲\n\
+                 # 分類：依作品\n# 順序：{order}\n# 代表詞：{name}甲 {name}乙\n{words}"
+            )
+        };
+        let banben = "坂本 ㄅㄢˇ ㄅㄣˇ\n";
+        store.write("a", &small("航海王", 10, banben)).unwrap();
+        let more = format!("{banben}下營 ㄒㄧㄚˋ ㄧㄥˊ\n");
+        store.write("b", &small("鋼彈", 2, &more)).unwrap();
+        store.write("mine", banben).unwrap();
+        store.write("broken", "壞掉的一行\n").unwrap();
+        let Packs { groups, packs } = list(&store);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let ids: Vec<&str> = packs.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["broken", "mine"]);
+        assert_eq!(packs[1].samples, ["坂本"], "沒有代表詞就從詞裡取");
+        let [group] = &groups[..] else {
+            panic!("{} groups", groups.len());
+        };
+        let names: Vec<&str> = group.packs.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["鋼彈", "航海王"], "照順序的數字，不是文字");
+        assert_eq!(group.samples, ["鋼彈甲", "航海王甲"]);
+        assert_eq!((group.words, group.source.as_str()), (2, "Wikidata"));
+    }
 }

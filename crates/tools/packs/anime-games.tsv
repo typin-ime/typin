@@ -1,0 +1,41 @@
+# 官方主題詞庫「動漫與遊戲」切成哪些小詞庫，照這個順序列出。說明見 docs/official-packs.md。
+# 欄位以 Tab 分隔，欄位裡的多個值以「|」分隔：
+# 代號	名稱	分類	代表詞	Wikidata 編號（系列或媒體企劃）	標題裡的字	公共轉換組
+works	作品名稱	依類型	鬼滅之刃|咒術迴戰|排球少年			
+characters	角色名稱	依類型	炭治郎|芙莉蓮|五條悟			
+gundam	鋼彈	依作品	阿姆羅|夏亞|吉翁	Q732120	鋼彈	GundamSeed|Gundam00|GundamUC|GundamAGE|GundamW|GundamIBO|GGundam|GundamTWFM|GundamX|GundamGQuuuuuuX|GBF
+pokemon	寶可夢	依作品	皮卡丘|妙蛙種子|耿鬼	Q864	寶可夢|神奇寶貝	Pokemon
+zelda	薩爾達傳說	依作品	林克|薩爾達公主|曠野之息	Q12393|Q126726085	薩爾達傳說	
+one-piece	航海王	依作品	魯夫|香吉士|騙人布	Q673	航海王	OnePiece
+warcraft	魔獸	依作品	阿薩斯|巴納札爾|索爾	Q815739|Q26181639	魔獸世界|魔獸爭霸	Wow|Warcraft
+inazuma-eleven	閃電十一人	依作品	魔神的右手|黃金神掌|閃電日本	Q3149799	閃電十一人	閃電十一人
+precure	光之美少女	依作品	美墨渚|夏木玲|心戀天使	Q1196203	光之美少女	Precure|Yes! 光之美少女5|幸福爆發！光之美少女|開闊天空！光之美少女
+league-of-legends	英雄聯盟	依作品	犽宿|吉茵珂絲|提摩	Q123173259|Q223341	英雄聯盟	LOL
+mihoyo	原神、崩壞	依作品	雷電將軍|納西妲|三月七	Q65059474|Q136087185|Q111811712	原神|崩壞	miHoYo
+pripara	星光樂園	依作品	妮諾|四季歌姬|夢川唯	Q498079	星光樂園	星光樂園|Pretty Rhythm
+resident-evil	惡靈古堡	依作品	克里斯|吉兒|蕾貝卡	Q220260	惡靈古堡	ResidentEvil
+shinkalion	新幹線變形機器人	依作品	暗黑新幹線|三合體模式|變革世代		新幹線變形機器人	Shinkalion
+sword-art-online	刀劍神域	依作品	桐人|亞絲娜|西莉卡	Q131457240	刀劍神域	SAO
+blue-archive	蔚藍檔案	依作品	早瀨優香|空崎陽奈|聖園彌香	Q125499961	蔚藍檔案	BlueArchive
+naruto	火影忍者	依作品	漩渦鳴人|卡卡西|螺旋丸	Q642	火影忍者	NARUTO
+mabinogi	瑪奇	依作品	瑪奇|娜歐|姬琳		瑪奇	Mabinogi
+saint-seiya	聖鬥士星矢	依作品	一輝|史坦德|星矢	Q99428860	聖鬥士星矢	SaintSeiyaOmega|Saint Seiya The Lost Canvas
+overwatch	鬥陣特攻	依作品	半藏|源氏|攔路豬	Q99569678	鬥陣特攻	鬥陣特攻
+dragon-ball	七龍珠	依作品	孫悟飯|弗利沙|龜仙人	Q2020	七龍珠	DragonBall
+fullmetal-alchemist	鋼之鍊金術師	依作品	阿爾馮斯|溫莉|羅伊	Q107201417	鋼之鍊金術師	FullmetalAlchemist
+yo-kai-watch	妖怪手錶	依作品	染色喵|帥哥犬|不剛好鳥	Q11446791	妖怪手錶	妖怪手錶
+starcraft	星海爭霸	依作品	刀鋒女皇|泰科斯|亞坦尼斯	Q290106|Q9091680	星海爭霸	StarCraft|StarCraft2
+detective-conan	名偵探柯南	依作品	灰原哀|安室透|毛利蘭	Q185143	名偵探柯南	名偵探柯南
+kartrider	跑跑卡丁車	依作品	海盜炸彈|城堡冒煙廚房|奇幻精靈		跑跑卡丁車	Crazyracing Kartrider
+magi	魔奇少年	依作品	米拉|菲尼克斯|阿布瑪德		魔奇少年	magi
+crayon-shin-chan	蠟筆小新	依作品	新之助|野原新之助|丁字褲男爵	Q104786196|Q120300	蠟筆小新	蠟筆小新
+witcher	巫師	依作品	奇莉|亞斯克爾|特馬里亞	Q142592704|Q18935909|Q1989642|Q11835640		The Witcher
+doraemon	哆啦A夢	依作品	哆啦美|任意門|時光布	Q235311	哆啦A夢|大雄	Doraemon|Fujiko Fujio
+maplestory	新楓之谷	依作品	西格諾斯|弩弓手|闇黑龍王		新楓之谷	MapleStory
+attack-on-titan	進擊的巨人	依作品	米卡莎|里維|艾連	Q106712785	進擊的巨人	進擊的巨人
+one-punch-man	一拳超人	依作品	傑諾斯|油頭俠|背心帽客		一拳超人	一拳超人
+dota	Dota	依作品	冰晶聖女|血魔|梅杜莎	Q74015708|Q771541		
+hunter-x-hunter	獵人	依作品	奇犽|酷拉皮卡|西索	Q132542678		HUNTER
+mario	瑪利歐	依作品	瑪利歐賽車|庫巴|路易吉	Q4803535	瑪利歐	
+bleach	死神	依作品	黑崎一護|朽木露琪亞|井上織姬	Q904		BLEACH
+other	其他作品	依作品	新世紀福音戰士|炭治郎|芙莉蓮			

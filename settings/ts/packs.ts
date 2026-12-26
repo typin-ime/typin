@@ -1,8 +1,7 @@
-// 詞庫頁：自訂詞與主題詞庫（mockup `set-3d`、`set-3o`）。
+// 詞庫頁：自訂詞與主題詞庫（mockup `set-3d`、`set-3f`、`set-3o`）。
 
-import { api, type Changed, type Group, type Pack, type Packs, type Preview } from "./api.js";
+import { api, type Changed, type Group, type Imported, type Pack, type Packs } from "./api.js";
 import { importRow, userDictRow, type Row } from "./catalog.js";
-import { confirmView } from "./confirm.js";
 import { attempt, button, count, expander, h, head, icon, toast, toggle, toggleWith } from "./ui.js";
 
 /** 群組的圖示；沒列在這裡的用一般詞庫的。 */
@@ -10,12 +9,15 @@ const groupIcons: Record<string, number> = { 動漫與遊戲: 0xe7fc, 台灣地�
 const packIcon = 0xe8a5;
 const groupIcon = (group: Group) => groupIcons[group.name] ?? packIcon;
 
+const imeIcon = 0xe765;
+
 const packRowId = (pack: Pack) => `pack-${pack.id}`;
 const groupRowId = (group: Group) => `group-${group.name}`;
+const imeRow = (ime: string): Row => ({ id: `ime-${ime}`, icon: imeIcon, title: ime, description: "在這台電腦上找到" });
 
 /** 現在有的群組與主題詞庫，給搜尋用。 */
 export async function packRows(): Promise<Row[]> {
-  const { groups, packs } = await api.packs();
+  const { groups, packs, otherImes } = await api.packs();
   const row = (pack: Pack, icon: number): Row => ({
     id: packRowId(pack),
     icon,
@@ -29,28 +31,26 @@ export async function packRows(): Promise<Row[]> {
       ...(group.packs.length > 1 ? group.packs.map((pack) => row(pack, groupIcon(group))) : []),
     ]),
     ...packs.map((pack) => row(pack, packIcon)),
+    ...otherImes.map((ime) => ({ ...imeRow(ime), description: "從其他輸入法匯入" })),
   ];
 }
 
 const expanded = new Set<string>();
-/** 還沒按「匯入」的確認頁；切到別頁再回來時，選好的讀音都還在。 */
-let draft: HTMLElement | null = null;
 /** 最近畫的清單；重畫後舊清單上的動作（復原、還沒回來的開關）也要更新到它。 */
 let shown: HTMLElement | null = null;
 
 /** `row` 是搜尋選到的項目；在群組裡的話，先把群組展開。 */
 export async function packsPage(content: HTMLElement, row?: string) {
-  if (draft) {
-    content.replaceChildren(draft);
-    return;
-  }
   const packs = await api.packs();
   const holder = packs.groups.find((group) => group.packs.some((pack) => packRowId(pack) === row));
   if (holder) expanded.add(groupRowId(holder));
   draw(content, packs);
 }
 
-function draw(content: HTMLElement, { groups, packs }: Packs) {
+/** 原本的按鈕跟著那一列不見了，焦點改放到「選擇檔案」。 */
+const focusImport = () => document.getElementById(`row-${importRow.id}`)?.querySelector("button")?.focus();
+
+function draw(content: HTMLElement, { groups, packs, otherImes }: Packs) {
   const apply = (changed: Changed) => {
     if (changed.warning) toast(changed.warning);
     // 使用者可能已經切到別頁。
@@ -59,39 +59,31 @@ function draw(content: HTMLElement, { groups, packs }: Packs) {
     draw(content, changed);
     if (key) content.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus();
   };
-  const confirm = (preview: Preview, reviewing: boolean) => {
-    const finish = () => {
-      const shown = draft?.isConnected;
-      draft = null;
-      return shown;
-    };
-    draft = confirmView(preview, {
-      reviewing,
-      done: (changed) => {
-        toast(changed.warning ?? (reviewing ? `已更新「${preview.title}」的注音` : `已匯入 ${count(preview.words)} 個詞，現在就能打`));
-        if (finish()) draw(content, changed);
-      },
-      cancelled: () => {
-        if (finish()) void attempt(() => packsPage(content));
-      },
-      replaced: (next) => confirm(next, reviewing),
-    });
-    if (location.hash === "#lexicon") {
-      content.replaceChildren(draft);
-      content.scrollTop = 0;
-      draft.querySelector("h1")?.focus();
-    }
+  const importer = (label: string, send: () => Promise<Imported | null>, attributes: Record<string, string> = {}) => {
+    const start = button(label, () => {
+      start.disabled = true;
+      void attempt(async () => {
+        const done = await send();
+        if (!done) return;
+        apply(done);
+        focusImport();
+        if (done.warning) return;
+        const left = done.leftOut > 0 ? `，另外 ${count(done.leftOut)} 個沒辦法匯入` : "";
+        toast(`已匯入 ${count(done.words)} 個詞${left}`, {
+          label: "復原",
+          run: () => void attempt(async () => apply(await api.removePack(done.id))),
+        });
+      }).finally(() => {
+        start.disabled = false;
+      });
+    }, attributes);
+    return start;
   };
-
-  const choose = button("選擇檔案", () => {
-    choose.disabled = true;
-    void attempt(async () => {
-      const preview = await api.chooseImport();
-      if (preview) confirm(preview, false);
-    }).finally(() => {
-      choose.disabled = false;
-    });
-  }, { class: "btn primary" });
+  const imeCard = (ime: string) => {
+    const { id, icon, title, description } = imeRow(ime);
+    const start = importer("匯入", () => api.importOtherIme(ime), { "aria-label": `匯入${ime}的詞庫` });
+    return h("div", { class: "card", id: `row-${id}` }, head(icon, title, description, start));
+  };
 
   const section = h(
     "section",
@@ -111,12 +103,14 @@ function draw(content: HTMLElement, { groups, packs }: Packs) {
     groups.length > 0 && h("h3", {}, "官方提供"),
     ...groups.map((group) => groupCard(group, apply)),
     packs.length > 0 && h("h3", {}, "已匯入"),
-    ...packs.map((pack) => packCard(pack, apply, (preview) => confirm(preview, true))),
+    ...packs.map((pack) => packCard(pack, apply)),
     h(
       "div",
       { class: "card", id: `row-${importRow.id}` },
-      head(importRow.icon, importRow.title, importRow.description, choose),
+      head(importRow.icon, importRow.title, importRow.description, importer("選擇檔案", api.chooseImport, { class: "btn primary" })),
     ),
+    otherImes.length > 0 && h("h3", {}, "從其他輸入法匯入"),
+    ...otherImes.map(imeCard),
     h("p", { class: "note" }, "匯入的主題詞庫只存在這台電腦。開著的時候，裡面的詞不會搶走更常用的同音詞。"),
   );
   shown = section;
@@ -230,26 +224,16 @@ function groupCard(group: Group, apply: (c: Changed) => void): HTMLElement {
   return card;
 }
 
-function packCard(pack: Pack, apply: (c: Changed) => void, confirm: (p: Preview) => void): HTMLElement {
+function packCard(pack: Pack, apply: (c: Changed) => void): HTMLElement {
   const remove = async () => {
     const { wasEnabled, ...changed } = await api.removePack(pack.id);
     apply(changed);
-    document.getElementById("row-import")?.querySelector("button")?.focus();
+    focusImport();
     toast(`已移除「${pack.name}」`, {
       label: "復原",
       run: () => void attempt(async () => apply(await api.restorePack(pack.id, wasEnabled))),
     });
   };
-  const review = button("重新確認注音", () => {
-    review.disabled = true;
-    void attempt(async () => {
-      const preview = await api.reviewPack(pack.id);
-      if (preview) confirm(preview);
-      else toast(`「${pack.name}」裡沒有需要確認的注音`);
-    }).finally(() => {
-      review.disabled = false;
-    });
-  });
   const fields: [string, string][] = pack.error
     ? [["讀不進來", pack.error]]
     : [
@@ -266,7 +250,6 @@ function packCard(pack: Pack, apply: (c: Changed) => void, confirm: (p: Preview)
       "div",
       { class: "actions" },
       button("開啟檔案", () => attempt(() => api.open({ kind: "pack", id: pack.id }))),
-      !pack.error && review,
       button("移除", () => attempt(remove), { class: "btn danger" }),
     ),
   );

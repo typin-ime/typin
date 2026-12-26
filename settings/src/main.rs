@@ -43,8 +43,6 @@ struct App {
     quick_phrases: QuickPhraseFile,
     glyphs: GlyphFile,
     g2p: OnceLock<G2p>,
-    /// 正在確認注音的匯入。
-    draft: Mutex<Option<import::Draft>>,
     /// 學習紀錄頁最近一次單筆操作的復原資料。
     learned_undo: Mutex<Option<learned::Undo>>,
     /// 改主題詞庫、學習紀錄（含通知引擎）、快速片語、字形偏好或快捷鍵，一次只做一件；指令在不同執行緒上跑，同時改會互相蓋掉。
@@ -87,7 +85,6 @@ impl App {
             quick_phrases,
             glyphs,
             g2p: OnceLock::new(),
-            draft: Mutex::default(),
             learned_undo: Mutex::default(),
             changing: Mutex::default(),
             changing_icon: Mutex::default(),
@@ -449,10 +446,7 @@ fn main() {
             learned::undo_learned,
             learned::forget_all_learned,
             import::choose_import,
-            import::choose_column,
-            import::review_pack,
-            import::confirm_readings,
-            import::discard_draft,
+            import::import_other_ime,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the settings window");

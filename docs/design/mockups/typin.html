@@ -361,25 +361,15 @@ const groupPanel = (on) => panel(`<div class="top"><h4>依類型</h4>${btn("全�
   <p class="t2 overlap">同一個詞可能在好幾個小詞庫裡，關掉其中一個，詞不一定會消失。</p>
   <dl>${[["詞數", "21,502"], ["版本", "2026-12-25"], ["來源", "Wikidata（CC0 1.0）、中文維基百科（CC BY-SA 4.0）、OpenCC ver.1.4.2（Apache-2.0）"], ["授權", "CC BY-SA 4.0"]].map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join("")}</dl>`);
 const some = '<label class="switch"><span>已開 3 個，共 38 個</span><input type="checkbox" role="switch" checked></label>';
-const lexicon = (open) => `<h1>詞庫</h1>${card("e8a5", "自訂詞", "你自己加的詞", btn("開啟檔案"))}
+const lexicon = (open, extra = "") => `<h1>詞庫</h1>${card("e8a5", "自訂詞", "你自己加的詞", btn("開啟檔案"))}
   <h2>主題詞庫</h2><h3>官方提供</h3>
   ${card("e8f2", "流行語", samples("傻眼", "母湯", "已讀不回", "暈船", "踩雷"), sw(true) + chev(false))}
   ${card("e7fc", "動漫與遊戲", samples("鬼滅之刃", "炭治郎", "阿姆羅", "皮卡丘", "林克"), some + chev(open), open ? groupPanel(["寶可夢", "航海王", "進擊的巨人"]) : "")}
   ${card("e707", "台灣地名與路名", samples("福興路", "漁港路", "茄苳路", "員集路", "北勢里"), sw(false) + chev(false))}
   <h3>已匯入</h3>
   ${card("e8a5", "我的動漫清單", samples("重雲", "行秋", "長門", "薙切繪里奈", "和泉紗霧"), sw(true) + chev(false))}
-  ${card("e8b5", "匯入主題詞庫", "把自己的詞彙清單做成主題詞庫", btn("選擇檔案", { cls: "primary" }))}
+  ${card("e8b5", "匯入主題詞庫", "你的詞彙清單，或其他輸入法的詞庫檔", btn("選擇檔案", { cls: "primary" }))}${extra}
   <p class="note">匯入的主題詞庫只存在這台電腦。開著的時候，裡面的詞不會搶走更常用的同音詞。</p>`;
-
-const choice = (word, options) => `<div class="row"><div class="wd">${word}<span class="tag">破音字</span></div><div class="choices"><div class="chips">${options.map((o, i) =>
-  `<label class="chip"><input type="radio" name="${word}" ${i ? "" : "checked"}><span>${o.replace(/\[(.+?)\]/, '<span class="hl">$1</span>')}</span></label>`).join("")}</div></div></div>`;
-const confirmPage = `<h1>確認注音</h1><p class="sub">我的動漫清單</p>
-  <div class="sums">${[[312, "個詞"], [294, "個已自動標好"], [18, "個請你看一下"]].map(([n, t], i) => `<div class="card ${i === 2 ? "todo" : ""}"><span class="big">${n}</span><span class="t2">${t}</span></div>`).join("")}</div>
-  <div class="list"><div class="row th"><span>詞</span><span>讀音（底線是有疑問的字）</span></div>
-  ${choice("重雲", ["[ㄔㄨㄥˊ] ㄩㄣˊ", "[ㄓㄨㄥˋ] ㄩㄣˊ"])}${choice("行秋", ["[ㄒㄧㄥˊ] ㄑㄧㄡ", "[ㄏㄤˊ] ㄑㄧㄡ"])}${choice("長門", ["[ㄔㄤˊ] ㄇㄣˊ", "[ㄓㄤˇ] ㄇㄣˊ"])}
-  <div class="row"><div class="wd">薙切繪里奈<span class="tag">罕用字</span></div><div class="chips"><input class="input zhuyin" value="ㄊㄧˋ ㄑㄧㄝ ㄏㄨㄟˋ ㄌㄧˇ ㄋㄞˋ"><span class="hint">「薙」沒有把握，可以直接改</span></div></div>
-  ${choice("和泉紗霧", ["[ㄏㄜˊ] ㄑㄩㄢˊ ㄕㄚ ㄨˋ", "[ㄏㄜˋ] ㄑㄩㄢˊ ㄕㄚ ㄨˋ"])}</div>
-  <div class="foot"><div class="left"><details><summary>3 個不會匯入</summary></details></div>${btn("取消")}${btn("匯入 312 個詞", { cls: "primary" })}</div>`;
 
 const updates = `<h1>更新</h1>
   <div class="card"><div class="head status">${I("e72e")}<div class="tx"><div class="t1">輸入法現在完全不連網</div><div class="t2">打開下面的開關後，才會下載新詞、新主題詞庫與新模型</div></div></div></div>
@@ -397,10 +387,10 @@ const notice = dialog("", `<h1>基礎詞庫的授權與出處</h1><p id="notice-
 本檔由上述資料衍生，同樣以 LGPL-2.1 釋出。
 輸入法在執行時才載入這個檔案，你可以把它換成自己修改的版本。</pre>`,
   btn("複製全文", { icon: "e8c8" }) + '<button class="btn primary" autofocus>關閉</button>');
-const other = (name, words, on) => `<label style="min-height:3.5rem"><input type="checkbox" ${on ? "checked" : ""}><span><span class="t1">${name}</span><span class="t2" style="display:block">${words}</span></span></label>`;
-const migrate = dialog("confirm", `<h1>從其他輸入法匯入</h1><p class="detail">在這台電腦上找到這些使用者詞庫：</p><div class="checks" style="display:block;margin-top:.5rem">${other("新酷音", "佳樹　版本號　共 1,284 個詞", true)}${other("微軟注音", "信義路　拍拚　共 96 個詞", false)}</div><p class="detail"><button class="link">從檔案匯入…</button>（小麥注音、威注音或找不到的詞庫）</p>`,
-  btn("取消") + btn("匯入 1,284 個詞", { cls: "primary" }));
-const toastBar = '<div id="toast"><div class="toast"><span>已忘記「版本」</span><button class="link">復原</button></div></div>';
+const otherImes = `<h3>從其他輸入法匯入</h3>
+  ${card("e765", "新酷音", "在這台電腦上找到", btn("匯入"))}
+  ${card("e765", "微軟注音", "在這台電腦上找到", btn("匯入"))}`;
+const toastBar = (text) => `<div id="toast"><div class="toast"><span>${text}</span><button class="link">復原</button></div></div>`;
 
 const extra = `.pick{position:relative}.pick .val,.pick li{display:flex;align-items:center;gap:.5rem;min-height:2rem}
 .pick .val{width:13rem;padding:.25rem .625rem .25rem .75rem;border:1px solid var(--card-stroke);border-bottom-color:var(--ctl-stroke);border-radius:4px;background:var(--input-bg)}
@@ -441,11 +431,11 @@ settings("set", "3c", "忘記全部：確認", "唯一不能復原的動作，�
 settings("set", "3d", "詞庫", "每一包直接看得到五個詞。只開了一部分的群組，用文字寫開了幾個。流行語還沒做。", { page: "詞庫", h: 800 }, lexicon(false));
 settings("set", "3o", "詞庫群組　展開", "先依類型，再依作品，每個小詞庫都能單獨開關。版本、來源、授權只寫一次。", { page: "詞庫", h: 2130 }, lexicon(true));
 settings("set", "3p", "詞庫群組　窄視窗", "小詞庫改成一欄。", { page: "詞庫", w: 520, h: 3320 }, lexicon(true));
-settings("set", "3e", "匯入：確認注音", "只列出需要看的詞，而且都選好最可能的讀音，不看也能直接匯入。", { page: "詞庫" }, confirmPage);
-settings("set", "3f", "從其他輸入法匯入", "自動找出電腦裡的詞庫，列出幾個詞與數量。讀音有疑問的詞接著到 3e 確認。", { page: "學習紀錄", todo: true, after: migrate }, learned(false));
+settings("set", "3e", "匯入之後", "選好檔案就匯入完成，沒有中間步驟。底部的提示可以復原。", { page: "詞庫", h: 800, after: toastBar("已匯入 5 個詞") }, lexicon(false));
+settings("set", "3f", "從其他輸入法匯入", "這台電腦上有別的輸入法的詞庫時才出現。按「匯入」就完成，那一列跟著消失。", { page: "詞庫", h: 940 }, lexicon(false, otherImes));
 settings("set", "3g", "特殊輸入", "捲到這一區，展開快速片語與字形偏好。", { h: 1110 }, `<h1>輸入</h1>${special(true)}`);
 settings("set", "3h", "更新", "預設關閉。第一張卡片回答「它會不會連網」。", { page: "更新", h: 420, todo: true, updater: true }, updates);
-settings("set", "3i", "不再優先　深色", "列尾的兩個按鈕是「復原」與「完全不出現」。底部是忘記一筆之後的提示。", { page: "學習紀錄", dark: true, after: toastBar }, learned(true));
+settings("set", "3i", "不再優先　深色", "列尾的兩個按鈕是「復原」與「完全不出現」。底部是忘記一筆之後的提示。", { page: "學習紀錄", dark: true, after: toastBar("已忘記「版本」") }, learned(true));
 settings("set", "3j", "改快捷鍵", "每個功能四到五個選擇，怎麼搭配都不會互相撞到；第一個是預設。不能改的鍵列在「其他按鍵」，只有鍵帽、沒有按鈕。", { h: 790 }, `<h1>輸入</h1>${shortcuts(true)}`);
 settings("set", "3k", "關於", "隱私寫成兩句白話，不是法律文字。", { page: "關於", h: 820 }, about(false));
 settings("set", "3l", "授權全文", "照資料檔附的 NOTICE 原文顯示，不改寫。<kbd>Esc</kbd> 關閉後，焦點回到原本的「檢視」。", { page: "關於", after: notice }, about(false));

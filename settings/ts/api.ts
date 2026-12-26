@@ -77,39 +77,19 @@ export interface Packs {
   groups: Group[];
   /** 不屬於群組的。 */
   packs: Pack[];
+  /** 這台電腦上有使用者詞庫、還沒匯入過的其他輸入法。 */
+  otherImes: string[];
 }
 
 export interface Changed extends Packs {
   warning: string | null;
 }
 
-export interface Doubt {
-  index: number;
-  rare: boolean;
-  /** 可能的讀音，目前採用的排第一。 */
-  readings: string[];
-}
-
-export interface PendingWord {
-  text: string;
-  syllables: string[];
-  doubts: Doubt[];
-}
-
-export interface Preview {
-  title: string;
+export interface Imported extends Changed {
+  id: string;
   words: number;
-  columns: string[];
-  column: number;
-  header: boolean;
-  pending: PendingWord[];
-  unreadable: [word: string, chars: string][];
-  skipped: string[];
-}
-
-export interface ConfirmError {
-  message: string;
-  index: number | null;
+  /** 沒辦法匯入的詞有幾個。 */
+  leftOut: number;
 }
 
 export interface About {
@@ -198,11 +178,8 @@ export const api = {
   enableWholeGroup: (group: string) => invoke<Changed>("enable_whole_group", { group }),
   removePack: (id: string) => invoke<Changed & { wasEnabled: boolean }>("remove_pack", { id }),
   restorePack: (id: string, enabled: boolean) => invoke<Changed>("restore_pack", { id, enabled }),
-  chooseImport: () => invoke<Preview | null>("choose_import"),
-  chooseColumn: (column: number, header: boolean) => invoke<Preview>("choose_column", { column, header }),
-  reviewPack: (id: string) => invoke<Preview | null>("review_pack", { id }),
-  confirmReadings: (readings: string[]) => invoke<Changed>("confirm_readings", { readings }),
-  discardDraft: () => invoke<void>("discard_draft"),
+  chooseImport: () => invoke<Imported | null>("choose_import"),
+  importOtherIme: (ime: string) => invoke<Imported>("import_other_ime", { ime }),
   learned: () => invoke<LearnedView>("learned"),
   forgetLearned: (reading: string, word: string) => invoke<LearnedChanged>("forget_learned", { reading, word }),
   restoreRejected: (reading: string, word: string) => invoke<LearnedChanged>("restore_rejected", { reading, word }),

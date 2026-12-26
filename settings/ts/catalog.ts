@@ -145,7 +145,7 @@ export const importRow: Row = {
   id: "import",
   icon: 0xe8b5,
   title: "匯入主題詞庫",
-  description: "把自己的詞彙清單做成主題詞庫",
+  description: "你的詞彙清單，或其他輸入法的詞庫檔",
 };
 
 /** 學習紀錄頁最底下那一列；那一頁和搜尋都用這裡的字。 */

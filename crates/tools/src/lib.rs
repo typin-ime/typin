@@ -13,6 +13,7 @@ pub mod libchewing;
 pub mod marks;
 pub mod official_pack;
 pub mod opencc;
+pub mod other_ime;
 pub mod places;
 pub mod recfile;
 pub mod review;

@@ -1,6 +1,6 @@
 //! 個人匯入：把任何詞清單（文字檔或 CSV）轉成個人主題詞庫（ADR 0012）。
 //!
-//! 注音由 [`G2p`] 自動標好；只有破音字與罕用字列出來請使用者確認。查不到讀音的詞
+//! 注音由 [`G2p`] 自動標好；破音字的每種念法都收，不必確認。查不到讀音的詞
 //! 無法收進主題詞庫，和略過的詞一起回報，不會默默消失。
 //!
 //! 文字檔以空白與標點分隔成詞；`詞彙 音節1 音節2 ...` 這種使用者詞庫格式的行直接採用
@@ -45,14 +45,51 @@ pub struct Import {
 }
 
 impl Import {
-    /// 使用者確認了第 `index` 個待確認的詞該怎麼念。
-    pub fn set_reading(&mut self, index: usize, syllables: Vec<Syllable>) {
-        let pending = &mut self.pending[index];
-        self.data.remove_added(&pending.syllables, &pending.text);
-        self.data
-            .insert_added(syllables.clone(), pending.text.clone());
-        pending.syllables = syllables;
+    /// 沒有人可以問時，破音字的每種念法都收，照哪個音打都打得出來。
+    /// 只有破音字的詞因此不必再確認；`pending` 留下含罕用字的。
+    pub fn accept_every_reading(&mut self) {
+        for word in &self.pending {
+            for syllables in readings(word) {
+                self.data.insert_added(syllables, word.text.clone());
+            }
+        }
+        self.pending
+            .retain(|p| p.doubts.iter().any(|d| d.reason == Reason::Rare));
     }
+}
+
+/// 一個詞最多收幾種念法。
+const MAX_READINGS: usize = 16;
+
+/// 這個詞可能的念法：採用的排第一，和它差越少字的越前面。
+fn readings(word: &Pending) -> Vec<Vec<Syllable>> {
+    // 每一種念法，以及下一個可以換的疑問字；後面的只換更後面的字，才不會重複。
+    let mut found = vec![(word.syllables.clone(), 0)];
+    let mut next = 0;
+    while let Some((syllables, from)) = found.get(next).cloned() {
+        next += 1;
+        for (i, doubt) in word.doubts.iter().enumerate().skip(from) {
+            for &reading in &doubt.readings {
+                if reading == word.syllables[doubt.index] {
+                    continue;
+                }
+                if found.len() == MAX_READINGS {
+                    return found.into_iter().map(|(s, _)| s).collect();
+                }
+                let mut other = syllables.clone();
+                other[doubt.index] = reading;
+                found.push((other, i + 1));
+            }
+        }
+    }
+    found.into_iter().map(|(s, _)| s).collect()
+}
+
+/// 主題詞庫裡的詞，依注音排序；有好幾種念法的只算一次。
+pub fn distinct_words(data: &UserDictData) -> Vec<&str> {
+    let mut seen = HashSet::new();
+    let words = data.added().values().flatten().map(String::as_str);
+    words.filter(|w| seen.insert(*w)).collect()
 }
 
 /// 主題詞庫的 id 就是檔名：Windows 檔名不能用的字元換成底線。沒有剩下任何字時是空字串。
@@ -124,66 +161,6 @@ pub fn delimiter(input: &Path) -> Option<char> {
         _ => None,
     }
 }
-
-/// 重新檢查現有的主題詞庫：讀音沒有把握的詞，以目前寫在檔案裡的讀音為準。
-pub fn review(g2p: &G2p, data: &UserDictData) -> Vec<Pending> {
-    let mut pending = Vec::new();
-    for (syllables, words) in data.added() {
-        for text in words {
-            let Some((_, mut doubts)) = g2p.annotate(text) else {
-                continue;
-            };
-            if doubts.is_empty() || syllables.len() != text.chars().count() {
-                continue;
-            }
-            for d in &mut doubts {
-                let current = syllables[d.index];
-                d.readings.retain(|&r| r != current);
-                d.readings.insert(0, current);
-            }
-            pending.push(Pending {
-                text: text.clone(),
-                syllables: syllables.clone(),
-                doubts,
-            });
-        }
-    }
-    pending
-}
-
-/// 一個詞改了讀音。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Correction {
-    pub text: String,
-    pub from: Vec<Syllable>,
-    pub to: Vec<Syllable>,
-}
-
-/// 把更正寫進主題詞庫檔的內容，並拿掉「待確認」註解；其他行原樣保留，包括使用者自己的註解。
-pub fn apply_corrections(file: &str, corrections: &[Correction]) -> String {
-    let mut out = String::with_capacity(file.len());
-    for line in file.lines() {
-        if line.starts_with(PENDING_PREFIX) {
-            continue;
-        }
-        let correction = with_reading(line).and_then(|word| {
-            corrections
-                .iter()
-                .find(|c| c.text == word.text && Some(&c.from) == word.reading.as_ref())
-        });
-        match correction {
-            Some(c) => {
-                let _ = write!(out, "{} {}", c.text, join(&c.to, " "));
-            }
-            None => out.push_str(line),
-        }
-        out.push('\n');
-    }
-    out
-}
-
-/// 還沒確認的詞在主題詞庫檔裡的註解開頭。
-const PENDING_PREFIX: &str = "# 待確認：";
 
 /// 把檔案內容解成文字：UTF-8（可有 BOM），或有 BOM 的 UTF-16（記事本的「Unicode」）。
 pub fn decode(bytes: &[u8]) -> Result<String, String> {
@@ -268,7 +245,7 @@ const HEADERS: [&str; 11] = [
     "備註",
 ];
 
-/// 讀 CSV（或以 Tab 分隔）的一欄。`column` 是標題列的欄名或第幾欄（1 起算），省略時是第一欄；
+/// 讀 CSV（或以 Tab 分隔）的一欄。`column` 是標題列的欄名或第幾欄（1 起算），省略時用猜的；
 /// 用欄名指定時第一列視為標題，不匯入。
 /// 儲存格也可以寫成 `詞彙 音節1 音節2 ...`，直接採用寫好的讀音。
 pub fn read_csv(
@@ -278,7 +255,7 @@ pub fn read_csv(
 ) -> Result<Vec<SourceWord>, String> {
     let rows = parse_csv(text, delimiter);
     let (index, header) = match column {
-        None => (0, has_known_header(&rows)),
+        None => (likely_column(&rows), has_known_header(&rows)),
         Some(c) => {
             let header = rows.first().map_or(&[][..], Vec::as_slice);
             match (header.iter().position(|h| h.trim() == c), c.parse()) {
@@ -296,19 +273,8 @@ pub fn read_csv(
     Ok(column_words(&rows, index, header))
 }
 
-/// 讀 CSV 的第 `index` 欄（0 起算）；`header` 是第一列是不是欄名，欄名不匯入。
-pub fn read_csv_column(text: &str, delimiter: char, index: usize, header: bool) -> Vec<SourceWord> {
-    column_words(&parse_csv(text, delimiter), index, header)
-}
-
-/// 第一列的每一格，讓使用者選要匯入哪一欄。
-pub fn first_row(text: &str, delimiter: char) -> Vec<String> {
-    parse_csv(text, delimiter).swap_remove(0)
-}
-
 /// 猜使用者要匯入哪一欄（0 起算）：整格剛好是一個詞、又不重複的內容最多的那一欄。
-pub fn likely_column(text: &str, delimiter: char) -> usize {
-    let rows = parse_csv(text, delimiter);
+fn likely_column(rows: &[Vec<String>]) -> usize {
     let words = |column: usize| {
         let cells = rows.iter().filter_map(|row| row.get(column));
         let words = cells.map(|c| c.trim()).filter(|c| match with_reading(c) {
@@ -330,6 +296,7 @@ fn has_known_header(rows: &[Vec<String>]) -> bool {
         .is_some_and(|row| row.iter().any(|c| HEADERS.contains(&c.trim())))
 }
 
+/// 第 `index` 欄（0 起算）的詞；`header` 是第一列是不是欄名，欄名不匯入。
 fn column_words(rows: &[Vec<String>], index: usize, header: bool) -> Vec<SourceWord> {
     let mut words = Vec::new();
     for row in rows.iter().skip(usize::from(header)) {
@@ -415,15 +382,17 @@ pub fn import(g2p: &G2p, source: &[SourceWord]) -> Import {
     out
 }
 
-/// 給人看的匯入結果：請使用者確認的詞、查不到讀音的詞與略過的詞。
+/// 給人看的匯入結果：含罕用字的詞、查不到讀音的詞與略過的詞。
 pub fn report(import: &Import) -> String {
     let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "匯入 {} 個詞，其中 {} 個請確認注音",
-        import.words,
-        import.pending.len()
-    );
+    let _ = writeln!(out, "匯入 {} 個詞", distinct_words(&import.data).len());
+    if !import.pending.is_empty() {
+        let _ = writeln!(
+            out,
+            "其中 {} 個有罕用字，注音可能不對",
+            import.pending.len()
+        );
+    }
     for p in &import.pending {
         let _ = writeln!(out, "  {}", describe(p));
     }
@@ -454,8 +423,22 @@ pub fn report(import: &Import) -> String {
 pub fn pending_comments(pending: &[Pending]) -> String {
     pending
         .iter()
-        .map(|p| format!("{PENDING_PREFIX}{}\n", describe(p)))
+        .map(|p| format!("# 待確認：{}\n", describe(p)))
         .collect()
+}
+
+/// 附在個人匯入的檔案最後：注音可能不對的詞，以及沒有匯入的詞。
+pub fn import_comments(import: &Import) -> String {
+    let mut out = pending_comments(&import.pending);
+    for (text, chars) in &import.unreadable {
+        let _ = writeln!(out, "# 沒有匯入：{text}  查不到「{chars}」的讀音");
+    }
+    for text in &import.skipped {
+        // 其他輸入法的詞裡什麼字都可能有，換行會變成壞掉的一行。
+        let text = text.replace(char::is_control, " ");
+        let _ = writeln!(out, "# 沒有匯入：{text}");
+    }
+    out
 }
 
 /// `詞  採用的讀音  哪個字有疑問、可能的讀音`。

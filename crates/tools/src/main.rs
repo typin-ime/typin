@@ -2,7 +2,8 @@
 
 use ime_learn::{PackStore, PhrasePack, default_user_dict_path, packs_dir_beside};
 use ime_tools::{
-    autogold, context, emoji, g2p::G2p, import_pack, libchewing, official_pack, places, review,
+    autogold, context, emoji, g2p::G2p, import_pack, libchewing, official_pack, other_ime, places,
+    review,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -19,7 +20,7 @@ const USAGE: &str = "usage:
   ime-tools build-pack [--source <來源快照資料夾>] [--name <群組名稱>] [--parts <小詞庫清單>] [--dict <基礎詞庫檔>] [--out <輸出資料夾>]
   ime-tools build-places [--source <來源快照資料夾>] [--dict <基礎詞庫檔>] [--out <輸出資料夾>]
   ime-tools build-emoji [--source <zh_Hant.xml 與 emoji-test.txt 所在資料夾>] [--cldr <CLDR 版本>] [--out <表情資料檔>]
-  ime-tools import-pack --input <文字檔、CSV 或 TSV> [--name <名稱>] [--column <欄名或第幾欄>] [--version <版本>] [--source <來源>] [--license <授權>] [--dict <基礎詞庫檔>] [--dir <主題詞庫資料夾>]
+  ime-tools import-pack --input <文字檔、CSV、TSV 或其他輸入法的使用者詞庫> [--name <名稱>] [--column <欄名或第幾欄>] [--version <版本>] [--source <來源>] [--license <授權>] [--dict <基礎詞庫檔>] [--dir <主題詞庫資料夾>]
   ime-tools install-packs --from <一個群組的資料夾> [--dir <主題詞庫資料夾>]
   ime-tools packs [--dir <主題詞庫資料夾>]
   ime-tools enable-pack --name <主題詞庫> [--dir <主題詞庫資料夾>]
@@ -519,18 +520,29 @@ fn import_personal_pack(args: &[String]) -> Result<(), Error> {
         .into());
     }
 
-    let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
-    let text = import_pack::decode(&bytes).map_err(|e| format!("{}: {e}", input.display()))?;
-    let column = Some(f["column"].as_str()).filter(|c| !c.is_empty());
-    let source = match import_pack::delimiter(input) {
-        Some(delimiter) => import_pack::read_csv(&text, delimiter, column)?,
-        None if column.is_some() => return Err("--column 只能用在 .csv 或 .tsv".into()),
-        None => import_pack::read_text(&text),
-    };
-
     let dict_bytes = std::fs::read(&f["dict"]).map_err(|e| format!("{}: {e}", f["dict"]))?;
     let g2p = G2p::from_base(&ime_core::BaseDict::from_bytes(&dict_bytes)?);
-    let import = import_pack::import(&g2p, &source);
+
+    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", input.display());
+    let source = if let Some(mut found) = other_ime::read(input).map_err(|e| failed(&e))? {
+        let known = found.keep_new(&g2p);
+        println!("{}的使用者詞庫", found.ime.name());
+        if known > 0 {
+            println!("{known} 個詞本來就打得出來，不用匯入");
+        }
+        found.words
+    } else {
+        let bytes = std::fs::read(input).map_err(|e| failed(&e))?;
+        let text = import_pack::decode(&bytes).map_err(|e| failed(&e))?;
+        let column = Some(f["column"].as_str()).filter(|c| !c.is_empty());
+        match import_pack::delimiter(input) {
+            Some(delimiter) => import_pack::read_csv(&text, delimiter, column)?,
+            None if column.is_some() => return Err("--column 只能用在 .csv 或 .tsv".into()),
+            None => import_pack::read_text(&text),
+        }
+    };
+    let mut import = import_pack::import(&g2p, &source);
+    import.accept_every_reading();
     print!("{}", import_pack::report(&import));
     if import.words == 0 {
         return Err("沒有可以匯入的詞".into());
@@ -546,11 +558,11 @@ fn import_personal_pack(args: &[String]) -> Result<(), Error> {
             field.clone_from(value);
         }
     }
-    let comments = import_pack::pending_comments(&import.pending);
+    let comments = import_pack::import_comments(&import);
     import_pack::save(&store, meta, import.data, &comments)?;
     println!("主題詞庫     {}（已開啟）", path.display());
-    if !import.pending.is_empty() {
-        println!("要更正注音，直接編輯這個檔案；待確認的詞也列在檔案最後");
+    if !comments.is_empty() {
+        println!("要更正注音，直接編輯這個檔案；上面列出的詞也寫在檔案最後");
     }
     Ok(())
 }
@@ -565,8 +577,10 @@ fn list_packs(args: &[String]) -> Result<(), Error> {
         println!("[{}] {}", if entry.enabled { "開" } else { "關" }, entry.id);
         match entry.pack {
             Ok(pack) => {
-                let words: usize = pack.data.added().values().map(Vec::len).sum();
-                println!("     {words} 個詞");
+                println!(
+                    "     {} 個詞",
+                    import_pack::distinct_words(&pack.data).len()
+                );
                 for (label, value) in pack.meta.fields() {
                     let value = if value.is_empty() {
                         "（沒有寫）"

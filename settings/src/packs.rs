@@ -1,8 +1,11 @@
 //! 主題詞庫的列出、開關、移除與復原。
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use ime_learn::{PackEntry, PackStore};
+use ime_tools::import_pack::{self, personal_meta};
+use ime_tools::other_ime::{self, Found};
 use serde::Serialize;
 use tauri::State;
 
@@ -44,12 +47,12 @@ impl From<PackEntry> for Pack {
         };
         match entry.pack {
             Ok(p) => {
-                let words: Vec<&String> = p.data.added().values().flatten().collect();
+                let words = import_pack::distinct_words(&p.data);
                 pack.words = words.len();
                 // 詞依注音排序，平均取才不會五個都是ㄅ開頭。
                 let step = (words.len() / SAMPLES).max(1);
                 let samples = words.into_iter().step_by(step).take(SAMPLES);
-                pack.samples = samples.cloned().collect();
+                pack.samples = samples.map(str::to_owned).collect();
                 if !p.meta.samples.is_empty() {
                     let chosen = p.meta.samples.split_whitespace();
                     pack.samples = chosen.map(str::to_owned).collect();
@@ -118,6 +121,30 @@ pub struct Packs {
     groups: Vec<Group>,
     /// 不屬於群組的。
     packs: Vec<Pack>,
+    /// 這台電腦上有使用者詞庫、還沒匯入過的其他輸入法。
+    other_imes: Vec<&'static str>,
+}
+
+/// 這台電腦上其他輸入法的使用者詞庫。
+pub fn installed_imes() -> Vec<Found> {
+    let folder = |name| std::env::var_os(name).unwrap_or_default();
+    let (roaming, home) = (folder("APPDATA"), folder("USERPROFILE"));
+    if roaming.is_empty() || home.is_empty() {
+        return Vec::new();
+    }
+    other_ime::find(Path::new(&roaming), Path::new(&home))
+}
+
+/// 還沒匯入過的輸入法名稱，不重複。匯入過的主題詞庫移除之後會再出現。
+fn not_imported(found: &[Found], packs: &[Pack]) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    for name in found.iter().map(|f| f.ime.name()) {
+        let source = personal_meta(name, Path::new(name)).source;
+        if !names.contains(&name) && packs.iter().all(|p| p.source != source) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// 改動之後的清單，以及存好了但沒有立刻生效時要說的話。
@@ -162,6 +189,7 @@ fn list(store: &PackStore) -> Packs {
     }
     Packs {
         groups: groups.into_iter().map(|(n, e)| Group::new(n, e)).collect(),
+        other_imes: not_imported(&installed_imes(), &packs),
         packs,
     }
 }
@@ -234,6 +262,7 @@ pub fn restore_pack(app: State<App>, id: String, enabled: bool) -> Result<Change
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ime_tools::other_ime::Ime;
 
     #[test]
     fn small_packs_are_listed_under_their_group_in_order() {
@@ -251,7 +280,7 @@ mod tests {
         store.write("b", &small("鋼彈", 2, &more)).unwrap();
         store.write("mine", banben).unwrap();
         store.write("broken", "壞掉的一行\n").unwrap();
-        let Packs { groups, packs } = list(&store);
+        let Packs { groups, packs, .. } = list(&store);
         std::fs::remove_dir_all(&dir).unwrap();
 
         let ids: Vec<&str> = packs.iter().map(|p| p.id.as_str()).collect();
@@ -264,6 +293,27 @@ mod tests {
         assert_eq!(names, ["鋼彈", "航海王"], "照順序的數字，不是文字");
         assert_eq!(group.samples, ["鋼彈甲", "航海王甲"]);
         assert_eq!((group.words, group.source.as_str()), (2, "Wikidata"));
+    }
+
+    #[test]
+    fn an_input_method_is_offered_until_it_is_imported() {
+        let found = |ime: Ime| Found {
+            ime,
+            path: "user.dat".into(),
+        };
+        let found = [Ime::Chewing, Ime::Chewing, Ime::Microsoft].map(found);
+        assert_eq!(not_imported(&found, &[]), ["新酷音", "微軟注音"]);
+
+        let pack = ime_learn::PhrasePack {
+            meta: personal_meta("新酷音", Path::new("新酷音")),
+            data: Default::default(),
+        };
+        let imported = Pack::from(PackEntry {
+            id: "新酷音".into(),
+            enabled: false,
+            pack: Ok(pack.into()),
+        });
+        assert_eq!(not_imported(&found, &[imported]), ["微軟注音"]);
     }
 
     #[test]

@@ -3,10 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use ime_core::{BaseDict, DictBuilder, Syllable, Variant};
-use ime_learn::{PackStore, PhrasePack};
-use ime_tools::g2p::G2p;
-use ime_tools::import_pack::{self, Correction};
+use ime_core::{DictBuilder, Syllable, Variant};
+use ime_learn::PackStore;
+use ime_tools::import_pack;
 
 fn syl(s: &str) -> Vec<Syllable> {
     s.split_whitespace().map(|x| x.parse().unwrap()).collect()
@@ -89,7 +88,7 @@ impl Drop for Env {
 }
 
 #[test]
-fn word_list_becomes_an_enabled_pack_and_only_doubtful_readings_are_listed() {
+fn a_word_list_becomes_an_enabled_pack_with_every_reading() {
     let env = Env::new("list");
     let list = "伊拉橋\n重雲、薙切\n重要橋\n樂雲\n橋子橋\n伊拉橋\n凪切\n橋\nC4橋\n";
     let (ok, out, err) = env.import("我的清單.txt", list.as_bytes(), &[]);
@@ -104,41 +103,64 @@ fn word_list_becomes_an_enabled_pack_and_only_doubtful_readings_are_listed() {
     assert!(pack.meta.source.contains("我的清單.txt"), "{:?}", pack.meta);
     assert_eq!(pack.data.phrases(&syl("ㄧ ㄌㄚ ㄑㄧㄠˊ")), ["伊拉橋"]);
     assert_eq!(pack.data.phrases(&syl("ㄊㄧˋ ㄑㄧㄝ")), ["薙切"]);
-    let words: usize = pack.data.added().values().map(Vec::len).sum();
-    assert_eq!(words, 6, "{:?}", pack.data);
+    // 破音字照哪個音打都行；「重要」是詞典裡的詞，讀音確定。
+    // 「橋子」在詞典裡念輕聲，但在人名裡多半念 ㄗˇ，兩種都收。
+    for (word, readings) in [
+        ("重雲", &["ㄓㄨㄥˋ ㄩㄣˊ", "ㄔㄨㄥˊ ㄩㄣˊ"][..]),
+        ("樂雲", &["ㄌㄜˋ ㄩㄣˊ", "ㄩㄝˋ ㄩㄣˊ"]),
+        ("橋子橋", &["ㄑㄧㄠˊ ㄗ˙ ㄑㄧㄠˊ", "ㄑㄧㄠˊ ㄗˇ ㄑㄧㄠˊ"]),
+        ("重要橋", &["ㄓㄨㄥˋ ㄧㄠˋ ㄑㄧㄠˊ"]),
+    ] {
+        let mut expected: Vec<_> = readings.iter().map(|r| syl(r)).collect();
+        expected.sort();
+        let added = pack.data.added().iter();
+        let found = added.filter(|(_, words)| words.iter().any(|w| w == word));
+        let found: Vec<_> = found.map(|(syllables, _)| syllables.clone()).collect();
+        assert_eq!(found, expected, "{word}");
+    }
+    // 念法再多也只算一個詞。
+    assert_eq!(import_pack::distinct_words(&pack.data).len(), 6);
+    assert!(out.contains("匯入 6 個詞\n"), "{out}");
 
-    // 只有破音字與罕用字請使用者看；「重要」是詞典裡的詞，讀音確定，不必問。
-    let pending: Vec<&str> = out.lines().filter(|l| l.starts_with("  ")).collect();
-    let line = |word: &str| pending.iter().find(|l| l.contains(word));
-    let chong = line("重雲").expect("重雲");
-    assert!(chong.contains("破音字") && chong.contains("ㄔㄨㄥˊ") && chong.contains("ㄓㄨㄥˋ"));
+    // 只有罕用字的讀音可能不對，說出來並記在檔案裡。
+    let listed: Vec<&str> = out.lines().filter(|l| l.starts_with("  ")).collect();
+    let line = |word: &str| listed.iter().find(|l| l.contains(word));
     assert!(line("薙切").expect("薙切").contains("罕用字"));
-    assert!(line("樂雲").expect("樂雲").contains("ㄩㄝˋ"));
-    // 「橋子」在詞典裡念輕聲，但在人名裡多半念 ㄗˇ，所以要問。
-    assert!(line("橋子橋").expect("橋子橋").contains("ㄗ˙／ㄗˇ"));
-    for sure in ["伊拉橋", "重要橋"] {
+    let text = std::fs::read_to_string(env.store().path("我的清單")).unwrap();
+    assert!(text.contains("# 待確認：薙切"), "{text}");
+    for sure in ["伊拉橋", "重要橋", "重雲", "樂雲", "橋子橋"] {
         assert!(line(sure).is_none(), "{sure}: {out}");
     }
-    // 還沒確認的詞也記在檔案裡，之後看得到。
-    let text = std::fs::read_to_string(env.store().path("我的清單")).unwrap();
-    assert!(text.contains("# 待確認：重雲"), "{text}");
     // 標不出來的與略過的也要說，不能默默消失。
     assert!(line("凪切").expect("凪切").contains("查不到「凪」"));
     assert!(line("C4橋").is_some(), "{out}");
+    for left in ["# 沒有匯入：凪切", "# 沒有匯入：C4橋"] {
+        assert!(text.contains(left), "{text}");
+    }
 }
 
 #[test]
-fn surname_readings_are_questioned_only_at_the_start() {
-    // 「樂」當姓氏念 ㄩㄝˋ；「單」的 ㄕㄢˋ 在詞典裡是罕用讀音，仍要問。
+fn surname_readings_are_added_only_at_the_start() {
+    // 「單」當姓氏念 ㄕㄢˋ，在詞典裡是罕用讀音。
     let env = Env::new("surname");
-    let (ok, out, err) = env.import("n.txt", "單雲橋\n橋單雲\n".as_bytes(), &[]);
+    let (ok, _, err) = env.import("n.txt", "單雲橋\n橋單雲\n".as_bytes(), &[]);
     assert!(ok, "{err}");
-    let line = |w: &str| out.lines().find(|l| l.trim_start().starts_with(w));
-    assert!(
-        line("單雲橋").expect("單雲橋").contains("ㄉㄢ／ㄕㄢˋ"),
-        "{out}"
-    );
-    assert!(line("橋單雲").is_none(), "{out}");
+    let packs = env.store().list();
+    let data = &packs[0].pack.as_ref().unwrap().data;
+    assert_eq!(data.phrases(&syl("ㄉㄢ ㄩㄣˊ ㄑㄧㄠˊ")), ["單雲橋"]);
+    assert_eq!(data.phrases(&syl("ㄕㄢˋ ㄩㄣˊ ㄑㄧㄠˊ")), ["單雲橋"]);
+    assert_eq!(data.added().len(), 3, "{data:?}");
+}
+
+#[test]
+fn a_word_with_many_polyphones_gets_a_limited_number_of_readings() {
+    let env = Env::new("many");
+    let (ok, _, err) = env.import("n.txt", "重重重重重重\n".as_bytes(), &[]);
+    assert!(ok, "{err}");
+    let packs = env.store().list();
+    let data = &packs[0].pack.as_ref().unwrap().data;
+    assert_eq!(data.added().len(), 16, "{data:?}");
+    assert_eq!(import_pack::distinct_words(data), ["重重重重重重"]);
 }
 
 #[test]
@@ -241,77 +263,13 @@ fn packs_can_be_listed_with_metadata_and_switched() {
     assert!(!ok && err.contains("沒有這個"), "{err}");
 }
 
-/// 設定介面的匯入流程：預覽 → 使用者確認讀音 → 存成主題詞庫。
 #[test]
-fn confirmed_readings_are_saved_and_can_be_reviewed_again() {
-    let env = Env::new("confirm");
-    let bytes = std::fs::read(env.dir.join("base.dict")).unwrap();
-    let g2p = G2p::from_base(&BaseDict::from_bytes(&bytes).unwrap());
-    let store = env.store();
-    let input = Path::new("我的清單.txt");
-
-    let mut import = import_pack::import(&g2p, &import_pack::read_text("重雲\n伊拉橋\n"));
-    assert_eq!(import.pending.len(), 1);
-    let guessed = import.pending[0].syllables.clone();
-    let other = import.pending[0].doubts[0].readings[1];
-    let corrected = vec![other, guessed[1]];
-    import.set_reading(0, corrected.clone());
-    let name = import_pack::unused_name(&store, "我的清單");
-    let meta = import_pack::personal_meta(&name, input);
-    let id = import_pack::save(&store, meta, import.data, "").unwrap();
-    assert_eq!(id, "我的清單");
-
-    let saved = store.list().remove(0);
-    assert!(saved.enabled);
-    let data = &saved.pack.as_ref().unwrap().data;
-    assert_eq!(data.phrases(&corrected), ["重雲"]);
-    assert!(data.phrases(&guessed).is_empty());
-
-    // 再確認一次時，預選的是存下來的讀音，不是自動標的那個。
-    let pending = import_pack::review(&g2p, data);
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].syllables, corrected);
-    assert_eq!(pending[0].doubts[0].readings[0], other);
-    assert!(pending[0].doubts[0].readings.contains(&guessed[0]));
-
-    // 同名時換一個名稱，不覆寫；檔名不能用的字元會換掉。
-    assert_eq!(import_pack::unused_name(&store, "我的清單"), "我的清單 2");
+fn a_pack_name_is_never_taken_twice() {
+    let env = Env::new("names");
+    assert!(env.import("清單.txt", "伊拉橋\n".as_bytes(), &[]).0);
+    assert_eq!(import_pack::unused_name(&env.store(), "清單"), "清單 2");
+    // 檔名不能用的字元會換掉。
     assert_eq!(import_pack::pack_id("a/b: c."), "a_b_ c");
-}
-
-#[test]
-fn corrections_change_only_the_reading_and_drop_pending_notes() {
-    let file = "# 名稱：清單\n# 我的筆記\n重雲 ㄓㄨㄥˋ ㄩㄣˊ\n重雲 ㄔㄨㄥˊ ㄩㄥˊ\n-橋雲 ㄑㄧㄠˊ ㄩㄣˊ\n# 待確認：重雲  ㄓㄨㄥˋ ㄩㄣˊ\n";
-    let fixed = import_pack::apply_corrections(
-        file,
-        &[Correction {
-            text: "重雲".into(),
-            from: syl("ㄓㄨㄥˋ ㄩㄣˊ"),
-            to: syl("ㄔㄨㄥˊ ㄩㄣˊ"),
-        }],
-    );
-    assert_eq!(
-        fixed,
-        "# 名稱：清單\n# 我的筆記\n重雲 ㄔㄨㄥˊ ㄩㄣˊ\n重雲 ㄔㄨㄥˊ ㄩㄥˊ\n-橋雲 ㄑㄧㄠˊ ㄩㄣˊ\n"
-    );
-    assert!(PhrasePack::parse(fixed.as_bytes()).is_ok());
-}
-
-#[test]
-fn csv_columns_can_be_picked_by_position() {
-    let csv = "編號,角色\n1,重雲\n2,橋雲\n";
-    assert_eq!(import_pack::first_row(csv, ','), ["編號", "角色"]);
-    let words = |csv: &str, column, header| -> Vec<String> {
-        import_pack::read_csv_column(csv, ',', column, header)
-            .into_iter()
-            .map(|w| w.text)
-            .collect()
-    };
-    assert_eq!(words(csv, 1, true), ["重雲", "橋雲"]);
-    // 欄名不在常見標題裡時，由呼叫端說第一列是不是欄名。
-    let csv = "角色,作品\n重雲,原神\n";
-    assert_eq!(words(csv, 0, true), ["重雲"]);
-    assert_eq!(words(csv, 0, false), ["角色", "重雲"]);
 }
 
 #[test]
@@ -319,7 +277,33 @@ fn the_likely_csv_column_is_the_one_whose_cells_are_words() {
     // 說明欄可以切出更多詞，作品欄每格都是詞但一直重複，都不是要匯入的那一欄。
     let csv =
         "編號,作品,角色,說明\n1,原神,重雲,方士，練氣，吃冰\n2,原神,行秋,\"書香，世家，俠客\"\n";
-    assert_eq!(import_pack::likely_column(csv, ','), 2);
+    let words = |csv| {
+        let words = import_pack::read_csv(csv, ',', None).unwrap();
+        words.into_iter().map(|w| w.text).collect::<Vec<_>>()
+    };
+    assert_eq!(words(csv), ["重雲", "行秋"]);
     // 看不出來時是第一欄。
-    assert_eq!(import_pack::likely_column("1,2\n3,4\n", ','), 0);
+    assert_eq!(
+        words("練氣，吃冰！,2\n方士？俠客,4\n"),
+        ["練氣", "吃冰", "方士", "俠客"]
+    );
+}
+
+#[test]
+fn a_user_dictionary_of_another_input_method_is_recognized() {
+    let env = Env::new("other-ime");
+    let words = "伊拉橋 ㄧ-ㄌㄚ-ㄑㄧㄠˊ\n重雲 ㄔㄨㄥˊ-ㄩㄣˊ\n";
+    let (ok, out, err) = env.import("data.txt", words.as_bytes(), &["--name", "小麥"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("小麥注音或威注音的使用者詞庫"), "{out}");
+    assert!(out.contains("匯入 2 個詞\n"), "{out}");
+    let packs = env.store().list();
+    let pack = packs[0].pack.as_ref().unwrap();
+    // 原本就有讀音，不加其他念法。
+    assert_eq!(pack.data.phrases(&syl("ㄔㄨㄥˊ ㄩㄣˊ")), ["重雲"]);
+    assert_eq!(pack.data.added().len(), 2);
+
+    let (ok, _, err) = env.import("TCEUDP.UPT", b"USERDEFP", &[]);
+    assert!(!ok);
+    assert!(err.contains("微軟注音的詞庫檔壞了"), "{err}");
 }

@@ -16,6 +16,8 @@ In password fields Typin does not read the text around the cursor, and it types 
 
 Characters are chosen by a separate program on the same computer, `ime-engine.exe`. It refuses connections from other computers.
 
+The settings window checks whether other Zhuyin input methods have a user dictionary on this computer. It reads one only when you choose to import it, never changes it, and saves the imported words as a phrase pack.
+
 ## What it saves
 
 These are text files in `%APPDATA%\Typin`. You can open, edit, back up and delete them.

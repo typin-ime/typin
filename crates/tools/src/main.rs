@@ -203,6 +203,7 @@ fn build_dict(args: &[String]) -> Result<(), Error> {
 
     println!("詞庫版本     {}", r.lexicon_version);
     println!("詞條         {}", r.entries);
+    println!("補充詞       {}", r.added);
     println!("略過的記錄   {}", r.skipped_records);
     println!(
         "缺 unigram   {}（使用 {:.2}）",

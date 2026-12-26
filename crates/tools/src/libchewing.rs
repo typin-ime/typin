@@ -23,6 +23,40 @@ use std::fs;
 use std::io::{self, BufReader};
 use std::path::Path;
 
+/// 語言模型用少見寫法收錄、詞庫卻以常用寫法為主的字：（語言模型的寫法, 常用寫法）。
+///
+/// `static_lm.arpa` 裡完全沒有「群」，它的次數都記在「羣」上，照抄會讓「羣」排到「群」前面。
+/// 這些字的分數改記在常用寫法；少見寫法改用 `tsi_unigram.arpa` 的分數，仍然選得到。
+const COMMON_FORMS: [(&str, &str); 4] = [("羣", "群"), ("牀", "床"), ("竈", "灶"), ("糉", "粽")];
+
+/// 來源詞庫沒有的現代常用詞。
+const ADDITIONS: &str = include_str!("../lexicon/additions.tsv");
+/// 補進來的詞的 unigram（log10）：比拆成單字高，比常用的同音詞低。
+const ADDITION_LOG_PROB: f32 = -6.0;
+
+/// 讀取補充詞：每行一個詞與注音。
+fn additions() -> impl Iterator<Item = (&'static str, Vec<Syllable>)> {
+    ADDITIONS
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let (text, zhuyin) = line.split_once('\t').expect("詞與注音以 Tab 分隔");
+            let syllables = zhuyin
+                .split(' ')
+                .map(|s| s.parse().expect("補充詞的注音"))
+                .collect();
+            (text, syllables)
+        })
+}
+
+/// 語言模型裡的詞在詞庫裡的寫法。
+fn common_form(word: &str) -> &str {
+    COMMON_FORMS
+        .iter()
+        .find_map(|&(uncommon, common)| (word == uncommon).then_some(common))
+        .unwrap_or(word)
+}
+
 /// 轉換結果的統計，寫進 PR 與 NOTICE。
 #[derive(Debug, Default, Clone)]
 pub struct Report {
@@ -30,6 +64,8 @@ pub struct Report {
     pub lexicon_license: String,
     /// 寫入的（詞, 讀音）筆數。
     pub entries: usize,
+    /// 來源詞庫沒有、由 `lexicon/additions.tsv` 補上的詞數。
+    pub added: usize,
     /// 注音無法解析而略過的記錄（例如單獨的聲調符號）。
     pub skipped_records: usize,
     /// 語言模型（static_lm）沒收錄、改用 tsi_unigram 補上的詞數。
@@ -69,7 +105,10 @@ pub fn convert(source: &Path) -> io::Result<Conversion> {
     let mut report = Report::default();
     let raw = read_entries(&source.join("dictionary"), &mut report)?;
 
-    let lm_unigrams = read_unigrams(&source.join("static_lm.arpa"))?;
+    let lm_unigrams: HashMap<String, f32> = read_unigrams(&source.join("static_lm.arpa"))?
+        .into_iter()
+        .map(|(word, p)| (common_form(&word).to_owned(), p))
+        .collect();
     let tsi_unigrams = read_unigrams(&source.join("tsi_unigram.arpa"))?;
     let min = tsi_unigrams.values().copied().fold(f32::INFINITY, f32::min);
     report.floor_log_prob = if min.is_finite() { min - 1.0 } else { -10.0 };
@@ -93,6 +132,12 @@ pub fn convert(source: &Path) -> io::Result<Conversion> {
         builder.add_phrase(&e.text, &e.syllables, log_prob, e.variant);
         known.insert(&e.text);
     }
+    for (text, syllables) in additions() {
+        if known.insert(text) {
+            builder.add_phrase(text, &syllables, ADDITION_LOG_PROB, Variant::Primary);
+            report.added += 1;
+        }
+    }
     report.missing_unigram = missing.len();
     report.filled_from_tsi = filled.len();
     let mut samples: Vec<&str> = missing.iter().copied().collect();
@@ -101,8 +146,8 @@ pub fn convert(source: &Path) -> io::Result<Conversion> {
 
     let reader = BufReader::new(fs::File::open(source.join("static_lm.arpa"))?);
     arpa::for_each(reader, 2, |n| {
-        let (prev, next) = (&n.words[0], &n.words[1]);
-        if known.contains(prev.as_str()) && known.contains(next.as_str()) {
+        let (prev, next) = (common_form(&n.words[0]), common_form(&n.words[1]));
+        if known.contains(prev) && known.contains(next) {
             builder.add_bigram(prev, next, n.log_prob);
             report.bigrams_kept += 1;
         } else {
@@ -181,8 +226,54 @@ pub fn notice(report: &Report, source_rev: &str) -> String {
          - bigram 與大部分詞的 unigram（static_lm.arpa）：CC BY 4.0，https://creativecommons.org/licenses/by/4.0/\n\
            出處：新酷音詞庫團隊（Chewing Chinese Bigram Language Model，以 CC-100 訓練）。\n\
            修改：只保留前後兩詞都在詞庫中的 bigram；unigram 優先取此模型，此模型沒收錄的詞改用 tsi_unigram；\n\
+           「羣、牀、竈、糉」的分數改記在「群、床、灶、粽」；\n\
+           另補上來源詞庫沒有的現代常用詞（lexicon/additions.tsv，自編，CC0）。\n\
            並轉為本專案的二進位格式。\n",
         version = report.lexicon_version,
         license = report.lexicon_license,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ime_core::{BaseDict, Dictionary};
+    use std::str::FromStr;
+
+    #[test]
+    fn a_score_kept_under_an_uncommon_form_goes_to_the_common_one() {
+        let dir = std::env::temp_dir().join(format!("ime-tools-forms-{}", std::process::id()));
+        fs::create_dir_all(dir.join("dictionary")).unwrap();
+        let words = "F: 羣\nZ: ㄑㄩㄣˊ\n\nF: 群\nZ: ㄑㄩㄣˊ\n\nF: 人\nZ: ㄖㄣˊ\n";
+        fs::write(dir.join("dictionary/a.rec"), words).unwrap();
+        let arpa = |unigrams: &str, bigrams: &str| {
+            format!("\\data\\\n\n\\1-grams:\n{unigrams}\n\\2-grams:\n{bigrams}\n\\end\\\n")
+        };
+        let model = arpa("-3.0\t羣\n-2.0\t人\n", "-1.5\t人 羣\n");
+        fs::write(dir.join("static_lm.arpa"), model).unwrap();
+        let fallback = arpa("-7.5\t羣\n-3.5\t群\n", "");
+        fs::write(dir.join("tsi_unigram.arpa"), fallback).unwrap();
+
+        let converted = convert(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let dict = BaseDict::from_bytes(&converted.bytes).unwrap();
+        let mut found: Vec<_> = dict
+            .phrases(&[Syllable::from_str("ㄑㄩㄣˊ").unwrap()])
+            .iter()
+            .map(|w| (w.text.to_string(), w.log_prob))
+            .collect();
+        found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        assert_eq!(found, [("群".to_owned(), -3.0), ("羣".to_owned(), -7.5)]);
+        assert_eq!(converted.report.bigrams_kept, 1);
+    }
+
+    #[test]
+    fn every_added_word_has_one_syllable_per_character() {
+        let mut seen = HashSet::new();
+        for (text, syllables) in additions() {
+            assert_eq!(text.chars().count(), syllables.len(), "{text}");
+            assert!(seen.insert(text), "{text} 重複");
+        }
+        assert!(!seen.is_empty());
+    }
 }

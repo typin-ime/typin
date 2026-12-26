@@ -15,7 +15,7 @@ if ($Elevated) {
     Invoke-Elevated {
         $dll = Join-Path $InstallDir 'ime_tsf.dll'
         if (Test-Path $dll) { Invoke-Regsvr32 $dll -Unregister }
-        Remove-Item $SettingsShortcut, $OldSettingsShortcut -ErrorAction SilentlyContinue
+        Remove-Item $SettingsShortcut -ErrorAction SilentlyContinue
         Stop-Installed
         if (Test-Path $InstallDir) {
             # 還有程式載入著 DLL 時刪不掉；註冊已取消，新開的程式不會再載入它。

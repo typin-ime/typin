@@ -44,7 +44,6 @@ if ($Elevated) {
         $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($SettingsShortcut)
         $shortcut.TargetPath = Join-Path $InstallDir 'ime-settings.exe'
         $shortcut.Save()
-        Remove-Item $OldSettingsShortcut -ErrorAction SilentlyContinue
     }
     return
 }

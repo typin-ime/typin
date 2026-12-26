@@ -249,7 +249,7 @@ frame("dont", "2a", "按之前", "首選被學歪成「坂本」。", wide, host
 frame("dont", "2b", "按下之後", "「坂本」留在 1 的位置，數字鍵不會錯位。膠囊約 1.5 秒後淡出。", roomy,
   host("記事本", update) + win({ left: 41, top: 112 }, SAKA, { pages: "first", sel: 1, demoted: 0 }) + demotedPill);
 frame("dont", "2c", "自己加的詞：刪除", "「信賞」從清單消失，其餘候選往前補。", roomy,
-  host("記事本", `我在用${cur("欣酷音")}${caret}`) + win({ left: 59, top: 112 }, [..."新心信辛欣薪鋅馨昕芯"], { pages: "first" }) + pill({ left: 77, top: 162 }, "已刪除你加的詞「信賞」"));
+  host("記事本", `我很${cur("欣賞")}${caret}`) + win({ left: 41, top: 112 }, [..."欣新心信辛薪鋅馨昕芯"], { pages: "first" }) + pill({ left: 59, top: 162 }, "已刪除你加的詞「信賞」"));
 frame("dont", "2d", "同 2b　高對比", "次要色和主要色一樣，靠刪除線分辨。螢幕報讀：「坂本，不再優先選」。", { ...roomy, theme: "hc" },
   host("對比佈景主題「水生」", update) + win({ left: 41, top: 112 }, SAKA, { pages: "first", sel: 1, demoted: 0 }) + demotedPill);
 

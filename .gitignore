@@ -1,5 +1,4 @@
 /target
-/baseline/*/target
 /data/*
 !/data/symbols.txt
 !/data/symbols.NOTICE.txt

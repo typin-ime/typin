@@ -80,7 +80,7 @@ cargo run --release -p ime-tsf --example real_host -- show "rup wu0 103 1p3 e/4 
 | `re-1e` | 同 1b，深色 | 深色宿主（例如 Windows Terminal）同 1b |
 | `dont-2a` | 學錯的首選 | 讓使用者層把「ㄅㄢˇ ㄅㄣˇ」學成「坂本」，打「今天版本更新」，游標移到該段按 ↓ |
 | `dont-2b` | 按別再這樣選之後 | 2a 之後按 Shift＋Delete |
-| `dont-2c` | 自己加的詞：刪除 | Ctrl＋3 加「信賞」後，打「我在用信賞」，↓ 後按 Shift＋Delete |
+| `dont-2c` | 自己加的詞：刪除 | Ctrl＋2 加「信賞」後，打「我很信賞」，↓ 後按 Shift＋Delete |
 | `dont-2d` | 同 2b，高對比 | 對比佈景主題「水生」同 2b |
 | `feat-4a` | 日期與民國年 | 打「今天」按 ↓ |
 | `feat-4b` | 國字大寫 | 選取 1234 按 Win＋/ |

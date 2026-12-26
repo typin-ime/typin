@@ -4638,7 +4638,7 @@ mod tests {
         c.key(Key::Char('p'));
         c.key(Key::Space);
         c.key(Key::Down);
-        c.key(Key::Char('2')); // 新
+        c.key(Key::Char('2')); // 欣
         c.key(Key::Char('d'));
         c.key(Key::Char('j'));
         c.key(Key::Char('4'));

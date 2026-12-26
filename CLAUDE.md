@@ -1,6 +1,6 @@
 # 專案說明
 
-- 願景與里程碑：`docs/vision.md`；關鍵決策：`docs/adr/`；用語：`GLOSSARY.md`；規格：`docs/specs/`。
+- 願景與方向：`docs/vision.md`；關鍵決策：`docs/adr/`；用語：`GLOSSARY.md`；規格：`docs/specs/`。
 - 影響選字的變更都要附 `ime-bench` 分數（ADR 0008）。
 - 建置與測試：`docs/development.md`；commit、PR 與語言規則：`CONTRIBUTING.md`。
 - 設計資料在 `docs/design/`。

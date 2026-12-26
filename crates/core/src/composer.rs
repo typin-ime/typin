@@ -430,6 +430,22 @@ fn breaks_up(segments: &[Segment], spans: &[(usize, usize)]) -> bool {
         .any(|&(start, len)| (start..start + len).all(|i| starts.contains(&i)))
 }
 
+/// 單獨打一個詞時，首選的分數（log10）比別的詞高出這麼多，模型就不能改掉它。
+const LONE_WORD_CLEAR_LEAD: f32 = 1.5;
+
+/// 分數比這個低的詞，來源沒有可靠的次數（「亦然」「酒品」都在這裡），不代表真的少見。
+const UNSURE_SCORE: f32 = -7.0;
+
+/// `segments` 是不是全由單字拼成，而且拼出來的不是詞庫裡的詞。
+fn spells_no_word<D: Dictionary>(dict: &LayeredDict<'_, D>, segments: &[Segment]) -> bool {
+    if segments.iter().any(|s| s.syllables != 1) {
+        return false;
+    }
+    let reading: Vec<Syllable> = segments.iter().flat_map(|s| s.reading.clone()).collect();
+    let text = segments_text(segments);
+    !dict.phrases(&reading).iter().any(|p| p.text == text)
+}
+
 /// `segments` 在每一段教過的詞的位置上，是不是同樣的字。斷詞可以不同。
 fn keeps(segments: &[Segment], taught: &[(usize, usize, String)]) -> bool {
     // 每個音節對到的字；一個詞的字數和音節數不同時，整個詞算在它的第一個音節。
@@ -2560,6 +2576,22 @@ impl<D: Dictionary> Composer<D> {
         let from_packs = pack_spans(&dict, &best);
         if !from_packs.is_empty() {
             candidates.retain(|h| !breaks_up(&h.segments, &from_packs));
+        }
+        // 整段就是一個詞時沒有前後文可以參考，模型常挑不成詞的單字（「泛淚」變成「飯類」）。
+        // 句子裡不能這樣限制：單字湊巧成詞的太多，要讓模型改得掉。
+        if matches!(best.as_slice(), [only] if only.syllables > 1) {
+            candidates.retain(|h| !spells_no_word(&dict, &h.segments));
+            // 前面也沒有文字時，模型沒有線索推翻詞庫裡明顯更常用的詞（「櫸木」變成「舉目」）。
+            if self.surrounding.is_empty() {
+                let words = dict.phrases(&best[0].reading);
+                let score = |text: &str| words.iter().find(|p| p.text == text).map(|p| p.log_prob);
+                if let Some(top) = score(&best_text) {
+                    candidates.retain(|h| {
+                        score(&h.text())
+                            .is_none_or(|s| s <= UNSURE_SCORE || s >= top - LONE_WORD_CLEAR_LEAD)
+                    });
+                }
+            }
         }
         if dict.has_learned() {
             let mut first = true;
@@ -4953,6 +4985,34 @@ mod tests {
     }
 
     #[test]
+    fn the_reranker_never_turns_a_word_typed_alone_into_unrelated_characters() {
+        let mut b = DictBuilder::new();
+        for (text, reading, score) in [
+            ("板", "ㄅㄢˇ", -5.0),
+            ("本", "ㄅㄣˇ", -5.0),
+            ("版本", "ㄅㄢˇ ㄅㄣˇ", -5.0),
+            ("坂本", "ㄅㄢˇ ㄅㄣˇ", -6.0),
+            ("舨本", "ㄅㄢˇ ㄅㄣˇ", -7.6),
+            ("阪本", "ㄅㄢˇ ㄅㄣˇ", -6.8),
+            ("你", "ㄋㄧˇ", -3.0),
+        ] {
+            b.add_phrase(text, &syl(reading), score, Variant::Primary);
+        }
+        let bytes = b.build();
+        let typed = |pick, keys| {
+            let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap())
+                .with_reranker(FakeReranker::picking(pick));
+            type_text(&mut c, keys)
+        };
+        assert_eq!(typed("板本", "1031p3"), "版本", "不是詞");
+        assert_eq!(typed("坂本", "1031p3"), "坂本", "可以換成別的詞");
+        assert_eq!(typed("阪本", "1031p3"), "版本", "少見太多");
+        assert_eq!(typed("舨本", "1031p3"), "舨本", "分數不可靠");
+        assert_eq!(typed("你板本", "su31031p3"), "你板本", "句子裡照模型的");
+        assert_eq!(typed("你阪本", "su31031p3"), "你阪本", "句子裡照模型的");
+    }
+
+    #[test]
     fn the_reranker_never_breaks_a_phrase_pack_word_into_single_characters() {
         let mut b = DictBuilder::new();
         for (text, reading, score) in [
@@ -4960,6 +5020,7 @@ mod tests {
             ("本", "ㄅㄣˇ", -5.0),
             ("版本", "ㄅㄢˇ ㄅㄣˇ", -7.4),
             ("坂本", "ㄅㄢˇ ㄅㄣˇ", -7.6),
+            ("你", "ㄋㄧˇ", -3.0),
         ] {
             b.add_phrase(text, &syl(reading), score, Variant::Primary);
         }
@@ -4968,13 +5029,13 @@ mod tests {
             let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap())
                 .with_reranker(FakeReranker::picking(pick));
             c.set_phrase_packs(packs);
-            type_text(&mut c, "1031p3")
+            type_text(&mut c, "su31031p3")
         };
         let pack = |text| vec![test_pack(&[("ㄅㄢˇ ㄅㄣˇ", text)])];
-        assert_eq!(typed("板本", vec![]), "板本", "沒開主題詞庫時照模型的");
-        assert_eq!(typed("板本", pack("坂本")), "坂本", "不拆成單字");
-        assert_eq!(typed("版本", pack("坂本")), "版本", "可以換成別的詞");
-        assert_eq!(typed("板本", pack("阪本")), "板本", "可能只是巧合");
+        assert_eq!(typed("你板本", vec![]), "你板本", "沒開主題詞庫時照模型的");
+        assert_eq!(typed("你板本", pack("坂本")), "你坂本", "不拆成單字");
+        assert_eq!(typed("你版本", pack("坂本")), "你版本", "可以換成別的詞");
+        assert_eq!(typed("你板本", pack("阪本")), "你板本", "可能只是巧合");
     }
 
     #[test]

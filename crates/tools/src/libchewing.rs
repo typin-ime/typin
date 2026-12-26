@@ -122,7 +122,15 @@ pub fn convert(source: &Path) -> io::Result<Conversion> {
     let mut known: HashSet<&str> = HashSet::new();
     let mut missing: HashSet<&str> = HashSet::new();
     let mut filled: HashSet<&str> = HashSet::new();
+    let additions: Vec<_> = additions().collect();
+    let added_scores: HashMap<_, _> = additions
+        .iter()
+        .map(|(text, syllables, log_prob)| ((*text, syllables.as_slice()), *log_prob))
+        .collect();
+    let mut rescored = HashSet::new();
     for e in &raw {
+        // 來源有收、但沒有分數的詞會墊底，所以補充詞的分數優先。
+        let key = (e.text.as_str(), e.syllables.as_slice());
         let log_prob = match (lm_unigrams.get(&e.text), tsi_unigrams.get(&e.text)) {
             (Some(&p), _) => p,
             (None, Some(&p)) => {
@@ -134,15 +142,24 @@ pub fn convert(source: &Path) -> io::Result<Conversion> {
                 report.floor_log_prob
             }
         };
+        let log_prob = added_scores.get(&key).map_or(log_prob, |&p| {
+            rescored.insert(key);
+            p
+        });
         builder.add_phrase(&e.text, &e.syllables, log_prob, e.variant);
         known.insert(&e.text);
     }
-    for (text, syllables, log_prob) in additions() {
-        if known.insert(text) {
-            builder.add_phrase(text, &syllables, log_prob, Variant::Primary);
-            report.added += 1;
+    for (text, syllables, log_prob) in &additions {
+        if !rescored.contains(&(*text, syllables.as_slice())) {
+            builder.add_phrase(text, syllables, *log_prob, Variant::Primary);
+            known.insert(text);
         }
     }
+    report.added = additions
+        .iter()
+        .map(|(text, ..)| text)
+        .collect::<HashSet<_>>()
+        .len();
     report.missing_unigram = missing.len();
     report.filled_from_tsi = filled.len();
     let mut samples: Vec<&str> = missing.iter().copied().collect();
@@ -277,7 +294,7 @@ mod tests {
         let mut seen = HashSet::new();
         for (text, syllables, _) in additions() {
             assert_eq!(text.chars().count(), syllables.len(), "{text}");
-            assert!(seen.insert(text), "{text} 重複");
+            assert!(seen.insert((text, syllables)), "{text} 重複");
         }
         assert!(!seen.is_empty());
     }

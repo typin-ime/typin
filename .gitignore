@@ -16,6 +16,8 @@ __pycache__/
 /settings/gen
 /settings/node_modules
 /settings/web/js
+/installer/gen
+/installer/web/js
 
 # ime-neural 的測試模型（20 KB，由 export.py --tiny 產生）
 !crates/neural/tests/data/*.bin

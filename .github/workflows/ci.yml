@@ -37,13 +37,14 @@ jobs:
       - name: 引擎不依賴網路 crate（ADR 0007）
         shell: pwsh
         run: ./scripts/check-engine-offline.ps1
-      - name: 設定介面（型別檢查、格式、clippy）
+      - name: 設定介面與安裝視窗（型別檢查、格式、clippy、測試）
         # 獨立 workspace（Tauri）；畫面的 TypeScript 要先編好，Rust 端才能打包它。
         run: |
           npm ci --prefix settings
           npm run build --prefix settings
-          cargo fmt --manifest-path settings/Cargo.toml --check
-          cargo clippy --manifest-path settings/Cargo.toml --all-targets
+          cargo fmt --manifest-path settings/Cargo.toml --all --check
+          cargo clippy --manifest-path settings/Cargo.toml --workspace --all-targets
+          cargo test --manifest-path settings/Cargo.toml --workspace
 
   fuzz:
     # ADR 0013：每次固定跑一段時間，任何 panic 都擋合併。說明見 docs/fuzzing.md。

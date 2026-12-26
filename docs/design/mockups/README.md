@@ -136,6 +136,12 @@ cargo run --release -p ime-tsf --example real_host -- show "rup wu0 103 1p3 e/4 
 | `install-1c` | 選擇主題詞庫 | 1b 按「下一步」 |
 | `install-1d` | 安裝中 | 1c 按「安裝」 |
 | `install-1e` | 完成並試打 | 安裝完成 |
+| `install-1f`–`1i` | 1b–1e 的深色 | Windows 設成深色 |
+| `install-1j` | 更新 | 已經裝過時打開安裝檔 |
+| `install-1k` | 更新完成 | 1j 按「更新」 |
+| `install-1l` | 安裝中按關閉 | 1d 按右上角的關閉 |
+| `install-1m` | 已取消 | 1l 按「停止」 |
+| `install-1n` | 沒有安裝成功 | 1c 按「安裝」後失敗 |
 
 ## 對照表：2026-12-website.html
 

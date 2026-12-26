@@ -8,7 +8,9 @@ rust-version = "1.94"
 publish = false
 
 # 獨立的 workspace：Tauri 的幾百個依賴不進引擎的 Cargo.lock，改引擎時也不必編它。
+# 安裝視窗也用 Tauri，放在一起就只編一次。
 [workspace]
+members = ["../installer"]
 
 [build-dependencies]
 tauri-build = "2.8"

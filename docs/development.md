@@ -30,6 +30,7 @@ crates/
   tools/    資料管線：語料清洗、G2P、詞頻、模型匯出
 fuzz/       cargo-fuzz 薄殼、種子與回歸輸入（獨立的 cargo workspace）
 settings/   設定介面（Tauri；獨立的 cargo workspace）
+installer/  安裝與首次使用的視窗（Tauri；屬於 settings/ 的 workspace）
 gold/       評測句
 ```
 
@@ -90,6 +91,19 @@ cargo run --manifest-path settings/Cargo.toml -- --dict data/base.dict
 
 這樣開的是你自己的自訂詞與選項。要隔離測試，另外給 `--user-dict`、`--pipe`（和測試用引擎相同）與 `--options-key`（`HKCU` 底下的登錄機碼）。
 
+## 安裝視窗
+
+`installer/` 是安裝與首次使用的視窗，和設定介面一起編譯：
+
+```powershell
+npm run build --prefix settings       # 同時編譯兩邊的 TypeScript
+cargo run --manifest-path settings/Cargo.toml -p ime-installer -- --rehearse install --packs data/packs --user-dict target/rehearsal/user_dict.txt --options-key Software\Typin-rehearsal
+```
+
+- `--rehearse` 走過每一步而不裝程式檔：`install` 是第一次安裝，`update` 是已經裝過，`fail` 會做到一半失敗。
+- 選好的功能與主題詞庫會真的存下來，所以要另外給 `--user-dict` 與 `--options-key`，才不會改到自己的設定。
+- 不給 `--rehearse` 時會說安裝檔不完整，因為安裝程式檔的部分還沒做。它要實作 `installer/src/package.rs` 的 `Package`，失敗或取消時必須把電腦恢復成原樣。
+
 ## 改畫面
 
 1. 先看 [docs/design](design/context.md)：要做給誰用、有哪些限制；[決定與理由](design/decisions.md)寫了為什麼長這樣，[品牌規範](design/brand.md)管標誌、顏色與用語。
@@ -116,7 +130,7 @@ cargo run --manifest-path settings/Cargo.toml -- --dict data/base.dict
 | 在 Office、瀏覽器、VS Code 裡自動打字 | `pwsh scripts/smoke.ps1`，見 [smoke-tests.md](smoke-tests.md) | 改了薄殼時；CI 不能跑，要在自己的電腦上跑 |
 | 選字品質 | 見下一節 | 改了會影響選字的程式、詞庫或模型時 |
 
-`settings/`與 `fuzz/` 是獨立的 workspace，格式與 clippy 要另外加 `--manifest-path`。
+`settings/`（包含 `installer/`）與 `fuzz/` 是獨立的 workspace，格式、clippy 與測試要另外加 `--manifest-path`。
 
 ### 評測
 

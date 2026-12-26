@@ -1561,6 +1561,20 @@ name = "ime-core"
 version = "0.0.1"
 
 [[package]]
+name = "ime-installer"
+version = "0.0.1"
+dependencies = [
+ "ime-learn",
+ "ime-options",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-single-instance",
+ "windows-registry",
+]
+
+[[package]]
 name = "ime-learn"
 version = "0.0.1"
 dependencies = [

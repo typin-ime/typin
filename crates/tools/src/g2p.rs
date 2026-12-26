@@ -263,6 +263,13 @@ impl G2p {
         )
     }
 
+    /// 由詞典的詞組成這段文字的可能性（log10），越大越常見；有字不在詞典中時回傳 `None`。
+    pub fn score(&self, text: &str) -> Option<f64> {
+        let chars: Vec<char> = text.chars().collect();
+        let words = self.segment(&chars)?;
+        Some(words.iter().map(|(_, w)| f64::from(w.log_prob)).sum())
+    }
+
     /// 標註一段只含漢字的文字；有字不在詞典中時回傳 `None`。
     pub fn label(&self, text: &str) -> Option<Labeled> {
         let chars: Vec<char> = text.chars().collect();

@@ -365,7 +365,7 @@ const lexicon = (open) => `<h1>詞庫</h1>${card("e8a5", "自訂詞", "你自己
   <h2>主題詞庫</h2><h3>官方提供</h3>
   ${card("e8f2", "流行語", samples("傻眼", "母湯", "已讀不回", "暈船", "踩雷"), sw(true) + chev(false))}
   ${card("e7fc", "動漫與遊戲", samples("鬼滅之刃", "炭治郎", "阿姆羅", "皮卡丘", "林克"), some + chev(open), open ? groupPanel(["寶可夢", "航海王", "進擊的巨人"]) : "")}
-  ${card("e707", "台灣地名與路名", samples("信義路", "北投", "員林", "鹿港", "和平東路"), sw(false) + chev(false))}
+  ${card("e707", "台灣地名與路名", samples("福興路", "漁港路", "茄苳路", "員集路", "北勢里"), sw(false) + chev(false))}
   <h3>已匯入</h3>
   ${card("e8a5", "我的動漫清單", samples("重雲", "行秋", "長門", "薙切繪里奈", "和泉紗霧"), sw(true) + chev(false))}
   ${card("e8b5", "匯入主題詞庫", "把自己的詞彙清單做成主題詞庫", btn("選擇檔案", { cls: "primary" }))}
@@ -438,7 +438,7 @@ settings("shell", "6h", "工作列圖示的選單", "", {}, typing(openPick));
 settings("set", "3a", "輸入", "最常改的放最上面。每一列都是現在能用的，還沒做好的不列出來。", { h: 1430 }, typing());
 settings("set", "3b", "學習紀錄", "每一列寫著現在優先選什麼、為什麼。最右邊的按鈕忘記那一筆，馬上生效，可以復原。", { page: "學習紀錄" }, learned(false));
 settings("set", "3c", "忘記全部：確認", "唯一不能復原的動作，所以要確認。焦點預設在「取消」。", { page: "學習紀錄", after: forget }, learned(false));
-settings("set", "3d", "詞庫", "每一包直接看得到五個詞。只開了一部分的群組，用文字寫開了幾個。流行語與台灣地名還沒做。", { page: "詞庫", h: 800 }, lexicon(false));
+settings("set", "3d", "詞庫", "每一包直接看得到五個詞。只開了一部分的群組，用文字寫開了幾個。流行語還沒做。", { page: "詞庫", h: 800 }, lexicon(false));
 settings("set", "3o", "詞庫群組　展開", "先依類型，再依作品，每個小詞庫都能單獨開關。版本、來源、授權只寫一次。", { page: "詞庫", h: 2130 }, lexicon(true));
 settings("set", "3p", "詞庫群組　窄視窗", "小詞庫改成一欄。", { page: "詞庫", w: 520, h: 3320 }, lexicon(true));
 settings("set", "3e", "匯入：確認注音", "只列出需要看的詞，而且都選好最可能的讀音，不看也能直接匯入。", { page: "詞庫" }, confirmPage);

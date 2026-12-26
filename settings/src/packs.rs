@@ -92,11 +92,17 @@ impl Group {
         let words = words.len();
         let meta = loaded().next().map(|p| p.meta.clone()).unwrap_or_default();
         let packs: Vec<Pack> = entries.into_iter().map(Pack::from).collect();
-        let samples = packs.iter().filter_map(|p| p.samples.first());
+        let samples = match &packs[..] {
+            [only] => only.samples.clone(),
+            packs => {
+                let firsts = packs.iter().filter_map(|p| p.samples.first());
+                firsts.take(SAMPLES).cloned().collect()
+            }
+        };
         Self {
             name,
             words,
-            samples: samples.take(SAMPLES).cloned().collect(),
+            samples,
             version: meta.version,
             // 後面是取得日期與快照的 SHA-256，要看可以開檔案。
             source: meta.source.split('；').next().unwrap_or_default().into(),
@@ -258,5 +264,21 @@ mod tests {
         assert_eq!(names, ["鋼彈", "航海王"], "照順序的數字，不是文字");
         assert_eq!(group.samples, ["鋼彈甲", "航海王甲"]);
         assert_eq!((group.words, group.source.as_str()), (2, "Wikidata"));
+    }
+
+    #[test]
+    fn a_group_of_one_pack_shows_the_samples_of_the_pack() {
+        let entry = PackEntry {
+            id: "places".into(),
+            enabled: false,
+            pack: ime_learn::PhrasePack::parse(
+                "# 名稱：地名\n# 群組：地名\n# 代表詞：下營 新營 柳營\n下營 ㄒㄧㄚˋ ㄧㄥˊ\n"
+                    .as_bytes(),
+            )
+            .map(std::sync::Arc::new)
+            .map_err(|e| e.to_string()),
+        };
+        let group = Group::new("地名".into(), vec![entry]);
+        assert_eq!(group.samples, ["下營", "新營", "柳營"]);
     }
 }

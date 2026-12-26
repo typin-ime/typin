@@ -483,14 +483,15 @@ fn one_snapshot_is_divided_by_kind_and_by_series() {
     );
 }
 
-/// 漏列的小詞庫不會經過「不得變錯」閘門，也不會有錯誤訊息。
+/// 漏列的主題詞庫不會經過「不得變錯」閘門，也不會有錯誤訊息。
 #[test]
-fn the_gate_covers_every_small_pack() {
+fn the_gate_covers_every_official_pack() {
     let list = include_str!("../packs/anime-games.tsv");
     let rows = list.lines().filter(|l| !l.starts_with('#'));
     let mut expected: Vec<String> = rows
         .filter_map(|row| row.split_once('\t'))
         .map(|(id, _)| format!("data/packs/anime-games/anime-games-{id}.txt"))
+        .chain(["data/packs/taiwan-places/taiwan-places.txt".to_owned()])
         .collect();
     let config = include_str!("../../../gold/packs/official.json");
     let quoted = config.split('"').filter(|s| s.ends_with(".txt"));

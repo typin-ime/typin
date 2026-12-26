@@ -227,7 +227,7 @@ pub fn read_text(text: &str) -> Vec<SourceWord> {
 }
 
 /// 可以匯入的詞：2 到 `MAX_WORD_SYLLABLES` 個漢字。
-fn is_word(text: &str) -> bool {
+pub(crate) fn is_word(text: &str) -> bool {
     (2..=MAX_WORD_SYLLABLES).contains(&text.chars().count()) && text.chars().all(is_han)
 }
 

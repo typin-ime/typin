@@ -40,9 +40,9 @@ const KEY_GAP: Duration = Duration::from_millis(5);
 /// 開始組字後的間隔：引擎這時在背景算周邊文字，人的下一鍵不會比這更快。
 const FIRST_KEY_GAP: Duration = Duration::from_millis(40);
 
-/// 官方主題詞庫「動漫與遊戲」的詞數與小詞庫數。每個詞依類型、依作品各出現一次。
-const PACK_WORDS: usize = 21_502;
-const PACKS: usize = 38;
+/// 官方主題詞庫「動漫與遊戲」加「台灣地名與路名」大約的詞數與檔案數。每個詞出現兩次，比實際多一些。
+const PACK_WORDS: usize = 45_117;
+const PACKS: usize = 39;
 /// 只有主題詞庫有的詞，讀音是三個 `ㄘㄟˋ`；打得出來才表示主題詞庫真的載入了。
 const PACK_PROBE: &str = "丁丁丁";
 const PACK_PROBE_KEYS: &str = "ho4";

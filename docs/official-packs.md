@@ -1,6 +1,11 @@
 # 官方主題詞庫的產生方式
 
-官方主題詞庫由 `ime-tools build-pack` 從 Wikidata 與中文維基百科產生，只收台灣譯名（[ADR 0012](adr/0012-phrase-packs-and-taiwan-naming.md)）。目前有一個群組：「動漫與遊戲」（作品、角色、招式），切成 38 個小詞庫，可以整組開關，也可以只開幾個。主題詞庫檔的格式與選字規則見 [phrase-packs.md](phrase-packs.md)。
+官方主題詞庫由 `ime-tools` 從公開資料產生（[ADR 0012](adr/0012-phrase-packs-and-taiwan-naming.md)）：
+
+- **動漫與遊戲**：作品、角色、招式，只收台灣譯名，來自 Wikidata 與中文維基百科。切成 38 個小詞庫，可以整組開關，也可以只開幾個。
+- **台灣地名與路名**：縣市、鄉鎮市區、村里與路名，來自政府開放資料。說明在[最後一節](#台灣地名與路名)。
+
+主題詞庫檔的格式與選字規則見 [phrase-packs.md](phrase-packs.md)。以下到「快照格式」為止說的是「動漫與遊戲」。
 
 ## 產生
 
@@ -99,4 +104,73 @@ Get-ChildItem data/packs/anime-games/anime-games-*.txt | ForEach-Object {
 }
 # 代表詞的打字範例
 cargo run --release -p ime-bench -- run --config gold/packs/official.json --gold gold/packs/anime-games-examples.tsv
+cargo run --release -p ime-bench -- run --config gold/packs/official.json --gold gold/packs/taiwan-places-examples.tsv
 ```
+
+## 台灣地名與路名
+
+一個詞庫、一個開關，不分縣市。檔頭的群組和名稱相同，所以設定介面把它放在「官方提供」，顯示成一般的一包。
+
+```powershell
+python scripts/fetch-place-sources.py                    # 抓快照，約十秒
+cargo run --release -p ime-tools -- build-places         # 讀快照、不連網，同一份快照結果相同
+cargo run --release -p ime-tools -- install-packs --from data/packs/taiwan-places
+```
+
+### 來源
+
+都是[政府資料開放授權條款第 1 版](https://data.gov.tw/license)，要標示提供機關，可以改作與散布。裡面沒有門牌或個人資料。
+
+| 內容 | 來源 |
+|---|---|
+| 路名 | 內政部戶政司[全國路名資料](https://data.gov.tw/dataset/35321)，115 年版 |
+| 縣市、鄉鎮市區 | 內政部國土測繪中心[鄉鎮市區清單](https://data.gov.tw/dataset/102011) |
+| 村里 | 內政部國土測繪中心[村里清單](https://data.gov.tw/dataset/102017) |
+
+快照在 `data/corpora/taiwan-places/`，UTF-8，欄位以 Tab 分隔：
+
+| 檔案 | 欄位 |
+|---|---|
+| `places.tsv` | 縣市、鄉鎮市區、村里 |
+| `roads.tsv` | 縣市、縣市加鄉鎮市區、路名 |
+| `source.tsv` | `date`、`roads`（路名資料的年版）、`sha256` |
+
+抓取時只統一編碼：全形轉半形、去掉標示罕用字的方括號，並把看得出是哪個字的自造字換回來（同一個鄉鎮市區的村里清單寫的是一般的字）。
+
+### 收哪些
+
+地名很多，又常和一般的詞或彼此同音。全部收進來會讓原本打對的句子變錯，所以：
+
+- 基礎模型已經有的詞不收，例如「忠孝東路」。
+- 異體字統一成現在通用的寫法（脚 → 腳、舘 → 館、臺 → 台）。想打「臺」的人在自行偏好裡設定。
+- 兩個字的只收縣市與鄉鎮市區。
+- 和一般的詞同音的不收：「員山」與「圓山」、「豐功路」與「公路」。
+- 「某某里」與「某某裡」同音。「某某」是一般的詞時，基礎模型看過它後面接「里」比接「裡」多才收：收「中正里」，不收「布袋里」。
+- 彼此同音時只收一個：最多鄉鎮市區在用的，一樣多時取比較常用的字。收「民權街」，不收「民全街」。
+
+沒有收的地名仍然可以逐字選，也可以加成自訂詞。
+
+破音字照 `places.rs` 的地名讀音表。常有兩種念法的兩種都收，例如「圳」念ㄗㄨㄣˋ或ㄓㄣˋ。詞典與教育部辭典都查不到讀音的字不猜。
+
+### 輸出
+
+都在 `data/packs/taiwan-places/`：
+
+| 檔案 | 內容 |
+|---|---|
+| `taiwan-places.txt` | 主題詞庫 |
+| `taiwan-places.NOTICE.txt` | 出處；授權要求標示，散佈時必須附上 |
+| `taiwan-places.dropped.tsv` | 沒有收的地名與原因 |
+| `taiwan-places.readings.txt` | 注音沒有把握的詞，以及查不到讀音而沒收的詞 |
+
+### 結果
+
+2026-12-26 的快照收了 23,616 個詞：
+
+| 測試 | 沒開 | 開啟 |
+|---|---|---|
+| 黃金集 525 句 | 83.43% | 83.43%，0 句變錯 |
+| 詞庫裡的地名單獨打 | 49.3% | 99.9% |
+| 自動標註集 19,904 句 | 82.98% | 83.48%，114 句變對、14 句變錯 |
+
+變錯的 14 句大多是同音的路名（鳳屏路與鳳平路）或字形（台南市與臺南市）。

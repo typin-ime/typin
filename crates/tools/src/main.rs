@@ -2,7 +2,7 @@
 
 use ime_learn::{PackStore, PhrasePack, default_user_dict_path, packs_dir_beside};
 use ime_tools::{
-    autogold, context, emoji, g2p::G2p, import_pack, libchewing, official_pack, review,
+    autogold, context, emoji, g2p::G2p, import_pack, libchewing, official_pack, places, review,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -17,6 +17,7 @@ const USAGE: &str = "usage:
   ime-tools build-context [--lexicon <dict/chewing_v4 資料夾>] [--list <條目清單>] [--corpus <條目文字資料夾>] [--out <評測句檔>] [--per-article <每篇最多幾句>]
   ime-tools review-gold [--lexicon <dict/chewing_v4 資料夾>] [--input <自動標註集 TSV>] [--out <黃金集 TSV>] [--rejected <略過清單>] [--sample <目標句數>] [--port <埠號>]
   ime-tools build-pack [--source <來源快照資料夾>] [--name <群組名稱>] [--parts <小詞庫清單>] [--dict <基礎詞庫檔>] [--out <輸出資料夾>]
+  ime-tools build-places [--source <來源快照資料夾>] [--dict <基礎詞庫檔>] [--out <輸出資料夾>]
   ime-tools build-emoji [--source <zh_Hant.xml 與 emoji-test.txt 所在資料夾>] [--cldr <CLDR 版本>] [--out <表情資料檔>]
   ime-tools import-pack --input <文字檔、CSV 或 TSV> [--name <名稱>] [--column <欄名或第幾欄>] [--version <版本>] [--source <來源>] [--license <授權>] [--dict <基礎詞庫檔>] [--dir <主題詞庫資料夾>]
   ime-tools install-packs --from <一個群組的資料夾> [--dir <主題詞庫資料夾>]
@@ -35,6 +36,7 @@ fn main() -> ExitCode {
         Some("build-context") => build_context(&args[1..]),
         Some("review-gold") => review_gold(&args[1..]),
         Some("build-pack") => build_official_pack(&args[1..]),
+        Some("build-places") => build_places(&args[1..]),
         Some("build-emoji") => build_emoji(&args[1..]),
         Some("import-pack") => import_personal_pack(&args[1..]),
         Some("install-packs") => install_packs(&args[1..]),
@@ -406,6 +408,38 @@ fn build_official_pack(args: &[String]) -> Result<(), Error> {
         println!("  {words:>6} {}", pack.meta.name);
         std::fs::write(file(&format!("-{id}.txt")), pack.to_text())?;
     }
+    println!("輸出         {}", out.display());
+    Ok(())
+}
+
+/// 由政府開放資料的快照產生官方主題詞庫「台灣地名與路名」。
+fn build_places(args: &[String]) -> Result<(), Error> {
+    let f = flags(
+        args,
+        &[
+            ("source", "data/corpora/taiwan-places"),
+            ("dict", "data/base.dict"),
+            ("out", "data/packs/taiwan-places"),
+        ],
+    )?;
+    let snapshot = places::Snapshot::load(Path::new(&f["source"]))?;
+    let dict_bytes = std::fs::read(&f["dict"]).map_err(|e| format!("{}: {e}", f["dict"]))?;
+    let dict = ime_core::BaseDict::from_bytes(&dict_bytes)?;
+    let build = snapshot.build(&G2p::from_base(&dict), &dict);
+    let pack = snapshot.pack(&build)?;
+
+    let out = PathBuf::from(&f["out"]);
+    let file = |suffix: &str| out.join(format!("taiwan-places{suffix}"));
+    std::fs::create_dir_all(&out)?;
+    std::fs::write(file(".txt"), pack.to_text())?;
+    std::fs::write(file(".NOTICE.txt"), snapshot.notice())?;
+    std::fs::write(file(".dropped.tsv"), places::dropped_tsv(&build.dropped))?;
+    let readings = official_pack::readings_report(&build.import);
+    std::fs::write(file(".readings.txt"), readings)?;
+    println!("收進主題詞庫 {} 個詞", build.import.words);
+    println!("沒有收       {} 個", build.dropped.len());
+    println!("讀音沒有把握 {} 個詞", build.import.pending.len());
+    println!("查不到讀音   {} 個", build.import.unreadable.len());
     println!("輸出         {}", out.display());
     Ok(())
 }

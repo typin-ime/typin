@@ -6,7 +6,7 @@ import { confirmView } from "./confirm.js";
 import { attempt, button, count, expander, h, head, icon, toast, toggle, toggleWith } from "./ui.js";
 
 /** 群組的圖示；沒列在這裡的用一般詞庫的。 */
-const groupIcons: Record<string, number> = { 動漫與遊戲: 0xe7fc };
+const groupIcons: Record<string, number> = { 動漫與遊戲: 0xe7fc, 台灣地名與路名: 0xe707 };
 const packIcon = 0xe8a5;
 const groupIcon = (group: Group) => groupIcons[group.name] ?? packIcon;
 
@@ -25,7 +25,8 @@ export async function packRows(): Promise<Row[]> {
   return [
     ...groups.flatMap((group) => [
       { id: groupRowId(group), icon: groupIcon(group), title: group.name, description: group.samples.join("、") },
-      ...group.packs.map((pack) => row(pack, groupIcon(group))),
+      // 只有一包時，卡片上沒有小詞庫可以跳過去。
+      ...(group.packs.length > 1 ? group.packs.map((pack) => row(pack, groupIcon(group))) : []),
     ]),
     ...packs.map((pack) => row(pack, packIcon)),
   ];
@@ -127,11 +128,14 @@ const sampleList = (words: string[]) => h("span", { class: "samples" }, ...words
 const fieldList = (fields: [string, string][]) =>
   h("dl", {}, ...fields.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 
+/** 群組的卡片。只有一包的群組沒有東西可以選，看起來就是一般的一包。 */
 function groupCard(group: Group, apply: (c: Changed) => void): HTMLElement {
   const total = group.packs.length;
+  const single = total === 1;
   let on = new Set(group.packs.filter((pack) => pack.enabled).map((pack) => pack.id));
   const state = () => {
     if (on.size === 0) return "關";
+    if (single) return "開";
     return on.size === total ? "全部開啟" : `已開 ${on.size} 個，共 ${total} 個`;
   };
 
@@ -194,11 +198,11 @@ function groupCard(group: Group, apply: (c: Changed) => void): HTMLElement {
   const panel = h(
     "div",
     { class: "panel" },
-    ...categories.flatMap((category, i) => [
+    ...(single ? [] : categories).flatMap((category, i) => [
       h("div", { class: "top" }, h("h4", {}, category), i === 0 && all),
       h("ul", { class: "kids", "aria-label": category }, ...group.packs.filter((pack) => pack.category === category).map(item)),
     ]),
-    h("p", { class: "t2 overlap" }, "同一個詞可能在好幾個小詞庫裡，關掉其中一個，詞不一定會消失。"),
+    !single && h("p", { class: "t2 overlap" }, "同一個詞可能在好幾個小詞庫裡，關掉其中一個，詞不一定會消失。"),
     fieldList([
       ["詞數", count(group.words)],
       ["版本", group.version],

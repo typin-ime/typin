@@ -778,7 +778,10 @@ fn is_kana(c: char) -> bool {
 }
 
 /// 讀 TSV；`#` 開頭的行是註解。
-fn rows<'a, const N: usize>(file: &str, text: &'a str) -> Result<Vec<[&'a str; N]>, String> {
+pub(crate) fn rows<'a, const N: usize>(
+    file: &str,
+    text: &'a str,
+) -> Result<Vec<[&'a str; N]>, String> {
     text.lines()
         .enumerate()
         .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))

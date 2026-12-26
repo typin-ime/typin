@@ -9,7 +9,7 @@ These will be in 0.1.0 Beta, the first public release.
 ### Added
 
 - Whole-sentence Zhuyin input with the Daqian layout. A small model on your computer chooses the characters, using the sentence and the text before it.
-- Phrase packs that can be turned on and off, and import of your own word lists (text or CSV). The anime and games pack comes in 38 parts, by kind and by series, that can be switched together or one by one.
+- Phrase packs that can be turned on and off, and import of your own word lists (text or CSV). The anime and games pack comes in 38 parts, by kind and by series, that can be switched together or one by one. A pack of Taiwanese places and roads covers towns, villages and road names.
 - Emoji and kaomoji from a Chinese word, and a symbol table.
 - Quick phrases that insert a long text.
 - Numbers in Chinese numerals, such as 壹仟貳佰參拾肆, from a selected number.

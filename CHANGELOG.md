@@ -8,6 +8,7 @@ These will be in 0.1.0 Beta, the first public release.
 
 ### Added
 
+- An installer in which you choose the features and phrase packs. It needs no network connection, puts everything back if it is stopped, and keeps your words and options when you update.
 - Whole-sentence Zhuyin input with the Daqian layout. A small model on your computer chooses the characters, using the sentence and the text before it.
 - Phrase packs that can be turned on and off, and import of your own word lists (text or CSV). The anime and games pack comes in 38 parts, by kind and by series, that can be switched together or one by one. A pack of Taiwanese places and roads covers towns, villages and road names.
 - Import of your user dictionary from Chewing (新酷音), McBopomofo (小麥注音), vChewing (威注音) and Microsoft Bopomofo.

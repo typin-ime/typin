@@ -121,6 +121,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ime-setup"
+version = "0.0.1"
+dependencies = [
+ "ime-learn",
+ "ime-options",
+ "windows-link",
+ "windows-registry",
+ "windows-sys",
+]
+
+[[package]]
 name = "ime-smoke"
 version = "0.0.1"
 dependencies = [
@@ -137,7 +148,9 @@ version = "0.0.1"
 dependencies = [
  "ime-core",
  "ime-learn",
+ "ime-setup",
  "ime-update",
+ "windows-sys",
 ]
 
 [[package]]

@@ -1566,12 +1566,14 @@ version = "0.0.1"
 dependencies = [
  "ime-learn",
  "ime-options",
+ "ime-setup",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
  "windows-registry",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1617,12 +1619,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ime-setup"
+version = "0.0.1"
+dependencies = [
+ "ime-learn",
+ "ime-options",
+ "windows-link 0.101.0",
+ "windows-registry",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "ime-tools"
 version = "0.0.1"
 dependencies = [
  "ime-core",
  "ime-learn",
+ "ime-setup",
  "ime-update",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

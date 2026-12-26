@@ -32,7 +32,7 @@ Typin is a free, open-source Zhuyin (Bopomofo) input method for Windows, made fo
 
 When the Beta is released, the installer will be on the [Releases](https://github.com/typin-ime/typin/releases) page. Until then, follow the [development guide](docs/development.md) to build and install it.
 
-The Beta will not have a code signature, so Windows will warn you when you open the installer. Download it only from the Releases page.
+The Beta will not have a code signature, so Windows will warn you when you open the installer, and Smart App Control will block it. The [installation guide](docs/install.md) explains each warning. Download the installer only from the Releases page.
 
 After installing, press <kbd>Win</kbd>+<kbd>Space</kbd> until 「Typin 注音」 is selected.
 

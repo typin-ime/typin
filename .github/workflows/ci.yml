@@ -100,8 +100,6 @@ jobs:
     # 每鍵延遲和同一台機器上的前一個版本比，因為 GitHub 每次分到的機器快慢差到兩倍。
     # 說明見 docs/resource-gates.md。獨立一個 job，量的時候才不會和其他測試搶 CPU。
     runs-on: windows-latest
-    env:
-      LEXICON_REV: 6edeee888a5f555e5f3a8dd68ecfbd299d6b8591
     steps:
       - uses: actions/checkout@v4
         with:
@@ -109,19 +107,49 @@ jobs:
           fetch-depth: 2
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: 快取基礎詞庫
-        id: dict
-        uses: actions/cache@v4
-        with:
-          path: data/base.dict
-          key: base-dict-${{ env.LEXICON_REV }}-${{ hashFiles('crates/tools/src/**', 'crates/core/src/dict.rs', 'crates/core/src/syllable.rs') }}
-      - name: 建立基礎詞庫
-        if: steps.dict.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          ./scripts/fetch-libchewing-data.ps1 -Commit $env:LEXICON_REV
-          cargo run --release -p ime-tools -- build-dict --rev $env:LEXICON_REV
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: ./.github/actions/base-dict
       - name: 資源閘門
         shell: pwsh
         run: ./scripts/compare-latency.ps1
+
+  installer:
+    # 用測試憑證做出簽過章的安裝檔，再真的安裝、更新、移除一次。機器用完就丟，所以可以這樣測。
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            settings
+          # 編譯要二十分鐘；後面的安裝測試失敗時也留著，修好重跑才快。
+          cache-on-failure: true
+      - uses: ./.github/actions/base-dict
+      - name: 做安裝檔並簽章
+        shell: pwsh
+        run: |
+          # 模型不在版控裡；讀不懂時引擎只用 n-gram 選字，不影響安裝。
+          Set-Content data/reranker.bin 'not a model'
+          New-Item -ItemType Directory data/packs/slang | Out-Null
+          Set-Content data/packs/slang/slang.txt "# 名稱：流行語`n# 群組：流行語`n# 代表詞：母湯`n母湯 ㄇㄨˇ ㄊㄤ"
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Typin CI test' -CertStoreLocation Cert:\LocalMachine\My
+          $trusted = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
+          $trusted.Open('ReadWrite')
+          $trusted.Add([Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$cert.RawData))
+          $trusted.Close()
+          ./scripts/build-installer.ps1 -DataVersion 2026010101 -SignWith $cert.Thumbprint
+          $signed = @(Get-ChildItem target/installer -Recurse -File | Where-Object Extension -In '.exe', '.dll', '.msi')
+          $bad = $signed | Get-AuthenticodeSignature | Where-Object { $_.Status -ne 'Valid' -or $_.SignerCertificate.Thumbprint -ne $cert.Thumbprint }
+          if ($bad) { $bad | Format-List Path, Status, StatusMessage; throw '有檔案沒有簽好' }
+          "$($signed.Count) 個檔案的簽章都有效"
+      - name: 安裝、更新、移除
+        shell: pwsh
+        run: ./scripts/test-installer.ps1 -ThisComputerIsDisposable
+      - name: 保留安裝紀錄
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-logs
+          path: target/installer/*.log
+          if-no-files-found: ignore

@@ -1,0 +1,23 @@
+name: 基礎詞庫
+description: 從快取拿 data/base.dict 與它的授權說明，沒有就建立一份。
+runs:
+  using: composite
+  steps:
+    - name: 來源的版本
+      shell: bash
+      run: echo "LEXICON_REV=6edeee888a5f555e5f3a8dd68ecfbd299d6b8591" >> "$GITHUB_ENV"
+    - name: 快取基礎詞庫
+      id: dict
+      uses: actions/cache@v4
+      with:
+        path: |
+          data/base.dict
+          data/base.dict.NOTICE.txt
+        key: base-dict-${{ env.LEXICON_REV }}-${{ hashFiles('crates/tools/src/**', 'crates/core/src/dict.rs', 'crates/core/src/syllable.rs') }}
+    - name: 建立基礎詞庫
+      if: steps.dict.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        ./scripts/fetch-libchewing-data.ps1 -Commit $env:LEXICON_REV
+        cargo run --release -p ime-tools -- build-dict --rev $env:LEXICON_REV
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

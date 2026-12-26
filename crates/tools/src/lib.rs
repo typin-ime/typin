@@ -11,6 +11,8 @@ pub mod g2p;
 pub mod import_pack;
 pub mod libchewing;
 pub mod marks;
+#[cfg(windows)]
+pub mod msi;
 pub mod official_pack;
 pub mod opencc;
 pub mod other_ime;

@@ -32,7 +32,7 @@ Typin 是 Windows 上免費、開放原始碼的注音輸入法，為台灣的�
 
 Beta 發布後，安裝檔會放在 [Releases](https://github.com/typin-ime/typin/releases)。在那之前，請照[開發說明](docs/development.md)建置與安裝。
 
-Beta 沒有程式碼簽章，打開安裝檔時 Windows 會跳出警告。請只從 Releases 下載。
+Beta 沒有程式碼簽章，打開安裝檔時 Windows 會跳出警告；智慧型應用程式控制開啟時不能安裝。每個警告的意思與做法見[安裝說明](docs/install.zh-TW.md)。請只從 Releases 下載。
 
 裝好後按 <kbd>Win</kbd>+<kbd>Space</kbd>，切到「Typin 注音」就能開始打字。
 

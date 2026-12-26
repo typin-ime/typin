@@ -1,4 +1,4 @@
-# ADR 0007：引擎與薄殼不得連網。列出它們的所有正常依賴（所有平台），碰到已知的網路相關 crate，
+# ADR 0007：引擎、薄殼與安裝時執行的動作不得連網。列出它們的所有正常依賴（所有平台），碰到已知的網路相關 crate，
 # 或開了 Windows 的網路 API，就失敗。只有 ime-updater 可以連網。CI 每次都跑。
 #
 #   pwsh scripts/check-engine-offline.ps1
@@ -12,7 +12,7 @@ $banned = @(
     'url', 'windows-sys-networking', 'ime-updater'
 )
 
-foreach ($package in 'ime-engine', 'ime-tsf') {
+foreach ($package in 'ime-engine', 'ime-tsf', 'ime-setup') {
     $lines = cargo tree -p $package --target all -e features,normal,build --prefix none --format '{p}'
     if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
     $network = $lines | Where-Object { $_ -match 'feature "Win32_Networking' }

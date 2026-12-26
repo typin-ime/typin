@@ -51,6 +51,8 @@
 - WebView2 是微軟的元件，設定視窗開著時會自己更新元件。那個視窗會顯示你的詞，但畫面不允許發出網路要求。詳情見微軟的[隱私權聲明](https://privacy.microsoft.com/privacystatement)。
 - 按「原始碼」、「回報問題」或「前往下載」時，會用瀏覽器打開 GitHub。
 
+**安裝視窗：** 檔案都在安裝檔裡，不需要下載。它也用 WebView2 顯示，和設定視窗一樣。
+
 **自動更新：** 預設關閉，由你在「Typin 設定」›「更新」打開。關著時不會連網，也沒有程式在背景等。
 
 打開之後，另一個程式 `ime-updater.exe` 每天檢查一次，你按「檢查」時也會。它從我們在 GitHub 的發布頁下載詞庫、主題詞庫與模型，只用檔名要檔案，不會送出你的詞、設定、版本或任何識別碼。和一般下載一樣，GitHub 看得到你的 IP 位址，詳情見 [GitHub 的隱私權聲明](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)。簽章是我們的檔案才會使用。
@@ -59,7 +61,7 @@
 
 - **學習紀錄**：「Typin 設定」›「學習紀錄」，可以刪一筆或全部忘記。
 - **自訂詞與主題詞庫**：「Typin 設定」›「詞庫」。
-- **全部**：移除 Typin，再刪掉 `%APPDATA%\Typin`、`%LOCALAPPDATA%\Typin`、`%LOCALAPPDATA%\io.github.typin-ime.settings` 與上面的登錄機碼。只移除 Typin 時會保留它們，重新安裝後你的詞還在。
+- **全部**：移除 Typin，再刪掉 `%APPDATA%\Typin` 與上面的登錄機碼。只移除 Typin 時，會刪掉下載的資料與設定視窗的工作檔案，其他的留著，重新安裝後你的詞還在。
 
 ## 回報問題時
 

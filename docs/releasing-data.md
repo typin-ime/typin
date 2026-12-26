@@ -44,7 +44,7 @@ cargo run --release -p ime-tools -- update-key --out <repo 以外的位置>\typi
 
 5. 打開「自動更新」檢查一次，確認裝得起來。
 
-安裝程式附的資料也用同一個指令的輸出。裡面的 `data-version` 要放在 `base.dict` 旁邊，更新程序才知道附的是第幾號，不會換成更舊的。
+安裝檔附的資料也用同一個指令的輸出，做安裝檔時把編號交給 `-DataVersion`（見[發布程式的新版本](releasing.md)），更新程序才知道附的是第幾號，不會換成更舊的。
 
 資料檔的格式改到舊程式讀不懂時，把 `crates/update/src/manifest.rs` 的 `FORMAT` 加一。舊程式看到之後不會下載，只會請使用者更新程式。
 

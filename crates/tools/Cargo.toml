@@ -11,7 +11,12 @@ ime-core.workspace = true
 ime-learn.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+ime-setup.workspace = true
 ime-update.workspace = true
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_System_ApplicationInstallationAndServicing",
+] }
 
 [lints]
 workspace = true

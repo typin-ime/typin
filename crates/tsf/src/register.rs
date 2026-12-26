@@ -29,10 +29,16 @@ fn clsid_key() -> String {
     format!(r"SOFTWARE\Classes\CLSID\{{{CLSID:?}}}")
 }
 
-/// TSF 存放這個輸入法設定檔的機碼。
+/// TSF 存放這個輸入法的機碼。
+fn tip_key() -> String {
+    format!(r"SOFTWARE\Microsoft\CTF\TIP\{{{CLSID:?}}}")
+}
+
+/// 底下存放設定檔的機碼。
 fn profile_key() -> String {
     format!(
-        r"SOFTWARE\Microsoft\CTF\TIP\{{{CLSID:?}}}\LanguageProfile\0x{LANGID_ZH_TW:08x}\{{{PROFILE:?}}}"
+        r"{}\LanguageProfile\0x{LANGID_ZH_TW:08x}\{{{PROFILE:?}}}",
+        tip_key()
     )
 }
 
@@ -129,6 +135,8 @@ pub fn unregister() -> Result<()> {
             Err(e) => note(Err(e)),
         }
     }
+    // TSF 只清掉裡面的東西，會留下空的機碼。
+    let _ = windows_registry::LOCAL_MACHINE.remove_tree(tip_key());
     note(windows_registry::LOCAL_MACHINE.remove_tree(clsid_key()));
     first_error.map_or(Ok(()), Err)
 }

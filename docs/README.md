@@ -11,9 +11,11 @@
 
 ## 使用與資料格式
 
+- [安裝說明](install.zh-TW.md)
 - [自訂詞、學習紀錄與快速片語](user-dict.md)
 - [主題詞庫格式與操作](phrase-packs.md)
 - [官方主題詞庫的產生方式](official-packs.md)
+- [發布程式的新版本](releasing.md)
 - [發布資料更新](releasing-data.md)
 - [隱私說明](../PRIVACY.zh-TW.md)
 

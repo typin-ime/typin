@@ -104,7 +104,9 @@ cargo run --manifest-path settings/Cargo.toml -p ime-installer -- --rehearse ins
 
 - `--rehearse` 走過每一步而不裝程式檔：`install` 是第一次安裝，`update` 是已經裝過，`fail` 會做到一半失敗。
 - 選好的功能與主題詞庫會真的存下來，所以要另外給 `--user-dict` 與 `--options-key`，才不會改到自己的設定。
-- 不給 `--rehearse` 時會說安裝檔不完整，因為安裝程式檔的部分還沒做。它要實作 `installer/src/package.rs` 的 `Package`，失敗或取消時必須把電腦恢復成原樣。
+- 不給 `--rehearse` 時會說安裝檔不完整：直接用 `cargo` 編譯的裡面沒有包程式檔。
+
+要做出真的安裝檔，執行 `pwsh scripts/build-installer.ps1`，成品在 `target/installer`；裡面有什麼、怎麼簽章見[發布程式的新版本](releasing.md)。裝之前先用 `tsf-uninstall.ps1` 移除開發版：兩個註冊的是同一個輸入法，後裝的會蓋掉先裝的。
 
 ## 改畫面
 
@@ -129,6 +131,7 @@ cargo run --manifest-path settings/Cargo.toml -p ime-installer -- --rehearse ins
 | 引擎與薄殼不連網 | `./scripts/check-engine-offline.ps1` | 加了相依套件時，CI 會擋 |
 | Fuzzing | 見 [fuzzing.md](fuzzing.md) | 改了組字狀態機或 IPC 協定時，CI 會擋 |
 | 記憶體、冷啟動與每鍵延遲 | 見 [resource-gates.md](resource-gates.md) | 改了引擎時，CI 會擋 |
+| 安裝、更新、移除 | `scripts/test-installer.ps1`，會改動整台電腦，不要在自己的電腦執行 | 改了安裝檔時，CI 會擋 |
 | 在 Office、瀏覽器、VS Code 裡自動打字 | `pwsh scripts/smoke.ps1`，見 [smoke-tests.md](smoke-tests.md) | 改了薄殼時；CI 不能跑，要在自己的電腦上跑 |
 | 選字品質 | 見下一節 | 改了會影響選字的程式、詞庫或模型時 |
 

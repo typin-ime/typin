@@ -127,13 +127,10 @@ impl Choices {
             .collect()
     }
 
-    /// 把一包放進使用者的資料夾。`on` 是要不要開啟；更新時是 `None`，維持原本的開關。
-    pub fn install_pack(&self, pack: &Pack, on: Option<bool>) -> io::Result<()> {
+    /// 把一包放進使用者的資料夾，並決定要不要開啟。
+    pub fn install_pack(&self, pack: &Pack, on: bool) -> io::Result<()> {
         self.store.install_group(&pack.from)?;
-        match on {
-            Some(on) => self.store.set_group_enabled(&pack.name, on),
-            None => Ok(()),
-        }
+        self.store.set_group_enabled(&pack.name, on)
     }
 
     /// 只寫有改的，沒改的以後就跟著預設值走。
@@ -256,7 +253,7 @@ mod tests {
         let env = Env::new("chosen");
         for pack in env.choices.packs() {
             let on = pack.name == "動漫";
-            env.choices.install_pack(&pack, Some(on)).unwrap();
+            env.choices.install_pack(&pack, on).unwrap();
         }
         assert_eq!(
             env.choices.store.list().len(),
@@ -265,28 +262,6 @@ mod tests {
         );
         assert_eq!(env.enabled(), ["a", "b"]);
         assert_eq!(env.packs(), [on("動漫", true), on("流行語", false)]);
-    }
-
-    #[test]
-    fn an_update_keeps_what_was_turned_on() {
-        let env = Env::new("update");
-        for pack in env.choices.packs() {
-            env.choices.install_pack(&pack, Some(true)).unwrap();
-        }
-        env.choices.store.set_enabled("a", false).unwrap();
-        env.choices
-            .store
-            .set_group_enabled("流行語", false)
-            .unwrap();
-        let path = env.dir.join("official/anime/a.txt");
-        let newer = std::fs::read_to_string(&path).unwrap() + "新詞 ㄒㄧㄣ ㄘˊ\n";
-        std::fs::write(path, &newer).unwrap();
-        for pack in env.choices.packs() {
-            env.choices.install_pack(&pack, None).unwrap();
-        }
-        assert_eq!(env.enabled(), ["b"]);
-        let installed = std::fs::read_to_string(env.choices.store.path("a")).unwrap();
-        assert_eq!(installed, newer);
     }
 
     #[test]

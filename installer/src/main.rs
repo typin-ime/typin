@@ -1,14 +1,17 @@
 //! 安裝與首次使用的視窗（docs/design/mockups/2026-12-installer.html）。
 //!
 //! 用法：`ime-installer [--packs DIR] [--user-dict PATH] [--options-key KEY] [--rehearse install|update|fail]`。
-//! `--packs` 預設是執行檔旁的 `packs`，一包官方主題詞庫一個資料夾。`--rehearse` 走過每一步而不裝程式檔，
-//! 但選好的功能與主題詞庫會真的存下來；試的時候另外給 `--user-dict` 與 `--options-key`。
+//! 程式檔與官方主題詞庫都包在執行檔裡，由 `scripts/build-installer.ps1` 放進去。`--packs` 改用別的主題詞庫，
+//! 一包一個資料夾。`--rehearse` 走過每一步而不裝程式檔，但選好的功能與主題詞庫會真的存下來；
+//! 試的時候另外給 `--user-dict` 與 `--options-key`。
 //!
 //! 這個程式不連網，也不需要系統管理員權限：選擇寫在使用者自己的登錄與資料夾。
 #![windows_subsystem = "windows"]
 
 mod choices;
+mod msi;
 mod package;
+mod payload;
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
@@ -16,13 +19,16 @@ use std::time::Duration;
 use choices::{Choices, FeatureChoice, Pack};
 use ime_learn::{PackStore, UserFiles};
 use ime_options::Options;
+use msi::Msi;
 use package::{Missing, Package, Rehearsal, Stopped};
+use payload::Payload;
 use serde::Serialize;
-use tauri::{LogicalSize, Manager, State, WebviewWindow, WindowEvent};
+use tauri::{LogicalSize, Manager, RunEvent, State, WebviewWindow, WindowEvent};
 
 struct App {
     package: Box<dyn Package>,
     choices: Choices,
+    payload: Option<Payload>,
     /// 正在安裝；這時關視窗要先問。
     installing: AtomicBool,
     /// 使用者按了停止。
@@ -31,11 +37,16 @@ struct App {
 
 impl App {
     fn from_args() -> Result<Self, String> {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let mut official = exe.with_file_name("packs");
+        let payload = Payload::embedded();
+        let mut official = payload.as_ref().map(Payload::packs).unwrap_or_default();
         let mut user_dict = None;
         let mut options = Options::default();
-        let mut package: Box<dyn Package> = Box::new(Missing);
+        let mut package: Box<dyn Package> = match &payload {
+            Some(payload) => Box::new(Msi {
+                path: payload.msi(),
+            }),
+            None => Box::new(Missing),
+        };
         let mut args = std::env::args().skip(1);
         while let Some(flag) = args.next() {
             let value = args.next().ok_or_else(|| format!("{flag} 需要一個值"))?;
@@ -62,6 +73,7 @@ impl App {
                 store: PackStore::open(files.packs_dir),
                 official,
             },
+            payload,
             installing: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         })
@@ -79,6 +91,10 @@ struct Start {
 
 #[tauri::command(async)]
 fn start(app: State<App>) -> Start {
+    // 解不開時主題詞庫是空的，安裝也會說失敗，所以這裡不用另外處理。
+    if let Some(payload) = &app.payload {
+        let _ = payload.unpack();
+    }
     Start {
         update: app.package.installed(),
         features: app.choices.features(),
@@ -162,6 +178,10 @@ fn run(
         Err(Stopped::Failed(reason)) => return Outcome::Failed(reason),
     }
 
+    // 更新時主題詞庫已經跟著程式檔換好，選擇也都留著。
+    if update {
+        return Outcome::Done;
+    }
     let mut problems = Vec::new();
     let packs = choices.packs();
     let steps = packs.len() as f64 + 1.0;
@@ -173,18 +193,16 @@ fn run(
             // 沒選的也會放進去，但不說，免得以為選錯了。
             item: on.then_some(pack.name.as_str()),
         });
-        if let Err(e) = choices.install_pack(pack, (!update).then_some(on)) {
+        if let Err(e) = choices.install_pack(pack, on) {
             problems.push(format!("{}：{e}", pack.name));
         }
     }
-    if !update {
-        progress(Progress {
-            value: value(packs.len()),
-            item: Some("你的設定"),
-        });
-        if let Err(e) = choices.save_features(features) {
-            problems.push(format!("功能：{e}"));
-        }
+    progress(Progress {
+        value: value(packs.len()),
+        item: Some("你的設定"),
+    });
+    if let Err(e) = choices.save_features(features) {
+        problems.push(format!("功能：{e}"));
     }
     progress(Progress {
         value: 1.0,
@@ -248,6 +266,14 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if let Some(payload) = &app.payload {
+        if tauri::webview_version().is_err() {
+            let done = msi::install_without_window(payload);
+            std::process::exit(if done { 0 } else { 1 });
+        }
+        // SAFETY: 這時還只有主執行緒，沒有別人在讀環境變數。
+        unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", payload.webview()) };
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
@@ -275,8 +301,15 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             start, install, stop, minimize, close, fit
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to start the installer window");
+        .build(tauri::generate_context!())
+        .expect("failed to start the installer window")
+        .run(|app, event| {
+            if let RunEvent::Exit = event
+                && let Some(payload) = &app.state::<App>().payload
+            {
+                payload.remove();
+            }
+        });
 }
 
 #[cfg(test)]
@@ -382,8 +415,7 @@ mod tests {
         let env = Env::new("update");
         assert_eq!(env.run(&rehearsal(true, false), false).0, Outcome::Done);
         assert!(!env.choices.options.fuzzy_sounds());
-        let packs = env.choices.store.list();
-        assert_eq!((packs.len(), packs[0].enabled), (1, false));
+        assert!(env.untouched());
     }
 
     #[test]

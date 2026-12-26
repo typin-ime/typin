@@ -27,6 +27,8 @@ const USAGE: &str = "usage:
   ime-tools disable-pack --name <主題詞庫> [--dir <主題詞庫資料夾>]
   ime-tools update-key --out <存私鑰的檔案>
   ime-tools build-update --key <私鑰檔> --serial <編號，例如 2026122601> --packs <typin-data 的 packs 資料夾> [--data <資料檔資料夾>] [--out <輸出資料夾>]
+  ime-tools build-msi --files <要安裝的檔案> --actions <ime_setup.dll> [--icon <圖示>] [--out <MSI 檔>] [--version <版本>] [--fail true]
+  ime-tools build-cab --files <資料夾> --out <CAB 檔>
 主題詞庫資料夾預設是 %APPDATA%\\Typin\\packs（引擎讀取的位置）。";
 
 type Error = Box<dyn std::error::Error>;
@@ -50,6 +52,10 @@ fn main() -> ExitCode {
         Some("update-key") => new_update_key(&args[1..]),
         #[cfg(windows)]
         Some("build-update") => build_update(&args[1..]),
+        #[cfg(windows)]
+        Some("build-msi") => build_msi(&args[1..]),
+        #[cfg(windows)]
+        Some("build-cab") => build_cab(&args[1..]),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -130,6 +136,41 @@ fn build_update(args: &[String]) -> Result<(), Error> {
     if !release::is_release_key(&key.public()) {
         println!("注意：RELEASE_KEYS 裡沒有這把公鑰，正式的程式不會接受這次更新");
     }
+    Ok(())
+}
+
+/// 平常用 `scripts/build-installer.ps1`，它會先準備好檔案。
+#[cfg(windows)]
+fn build_msi(args: &[String]) -> Result<(), Error> {
+    use ime_tools::msi;
+    let f = flags(
+        args,
+        &[
+            ("files", ""),
+            ("actions", ""),
+            ("icon", "settings/icons/icon.ico"),
+            ("out", "target/installer/Typin.msi"),
+            ("version", ime_setup::VERSION),
+            ("fail", ""),
+        ],
+    )?;
+    let sources = msi::Sources {
+        files: Path::new(required(&f, "files")?),
+        actions: Path::new(required(&f, "actions")?),
+        icon: Path::new(&f["icon"]),
+        version: &f["version"],
+        fails: f["fail"] == "true",
+    };
+    msi::build(&sources, Path::new(&f["out"]))?;
+    println!("{}", f["out"]);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn build_cab(args: &[String]) -> Result<(), Error> {
+    let f = flags(args, &[("files", ""), ("out", "")])?;
+    let (files, out) = (required(&f, "files")?, required(&f, "out")?);
+    ime_tools::msi::cab_folder(Path::new(files), Path::new(out))?;
     Ok(())
 }
 

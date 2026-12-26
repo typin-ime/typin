@@ -491,7 +491,9 @@ fn the_gate_covers_every_official_pack() {
     let mut expected: Vec<String> = rows
         .filter_map(|row| row.split_once('\t'))
         .map(|(id, _)| format!("data/packs/anime-games/anime-games-{id}.txt"))
-        .chain(["data/packs/taiwan-places/taiwan-places.txt".to_owned()])
+        .chain(
+            ["taiwan-places/taiwan-places", "slang/slang"].map(|id| format!("data/packs/{id}.txt")),
+        )
         .collect();
     let config = include_str!("../../../gold/packs/official.json");
     let quoted = config.split('"').filter(|s| s.ends_with(".txt"));

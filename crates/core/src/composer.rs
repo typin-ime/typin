@@ -399,6 +399,37 @@ fn taught_spans<D: Dictionary>(
     out
 }
 
+/// `segments` 中模型不能拆成單字的主題詞庫詞：(起始音節, 音節數)。
+fn pack_spans<D: Dictionary>(
+    dict: &LayeredDict<'_, D>,
+    segments: &[Segment],
+) -> Vec<(usize, usize)> {
+    let mut start = 0;
+    let mut out = Vec::new();
+    for s in segments {
+        if dict.keeps_whole(s) {
+            out.push((start, s.syllables));
+        }
+        start += s.syllables;
+    }
+    out
+}
+
+/// `segments` 是不是把其中一段原地拆成單字。換成別的詞，或斷在別的地方，都不算。
+fn breaks_up(segments: &[Segment], spans: &[(usize, usize)]) -> bool {
+    let mut starts = HashSet::new();
+    let mut at = 0;
+    for s in segments {
+        if s.syllables == 1 {
+            starts.insert(at);
+        }
+        at += s.syllables;
+    }
+    spans
+        .iter()
+        .any(|&(start, len)| (start..start + len).all(|i| starts.contains(&i)))
+}
+
 /// `segments` 在每一段教過的詞的位置上，是不是同樣的字。斷詞可以不同。
 fn keeps(segments: &[Segment], taught: &[(usize, usize, String)]) -> bool {
     // 每個音節對到的字；一個詞的字數和音節數不同時，整個詞算在它的第一個音節。
@@ -2524,6 +2555,11 @@ impl<D: Dictionary> Composer<D> {
         let taught = taught_spans(&dict, &best);
         if !taught.is_empty() {
             candidates.retain(|h| keeps(&h.segments, &taught));
+        }
+        // 模型少見主題詞庫的詞，常把它換成同音的單字（「笑鼠」變成「肖鼠」）。
+        let from_packs = pack_spans(&dict, &best);
+        if !from_packs.is_empty() {
+            candidates.retain(|h| !breaks_up(&h.segments, &from_packs));
         }
         if dict.has_learned() {
             let mut first = true;
@@ -4914,6 +4950,31 @@ mod tests {
                 .with_phrase_pack(test_pack(&[("ㄅㄢˇ ㄅㄣˇ", word)]));
             assert_eq!(type_text(&mut c, "1031p3"), word);
         }
+    }
+
+    #[test]
+    fn the_reranker_never_breaks_a_phrase_pack_word_into_single_characters() {
+        let mut b = DictBuilder::new();
+        for (text, reading, score) in [
+            ("板", "ㄅㄢˇ", -5.0),
+            ("本", "ㄅㄣˇ", -5.0),
+            ("版本", "ㄅㄢˇ ㄅㄣˇ", -7.4),
+            ("坂本", "ㄅㄢˇ ㄅㄣˇ", -7.6),
+        ] {
+            b.add_phrase(text, &syl(reading), score, Variant::Primary);
+        }
+        let bytes = b.build();
+        let typed = |pick, packs| {
+            let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap())
+                .with_reranker(FakeReranker::picking(pick));
+            c.set_phrase_packs(packs);
+            type_text(&mut c, "1031p3")
+        };
+        let pack = |text| vec![test_pack(&[("ㄅㄢˇ ㄅㄣˇ", text)])];
+        assert_eq!(typed("板本", vec![]), "板本", "沒開主題詞庫時照模型的");
+        assert_eq!(typed("板本", pack("坂本")), "坂本", "不拆成單字");
+        assert_eq!(typed("版本", pack("坂本")), "版本", "可以換成別的詞");
+        assert_eq!(typed("板本", pack("阪本")), "板本", "可能只是巧合");
     }
 
     #[test]

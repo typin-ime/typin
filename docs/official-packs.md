@@ -1,9 +1,10 @@
 # 官方主題詞庫的產生方式
 
-官方主題詞庫由 `ime-tools` 從公開資料產生（[ADR 0012](adr/0012-phrase-packs-and-taiwan-naming.md)）：
+官方主題詞庫（[ADR 0012](adr/0012-phrase-packs-and-taiwan-naming.md)）有三個，前兩個由 `ime-tools` 從公開資料產生，「流行語」是自己寫的：
 
 - **動漫與遊戲**：作品、角色、招式，只收台灣譯名，來自 Wikidata 與中文維基百科。切成 38 個小詞庫，可以整組開關，也可以只開幾個。
-- **台灣地名與路名**：縣市、鄉鎮市區、村里與路名，來自政府開放資料。說明在[最後一節](#台灣地名與路名)。
+- **台灣地名與路名**：縣市、鄉鎮市區、村里與路名，來自政府開放資料。說明在[台灣地名與路名](#台灣地名與路名)。
+- **流行語**：台灣網路與日常的流行語。說明在[最後一節](#流行語)。
 
 主題詞庫檔的格式與選字規則見 [phrase-packs.md](phrase-packs.md)。以下到「快照格式」為止說的是「動漫與遊戲」。
 
@@ -105,6 +106,7 @@ Get-ChildItem data/packs/anime-games/anime-games-*.txt | ForEach-Object {
 # 代表詞的打字範例
 cargo run --release -p ime-bench -- run --config gold/packs/official.json --gold gold/packs/anime-games-examples.tsv
 cargo run --release -p ime-bench -- run --config gold/packs/official.json --gold gold/packs/taiwan-places-examples.tsv
+cargo run --release -p ime-bench -- run --config gold/packs/official.json --gold gold/packs/slang-examples.tsv
 ```
 
 ## 台灣地名與路名
@@ -174,3 +176,35 @@ cargo run --release -p ime-tools -- install-packs --from data/packs/taiwan-place
 | 自動標註集 19,904 句 | 82.98% | 83.48%，114 句變對、14 句變錯 |
 
 變錯的 14 句大多是同音的路名（鳳屏路與鳳平路）或字形（台南市與臺南市）。
+
+## 流行語
+
+一個檔案、一個開關。沒有授權可以用的公開詞表，所以由專案自己寫，授權 CC0 1.0。直接改 [typin-data](https://github.com/typin-ime/typin-data) 的 `packs/slang/slang.txt`，不必產生；把 `packs/slang` 複製到這裡的 `data/packs/slang` 就能跑上面的把關。
+
+### 收哪些
+
+- 台灣日常聊天看得到的說法，例如「不揪」「已讀不回」「盧小小」。
+- 不收髒話、罵人的話、性與政治相關的詞，也不收只在其他地區流行的說法。
+- 來源詞庫已經有的詞不收，例如「傻眼」「安安」。
+- 很多人會打、第一個候選卻不成詞的，另外放進基礎模型（`crates/tools/lexicon/additions.tsv`），例如「奧客」（奧克）。其中會被神經重排拆成單字的，流行語裡也留著，例如「人設」（人社）。
+- 和常用詞完全同音、又幾乎沒人會想打的不收，例如「塊陶」（快逃）。
+
+### 注音
+
+- 先寫下平常的念法，再和 `import-pack` 自動標的比對，不一樣的逐一看過。
+- 有兩種常見念法的兩種都收，例如「哈囉」的「囉」念ㄌㄨㄛ或ㄌㄨㄛˊ。
+- 台語借來的詞沒有標準的注音，台語音和國字音都收，例如「落漆」念ㄌㄨㄛˋ ㄑㄧ或ㄌㄠˋ ㄑㄧ。
+
+### 結果
+
+2026-12-27 收了 257 個詞。以下都含神經重排：
+
+| 測試 | 沒開 | 開啟 |
+|---|---|---|
+| 黃金集與回歸句 525 句 | 88.57% | 88.57%，0 句變錯 |
+| 自動標註集 19,904 句 | 87.34% | 87.34%，2 句變對；另有 1 句題目寫「地圖炮」，開啟後打出「地圖砲」 |
+| 新聞稿與活動介紹的子句 17,408 句 | 88.72% | 88.72%，0 句變錯 |
+| 詞庫裡的詞單獨打 | 78.3% | 97.8% |
+| 打字範例 38 句 | 25 句 | 38 句 |
+
+三個官方主題詞庫一起開，黃金集與回歸句也是 0 句變錯。單獨打還排不到第一的，大多是同音的詞更常用，例如「甲意」與「假意」，可以在候選窗選。

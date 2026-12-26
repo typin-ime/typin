@@ -31,21 +31,26 @@ const COMMON_FORMS: [(&str, &str); 4] = [("羣", "群"), ("牀", "床"), ("竈",
 
 /// 來源詞庫沒有的現代常用詞。
 const ADDITIONS: &str = include_str!("../lexicon/additions.tsv");
-/// 補進來的詞的 unigram（log10）：比拆成單字高，比常用的同音詞低。
+/// 補進來的詞沒有寫分數時的 unigram（log10）：比拆成單字高，比常用的同音詞低。
 const ADDITION_LOG_PROB: f32 = -6.0;
 
-/// 讀取補充詞：每行一個詞與注音。
-fn additions() -> impl Iterator<Item = (&'static str, Vec<Syllable>)> {
+/// 讀取補充詞：每行一個詞、注音與可省略的分數。
+fn additions() -> impl Iterator<Item = (&'static str, Vec<Syllable>, f32)> {
     ADDITIONS
         .lines()
         .filter(|line| !line.starts_with('#'))
         .map(|line| {
-            let (text, zhuyin) = line.split_once('\t').expect("詞與注音以 Tab 分隔");
+            let mut fields = line.split('\t');
+            let text = fields.next().expect("詞");
+            let zhuyin = fields.next().expect("詞與注音以 Tab 分隔");
+            let log_prob = fields
+                .next()
+                .map_or(ADDITION_LOG_PROB, |s| s.parse().expect("補充詞的分數"));
             let syllables = zhuyin
                 .split(' ')
                 .map(|s| s.parse().expect("補充詞的注音"))
                 .collect();
-            (text, syllables)
+            (text, syllables, log_prob)
         })
 }
 
@@ -132,9 +137,9 @@ pub fn convert(source: &Path) -> io::Result<Conversion> {
         builder.add_phrase(&e.text, &e.syllables, log_prob, e.variant);
         known.insert(&e.text);
     }
-    for (text, syllables) in additions() {
+    for (text, syllables, log_prob) in additions() {
         if known.insert(text) {
-            builder.add_phrase(text, &syllables, ADDITION_LOG_PROB, Variant::Primary);
+            builder.add_phrase(text, &syllables, log_prob, Variant::Primary);
             report.added += 1;
         }
     }
@@ -270,7 +275,7 @@ mod tests {
     #[test]
     fn every_added_word_has_one_syllable_per_character() {
         let mut seen = HashSet::new();
-        for (text, syllables) in additions() {
+        for (text, syllables, _) in additions() {
             assert_eq!(text.chars().count(), syllables.len(), "{text}");
             assert!(seen.insert(text), "{text} 重複");
         }

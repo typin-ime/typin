@@ -443,6 +443,21 @@ impl<'a, D> LayeredDict<'a, D> {
             || (reading.len() > 1 && learned.strength_anywhere(reading, text) > 0.0)
     }
 
+    /// 是不是開著的主題詞庫裡、模型不能拆成單字的詞。
+    ///
+    /// 兩個字、基礎模型又沒有的詞不算：前後的字剛好湊成的太多（「及豆皮」裡的「疾鬥」），要讓模型改得掉。
+    pub(crate) fn keeps_whole(&self, segment: &Segment) -> bool {
+        let in_base = segment.word.is_some_and(|w| w.0 < USER_WORD_ID_BASE);
+        let long_enough = if in_base { 2 } else { 3 };
+        if segment.syllables < long_enough {
+            return false;
+        }
+        self.layers.packs.iter().any(|pack| {
+            let texts = pack.phrases(&segment.reading);
+            texts.contains(&segment.text)
+        })
+    }
+
     /// 使用者層有沒有學到任何東西。
     pub(crate) fn has_learned(&self) -> bool {
         self.layers.has_learned()

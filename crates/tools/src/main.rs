@@ -25,6 +25,8 @@ const USAGE: &str = "usage:
   ime-tools packs [--dir <主題詞庫資料夾>]
   ime-tools enable-pack --name <主題詞庫> [--dir <主題詞庫資料夾>]
   ime-tools disable-pack --name <主題詞庫> [--dir <主題詞庫資料夾>]
+  ime-tools update-key --out <存私鑰的檔案>
+  ime-tools build-update --key <私鑰檔> --serial <編號，例如 2026122601> --packs <typin-data 的 packs 資料夾> [--data <資料檔資料夾>] [--out <輸出資料夾>]
 主題詞庫資料夾預設是 %APPDATA%\\Typin\\packs（引擎讀取的位置）。";
 
 type Error = Box<dyn std::error::Error>;
@@ -44,6 +46,10 @@ fn main() -> ExitCode {
         Some("packs") => list_packs(&args[1..]),
         Some("enable-pack") => switch_pack(&args[1..], true),
         Some("disable-pack") => switch_pack(&args[1..], false),
+        #[cfg(windows)]
+        Some("update-key") => new_update_key(&args[1..]),
+        #[cfg(windows)]
+        Some("build-update") => build_update(&args[1..]),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -73,6 +79,67 @@ fn flags(args: &[String], defaults: &[(&str, &str)]) -> Result<HashMap<String, S
         values.insert(name.to_owned(), value.clone());
     }
     Ok(values)
+}
+
+#[cfg(windows)]
+fn new_update_key(args: &[String]) -> Result<(), Error> {
+    let f = flags(args, &[("out", "")])?;
+    let out = required(&f, "out")?;
+    let public = ime_tools::release::new_key(Path::new(out))?;
+    println!("私鑰已存到 {out}");
+    println!("遺失或外流都很麻煩：備份一份，不要放進 repo，也不要傳給別人。");
+    println!("公鑰（可以公開，寫進 crates/update/src/lib.rs 的 RELEASE_KEYS）：");
+    println!("{public}");
+    Ok(())
+}
+
+#[cfg(windows)]
+fn build_update(args: &[String]) -> Result<(), Error> {
+    use ime_tools::release;
+    let f = flags(
+        args,
+        &[
+            ("key", ""),
+            ("serial", ""),
+            ("packs", ""),
+            ("data", "data"),
+            ("out", "target/update"),
+        ],
+    )?;
+    let key = release::read_key(Path::new(required(&f, "key")?))?;
+    let serial = required(&f, "serial")?.parse()?;
+    let (packs, out) = (required(&f, "packs")?, &f["out"]);
+    let manifest = release::build(
+        Path::new(&f["data"]),
+        Path::new(packs),
+        serial,
+        &key,
+        Path::new(out),
+    )?;
+    let files = manifest.files.iter();
+    let bytes: usize = files
+        .chain(manifest.packs.iter().map(|pack| &pack.file))
+        .map(|file| file.size)
+        .sum();
+    println!(
+        "{out}：編號 {serial}，資料檔 {} 個、主題詞庫 {} 個，共 {:.1} MB",
+        manifest.files.len(),
+        manifest.packs.len(),
+        bytes as f64 / 1e6
+    );
+    if !release::is_release_key(&key.public()) {
+        println!("注意：RELEASE_KEYS 裡沒有這把公鑰，正式的程式不會接受這次更新");
+    }
+    Ok(())
+}
+
+/// 沒有預設值、一定要給的旗標。
+#[cfg(windows)]
+fn required<'a>(flags: &'a HashMap<String, String>, name: &str) -> Result<&'a str, Error> {
+    match flags[name].as_str() {
+        "" => Err(format!("--{name} is required\n{USAGE}").into()),
+        value => Ok(value),
+    }
 }
 
 fn build_dict(args: &[String]) -> Result<(), Error> {

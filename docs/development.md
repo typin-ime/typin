@@ -23,6 +23,8 @@ crates/
   engine/   常駐引擎程序：IPC、狀態機、載入模型與詞庫
   protocol/ 薄殼、設定介面與引擎之間的 IPC 協定（Seam B）
   options/  使用者選項（登錄檔），薄殼與設定介面共用
+  update/   更新用的資料清單與簽章，不連網
+  updater/  更新程序：唯一會連網的程式，只下載，預設關閉
   tsf/      Windows TSF 薄殼 DLL 與候選窗
   bench/    評測基準 CLI
   fuzz/     fuzz target 的本體
@@ -89,7 +91,7 @@ npm run build --prefix settings       # 型別檢查並編譯到 settings/web/js
 cargo run --manifest-path settings/Cargo.toml -- --dict data/base.dict
 ```
 
-這樣開的是你自己的自訂詞與選項。要隔離測試，另外給 `--user-dict`、`--pipe`（和測試用引擎相同）與 `--options-key`（`HKCU` 底下的登錄機碼）。
+這樣開的是你自己的自訂詞與選項。要試「更新」頁，先 `cargo build -p ime-updater`，再加上 `--updater target/debug/ime-updater.exe` 與 `--updates-dir`；做法見[發布資料更新](releasing-data.md)。要隔離測試，另外給 `--user-dict`、`--pipe`（和測試用引擎相同）與 `--options-key`（`HKCU` 底下的登錄機碼）。
 
 ## 安裝視窗
 
@@ -124,7 +126,7 @@ cargo run --manifest-path settings/Cargo.toml -p ime-installer -- --rehearse ins
 |---|---|---|
 | 格式與 lint | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets` | 每次，CI 會擋 |
 | 單元與整合測試 | `cargo test --workspace` | 每次，CI 會擋 |
-| 引擎不依賴網路 crate | `./scripts/check-engine-offline.ps1` | 加了相依套件時，CI 會擋 |
+| 引擎與薄殼不連網 | `./scripts/check-engine-offline.ps1` | 加了相依套件時，CI 會擋 |
 | Fuzzing | 見 [fuzzing.md](fuzzing.md) | 改了組字狀態機或 IPC 協定時，CI 會擋 |
 | 記憶體、冷啟動與每鍵延遲 | 見 [resource-gates.md](resource-gates.md) | 改了引擎時，CI 會擋 |
 | 在 Office、瀏覽器、VS Code 裡自動打字 | `pwsh scripts/smoke.ps1`，見 [smoke-tests.md](smoke-tests.md) | 改了薄殼時；CI 不能跑，要在自己的電腦上跑 |

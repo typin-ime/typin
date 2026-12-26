@@ -633,6 +633,15 @@ impl<D: Dictionary> Composer<D> {
         self.packs = packs;
     }
 
+    /// 換掉基礎詞庫與符號表。組字區有字時不該呼叫。
+    pub fn set_base(&mut self, dict: D, symbols: Arc<SymbolTable>) {
+        debug_assert!(self.is_empty());
+        self.dict = dict;
+        self.symbols = symbols;
+        // 送出的那一段記著舊詞庫的詞編號，不能再拿來重新轉換。
+        self.sent = None;
+    }
+
     /// 換掉表情資料；空的就是關閉。隨時可以換，下一次按 ` 起生效。
     pub fn set_emoji(&mut self, emoji: Arc<EmojiTable>) {
         self.emoji = emoji;

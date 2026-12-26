@@ -34,6 +34,8 @@ These are text files in `%APPDATA%\Typin`. You can open, edit, back up and delet
 
 Each learned record holds a word and the one before it, not whole sentences. Records are written only around characters you chose by hand. If you moved these files with the `UserFolder` option, the first four are in that folder.
 
+If you turn on automatic updates, downloaded dictionaries and models, and the time and result of the last check, are in `%LOCALAPPDATA%\Typin\updates`.
+
 Your options are in the registry, under `HKEY_CURRENT_USER\Software\Typin`.
 
 The settings window is displayed by Microsoft Edge WebView2, a part of Windows. It keeps its own working files in `%LOCALAPPDATA%\io.github.typin-ime.settings`.
@@ -47,15 +49,17 @@ None of these files are encrypted. Programs that run under your Windows account 
 **The settings window:** Typin's own code does not connect either. Two things can:
 
 - WebView2 is made by Microsoft and updates its own components while the settings window is open. That window shows your words, but its page is not allowed to make network requests. Microsoft describes it in its [privacy statement](https://privacy.microsoft.com/privacystatement).
-- 「原始碼」 and 「回報問題」 open GitHub in your browser when you click them.
+- 「原始碼」, 「回報問題」 and 「前往下載」 open GitHub in your browser when you click them.
 
-There is no automatic update. If one is added, it will be off until you turn it on, and it will only download, never upload.
+**Automatic updates:** off until you turn them on in 「Typin 設定」 › 「更新」. While they are off, nothing connects and nothing waits in the background.
+
+When they are on, a separate program, `ime-updater.exe`, checks once a day and when you click 「檢查」. It downloads dictionaries, phrase packs and the model from our releases on GitHub. It only asks for files by name: it sends no words, no settings, no version and no identifier. As with any download, GitHub sees your IP address, which is covered by the [GitHub privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement). Files are used only if their signature is ours.
 
 ## How to delete it
 
 - **Learned records**: 「Typin 設定」 › 「學習紀錄」, one at a time or all at once.
 - **Your words and phrase packs**: 「Typin 設定」 › 「詞庫」.
-- **Everything**: remove Typin, then delete `%APPDATA%\Typin`, `%LOCALAPPDATA%\io.github.typin-ime.settings` and the registry key above. Removing Typin alone keeps them, so that you can install it again without losing your words.
+- **Everything**: remove Typin, then delete `%APPDATA%\Typin`, `%LOCALAPPDATA%\Typin`, `%LOCALAPPDATA%\io.github.typin-ime.settings` and the registry key above. Removing Typin alone keeps them, so that you can install it again without losing your words.
 
 ## When you report a problem
 

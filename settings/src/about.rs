@@ -61,7 +61,7 @@ fn read(app: &App, subject: Subject) -> Result<Notice, String> {
         Subject::Symbols => "symbols.NOTICE.txt",
         Subject::Emoji => "emoji.NOTICE.txt",
     };
-    let path = app.dict.with_file_name(file);
+    let path = app.files.current().path(file);
     let text =
         std::fs::read_to_string(&path).map_err(|e| format!("讀不到 {}：{e}", path.display()))?;
     Ok(Notice { file, text })

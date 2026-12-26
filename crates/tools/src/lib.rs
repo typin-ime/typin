@@ -16,4 +16,6 @@ pub mod opencc;
 pub mod other_ime;
 pub mod places;
 pub mod recfile;
+#[cfg(windows)]
+pub mod release;
 pub mod review;

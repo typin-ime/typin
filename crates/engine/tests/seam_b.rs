@@ -818,6 +818,72 @@ fn reload_switches_packs_in_contexts_that_are_already_open() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 只有兩個同音詞的詞庫，`first` 是首選。
+fn dict_preferring(first: &str, second: &str) -> Vec<u8> {
+    let reading: Vec<Syllable> = vec!["ㄕˋ".parse().unwrap()];
+    let mut b = DictBuilder::new();
+    b.add_phrase(first, &reading, -1.5, Variant::Primary);
+    b.add_phrase(second, &reading, -3.5, Variant::Primary);
+    b.build()
+}
+
+#[test]
+fn a_downloaded_dictionary_is_used_without_restarting() {
+    let dir = std::env::temp_dir().join(unique("updates"));
+    let updates = dir.join("updates");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("base.dict");
+    std::fs::write(&dict, dict_preferring("是", "市")).unwrap();
+    let start = || {
+        let pipe = format!(r"\\.\pipe\{}", unique("engine"));
+        let child = command(&dict, &dir.join("user_dict.txt"), &pipe)
+            .arg("--updates-dir")
+            .arg(&updates)
+            .spawn()
+            .unwrap();
+        Engine { child, pipe }
+    };
+    let install = |serial, bytes: &[u8]| {
+        ime_learn::install_data(&updates, serial, |to| {
+            std::fs::write(to.join("base.dict"), bytes)
+        })
+        .unwrap();
+    };
+    let engine = start();
+    let mut typing = engine.session();
+    let mut updater = engine.connect();
+    updater.handshake().unwrap();
+    assert_eq!(type_sentence(&mut typing, "g4"), "是");
+
+    // 正在組的字不會中途改變，送出之後才換。
+    key(&mut typing, Key::Char('g'));
+    install(1, &dict_preferring("事", "是"));
+    assert_eq!(updater.call(&Request::Reload).unwrap(), Response::Ok);
+    assert_eq!(type_sentence(&mut typing, "4"), "是");
+    assert_eq!(type_sentence(&mut typing, "g4"), "事");
+    assert_eq!(type_sentence(&mut engine.session(), "g4"), "事");
+
+    // 讀不懂的新詞庫不會弄壞正在用的。
+    install(2, b"not a dictionary");
+    assert_eq!(updater.call(&Request::Reload).unwrap(), Response::Ok);
+    assert_eq!(type_sentence(&mut typing, "g4"), "事");
+    drop(engine);
+
+    // 重新啟動時只剩隨程式安裝的可以用。
+    let engine = start();
+    assert_eq!(type_sentence(&mut engine.session(), "g4"), "是");
+    drop(engine);
+
+    // 換過之後，舊的可以刪掉。
+    install(3, &dict_preferring("事", "是"));
+    ime_learn::remove_old_data(&updates);
+    assert!(!updates.join("1-1").exists() && !updates.join("2-1").exists());
+    let engine = start();
+    assert_eq!(type_sentence(&mut engine.session(), "g4"), "事");
+    drop(engine);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn reload_picks_up_deleted_learned_records_immediately() {
     let dict = test_dict();

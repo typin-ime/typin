@@ -137,6 +137,7 @@ version = "0.0.1"
 dependencies = [
  "ime-core",
  "ime-learn",
+ "ime-update",
 ]
 
 [[package]]
@@ -150,6 +151,25 @@ dependencies = [
  "windows-core",
  "windows-numerics",
  "windows-registry",
+]
+
+[[package]]
+name = "ime-update"
+version = "0.0.1"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
+name = "ime-updater"
+version = "0.0.1"
+dependencies = [
+ "ime-learn",
+ "ime-options",
+ "ime-protocol",
+ "ime-update",
+ "windows-registry",
+ "windows-sys",
 ]
 
 [[package]]

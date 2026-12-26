@@ -1,7 +1,8 @@
 //! 常駐引擎程序（ADR 0003）：每個使用者工作階段一個，經 named pipe 服務所有 TSF 薄殼。
 //!
-//! 用法：`ime-engine [--dict PATH] [--symbols PATH] [--user-dict PATH] [--packs-dir PATH] [--reranker PATH] [--pipe NAME] [--options-key KEY] [--trace]`。
-//! 預設詞庫是執行檔旁的 `base.dict`；使用者詞庫、學習紀錄與主題詞庫的位置見 [`ime_learn::UserFiles`]，
+//! 用法：`ime-engine [--dict PATH] [--symbols PATH] [--user-dict PATH] [--packs-dir PATH] [--reranker PATH] [--updates-dir PATH] [--pipe NAME] [--options-key KEY] [--trace]`。
+//! 預設詞庫是執行檔旁的 `base.dict`；更新程序下載過比它新的資料時改用下載的（見 [`ime_learn::DataFiles`]），
+//! 指定了 `--dict` 就不用下載的，除非也指定 `--updates-dir`。使用者詞庫、學習紀錄與主題詞庫的位置見 [`ime_learn::UserFiles`]，
 //! 使用者選的資料夾、表情與快速片語的開關從 `--options-key`（預設 [`ime_options::KEY`]）的選項讀取；
 //! 表情資料是詞庫旁的 `emoji.txt` 與 `emoji-picks.txt`；
 //! 重排模型預設是詞庫旁的 `reranker.bin`，沒有時只用 n-gram 選字；
@@ -18,9 +19,15 @@ mod pipe;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+#[cfg(windows)]
+use std::sync::{Arc, Mutex};
 
 #[cfg(windows)]
-use ime_learn::UserFiles;
+use ime_core::BaseDict;
+#[cfg(windows)]
+use ime_learn::{DataFiles, DataSet, UserFiles};
+#[cfg(windows)]
+use session::Base;
 
 #[cfg(windows)]
 fn main() -> ExitCode {
@@ -41,16 +48,51 @@ fn main() -> ExitCode {
 
 #[cfg(windows)]
 struct Args {
-    dict: PathBuf,
-    symbols: PathBuf,
+    data: DataSource,
     user_dict: PathBuf,
     packs_dir: PathBuf,
     taskbar_icon: PathBuf,
     options: ime_options::Options,
-    /// 沒有模型檔時是 `None`。
-    reranker: Option<PathBuf>,
     pipe: String,
     trace: bool,
+}
+
+/// 基礎詞庫、符號表、模型與表情資料從哪裡讀。
+#[cfg(windows)]
+struct DataSource {
+    files: DataFiles,
+    /// 命令列指定的，優先於其他位置。
+    symbols: Option<PathBuf>,
+    reranker: Option<PathBuf>,
+}
+
+#[cfg(windows)]
+impl DataSource {
+    fn base(&self, set: &DataSet) -> Result<Base<BaseDict<'static>>, String> {
+        let path = set.dict();
+        let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let file = std::fs::File::open(&path).map_err(|e| failed(&e))?;
+        // SAFETY: 詞庫檔不會就地修改，更新放在新的資料夾；若被外部改寫，最壞情況是查詢結果錯誤或 panic。
+        let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| failed(&e))?;
+        // 換掉的詞庫不收回：可能還有輸入情境在用，而沒人讀的部分不佔記憶體。
+        let map: &'static memmap2::Mmap = Box::leak(Box::new(map));
+        let symbols = self.symbols.clone();
+        Ok(Base {
+            dict: BaseDict::from_bytes(map).map_err(|e| failed(&e))?,
+            symbols: Arc::new(load_symbols(
+                &symbols.unwrap_or_else(|| set.path("symbols.txt")),
+            )),
+        })
+    }
+
+    /// 沒裝模型是正常情況，不算錯誤；指定了卻讀不到才會留下訊息。
+    fn reranker(&self, set: &DataSet) -> Arc<dyn ime_core::Reranker> {
+        let installed = || Some(set.path("reranker.bin")).filter(|p| p.exists());
+        match self.reranker.clone().or_else(installed) {
+            Some(path) => Arc::new(rerank::BackgroundReranker::load(path)),
+            None => Arc::new(ime_core::NoopReranker),
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -60,6 +102,7 @@ fn parse_args() -> Result<Args, String> {
     let mut user_dict = None;
     let mut packs_dir = None;
     let mut reranker = None;
+    let mut updates_dir = None;
     let mut pipe = None;
     let mut options = ime_options::Options::default();
     let mut trace = false;
@@ -72,36 +115,30 @@ fn parse_args() -> Result<Args, String> {
             "--user-dict" => user_dict = Some(PathBuf::from(value()?)),
             "--packs-dir" => packs_dir = Some(PathBuf::from(value()?)),
             "--reranker" => reranker = Some(PathBuf::from(value()?)),
+            "--updates-dir" => updates_dir = Some(PathBuf::from(value()?)),
             "--pipe" => pipe = Some(value()?),
             "--options-key" => options = ime_options::Options::at(value()?),
             "--trace" => trace = true,
             _ => return Err(format!("unknown argument {flag}")),
         }
     }
-    let dict = match dict {
-        Some(d) => d,
-        None => {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            exe.with_file_name("base.dict")
-        }
-    };
-    let symbols = symbols.unwrap_or_else(|| dict.with_file_name("symbols.txt"));
-    // 沒裝模型是正常情況，不算錯誤；指定了卻讀不到才會留下訊息。
-    let reranker =
-        reranker.or_else(|| Some(dict.with_file_name("reranker.bin")).filter(|p| p.exists()));
+    let data = DataFiles::locate(dict, updates_dir).map_err(|e| e.to_string())?;
+    let beside_dict = || data.bundled().path("user_dict.txt");
     let files = UserFiles::locate(user_dict, options.user_folder())
-        .or_else(|| UserFiles::locate(Some(dict.with_file_name("user_dict.txt")), None))
+        .or_else(|| UserFiles::locate(Some(beside_dict()), None))
         .expect("an explicit path is always enough");
     let packs_dir = packs_dir.unwrap_or(files.packs_dir);
     let pipe = pipe.unwrap_or_else(ime_protocol::client::pipe_name);
     Ok(Args {
-        dict,
-        symbols,
+        data: DataSource {
+            files: data,
+            symbols,
+            reranker,
+        },
         user_dict: files.user_dict,
         packs_dir,
         taskbar_icon: files.taskbar_icon,
         options,
-        reranker,
         pipe,
         trace,
     })
@@ -109,9 +146,6 @@ fn parse_args() -> Result<Args, String> {
 
 #[cfg(windows)]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    use std::sync::Arc;
-
-    use ime_core::BaseDict;
     use ime_learn::{GlyphFile, QuickPhraseFile, glyphs_path_beside, quick_phrases_path_beside};
     use special_input::{SpecialInput, Switches};
 
@@ -125,22 +159,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(e) = icon.restore_missing(&args.taskbar_icon) {
         eprintln!("ime-engine: {}: {e}", args.taskbar_icon.display());
     }
-    let file =
-        std::fs::File::open(&args.dict).map_err(|e| format!("{}: {e}", args.dict.display()))?;
-    // SAFETY: 詞庫檔在執行期間不會被修改；若被外部改寫，最壞情況是查詢結果錯誤或 panic。
-    let map = unsafe { memmap2::Mmap::map(&file)? };
-    // 詞庫在整個程序存活期間共用，所以直接讓它活到程序結束。
-    let map: &'static memmap2::Mmap = Box::leak(Box::new(map));
-    let dict = BaseDict::from_bytes(map)?;
-    let symbols = Arc::new(load_symbols(&args.symbols));
+    let data = args.data;
+    let mut set = data.files.current();
+    let base = match data.base(&set) {
+        // 下載的壞了，還有隨程式安裝的可以用。
+        Err(e) if set != data.files.bundled() => {
+            eprintln!("ime-engine: {e}；改用安裝時的資料");
+            set = data.files.bundled();
+            data.base(&set)?
+        }
+        base => base?,
+    };
     let user_dict: Arc<dyn ime_core::UserDict> =
         Arc::new(ime_learn::UserLayer::open(&args.user_dict));
-    let packs = Arc::new(session::Packs::new(ime_learn::PackStore::open(
-        &args.packs_dir,
-    )));
     let options = args.options;
     let special = Arc::new(SpecialInput::new(
-        special_input::load_emoji(&args.dict),
+        special_input::load_emoji(&set),
         QuickPhraseFile::open(quick_phrases_path_beside(&args.user_dict)),
         GlyphFile::open(glyphs_path_beside(&args.user_dict)),
         move || Switches {
@@ -150,20 +184,41 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             today: options.dates().then(special_input::today).flatten(),
         },
     ));
-    let reranker: Arc<dyn ime_core::Reranker> = match args.reranker {
-        Some(path) => Arc::new(rerank::BackgroundReranker::load(path)),
-        None => Arc::new(ime_core::NoopReranker),
+    let reranker = Arc::new(rerank::Replaceable::new(data.reranker(&set)));
+    let lexicon = {
+        let (special, reranker) = (Arc::clone(&special), Arc::clone(&reranker));
+        let loaded = Mutex::new(set);
+        // 更新程序裝好新資料之後，和主題詞庫一樣用 `Reload` 通知。
+        let newer = move || {
+            let mut loaded = loaded.lock().expect("loaded data lock");
+            let set = data.files.current();
+            if *loaded == set {
+                return None;
+            }
+            let base = data.base(&set);
+            if base.is_ok() {
+                special.set_emoji(special_input::load_emoji(&set));
+                reranker.replace(data.reranker(&set));
+            }
+            // 讀不懂的也記著，不必每次通知都再讀一遍。
+            *loaded = set;
+            base.inspect_err(|e| eprintln!("ime-engine: {e}；繼續用原本的資料"))
+                .ok()
+        };
+        Arc::new(session::Lexicon::new(
+            base,
+            ime_learn::PackStore::open(&args.packs_dir),
+            Box::new(newer),
+        ))
     };
 
     loop {
         match server.accept() {
             Ok(conn) => {
                 let session = session::Session::with_resources(
-                    dict,
-                    Arc::clone(&symbols),
+                    Arc::clone(&lexicon),
                     Arc::clone(&user_dict),
-                    Arc::clone(&packs),
-                    Arc::clone(&reranker),
+                    Arc::clone(&reranker) as Arc<dyn ime_core::Reranker>,
                     Arc::clone(&special),
                 );
                 std::thread::spawn(move || serve(conn, session, args.trace));

@@ -1,10 +1,9 @@
 //! 特殊輸入：所有連線共用的表情資料與快速片語、字形偏好、今天的日期，以及使用者有沒有打開它們。
 
-use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use ime_core::{Composer, Date, Dictionary, EmojiTable};
-use ime_learn::{GlyphFile, QuickPhraseFile};
+use ime_learn::{DataSet, GlyphFile, QuickPhraseFile};
 
 /// 使用者打開了哪些。
 #[derive(Debug, Clone, Copy, Default)]
@@ -17,7 +16,7 @@ pub struct Switches {
 }
 
 pub struct SpecialInput {
-    emoji: Arc<EmojiTable>,
+    emoji: RwLock<Arc<EmojiTable>>,
     quick_phrases: QuickPhraseFile,
     glyphs: GlyphFile,
     switches: Box<dyn Fn() -> Switches + Send + Sync>,
@@ -32,17 +31,25 @@ impl SpecialInput {
         switches: impl Fn() -> Switches + Send + Sync + 'static,
     ) -> Self {
         Self {
-            emoji: Arc::new(emoji),
+            emoji: RwLock::new(Arc::new(emoji)),
             quick_phrases,
             glyphs,
             switches: Box::new(switches),
         }
     }
 
+    /// 換上更新下載的表情資料。
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn set_emoji(&self, emoji: EmojiTable) {
+        *self.emoji.write().expect("emoji lock") = Arc::new(emoji);
+    }
+
     /// 替 `composer` 換上現在要用的；關閉的換成空的。
     pub fn apply<D: Dictionary>(&self, composer: &mut Composer<D>) {
         let on = (self.switches)();
-        let emoji = on.emoji.then(|| Arc::clone(&self.emoji));
+        let emoji = on
+            .emoji
+            .then(|| Arc::clone(&self.emoji.read().expect("emoji lock")));
         let phrases = on.quick_phrases.then(|| self.quick_phrases.snapshot());
         composer.set_emoji(emoji.unwrap_or_default());
         composer.set_quick_phrases(phrases.unwrap_or_default());
@@ -66,10 +73,10 @@ pub fn today() -> Option<Date> {
     Date::new(now.wYear, month, day)
 }
 
-/// 載入詞庫旁的 `emoji.txt` 與 `emoji-picks.txt`；沒有或壞掉時就沒有表情，不影響打字。
+/// 載入 `emoji.txt` 與 `emoji-picks.txt`；沒有或壞掉時就沒有表情，不影響打字。
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn load_emoji(dict: &Path) -> EmojiTable {
-    let read = |name| std::fs::read_to_string(dict.with_file_name(name)).unwrap_or_default();
+pub fn load_emoji(files: &DataSet) -> EmojiTable {
+    let read = |name| std::fs::read_to_string(files.path(name)).unwrap_or_default();
     EmojiTable::parse(&read("emoji.txt"), &read("emoji-picks.txt")).unwrap_or_else(|e| {
         eprintln!("ime-engine: emoji: {e}");
         EmojiTable::default()

@@ -1,0 +1,25 @@
+[package]
+name = "ime-updater"
+description = "更新程序：使用者打開自動更新時，下載並驗證詞庫、主題詞庫與模型。整個專案只有它會連網，而且只下載（ADR 0007）。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ime-learn.workspace = true
+ime-options.workspace = true
+ime-protocol.workspace = true
+ime-update.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-registry = "0.101.0"
+
+[lints]
+workspace = true

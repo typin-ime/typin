@@ -22,6 +22,7 @@ These will be in 0.1.0 Beta, the first public release.
 - Your own words, added while typing or in the settings.
 - Optional: English typed without switching modes, missing tone marks, similar sounds, half-width punctuation, punctuation with <kbd>Ctrl</kbd>, and a list of a character's readings.
 - Horizontal and vertical candidate windows that follow the light, dark and high contrast themes of Windows.
+- Automatic updates of dictionaries, phrase packs and the model. They are off until you turn them on, only download, and use only files signed by this project.
 - A choice of keys for each shortcut, and a choice of taskbar icons.
 
 [Unreleased]: https://github.com/typin-ime/typin/commits/main

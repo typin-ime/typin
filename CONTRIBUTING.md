@@ -18,7 +18,7 @@ Thank you for helping with Typin. You do not have to write code: a clear report 
 
 ## Rules that are not negotiable
 
-- The input method and the engine never use the network ([ADR 0007](docs/adr/0007-engine-never-touches-network.md)). CI checks the engine's dependencies.
+- The input method and the engine never use the network ([ADR 0007](docs/adr/0007-engine-never-touches-network.md)). CI checks the engine's dependencies. Only `ime-updater` connects, only when the user turned it on, and it only downloads.
 - A change that affects which characters are chosen comes with `ime-bench` scores from before and after. This covers code, dictionaries and models. A change that lowers the scores is not merged ([ADR 0008](docs/adr/0008-bench-as-quality-gate.md)). The commands are in the [development guide](docs/development.md#評測); if you do not have the reranking model, a maintainer will run that part.
 - Data must come from a source that allows redistribution and modification. Do not copy data from other input methods, and record the source and license in the matching `NOTICE.txt`.
 - Never commit private text, credentials or personal dictionaries.

@@ -338,7 +338,7 @@ const learned = (rejected) => `<h1>學習紀錄</h1>
 
 const about = (update) => `<h1>關於</h1>
   <div class="card"><div class="head status"><img class="logo" src="../../../settings/web/logo.svg" alt=""><div class="tx"><div class="t1">Typin 注音</div><div class="t2">${samples("版本 0.1.0", "基礎詞庫 2026.12.10", "鍵盤配列 大千")}</div></div><div class="end">${btn("複製版本資訊", { icon: "e8c8" })}</div></div></div>
-  <h2>隱私</h2><ul class="card promises">${[["輸入法引擎完全不連網，沒有任何遙測", "你打的字只在這台電腦上處理"], ["游標前的文字只用來選字，不會存下來", "選完字就丟掉，不寫進任何檔案"], update && ["更新程序只下載、永遠不上傳", "已開啟　每天檢查一次，上次 今天 09:12"]]
+  <h2>隱私</h2><ul class="card promises">${[["輸入法引擎完全不連網，沒有任何遙測", "你打的字只在這台電腦上處理"], ["游標前的文字只用來選字，不會存下來", "選完字就丟掉，不寫進任何檔案"], update && ["更新程序只下載，不上傳", "每天檢查一次，上次 今天 09:12"]]
     .filter(Boolean).map(([a, b]) => `<li>${I("e73e")}<div class="tx"><div class="t1">${a}</div><div class="t2">${b}</div></div></li>`).join("")}</ul>
   ${update ? "" : `<h2>授權與資料來源</h2><ul class="list lic">${[["輸入法程式", "本專案", "MIT 或 Apache-2.0"], ["基礎詞庫", "由新酷音的詞庫衍生；你可以換成自己修改的版本", "LGPL-2.1"], ["詞頻", "由新酷音的雙詞頻資料衍生", "CC BY 4.0"], ["符號表", "本專案依 Unicode 標準編選", "MIT 或 Apache-2.0"], ["表情符號與顏文字", "表情的名稱與關鍵字由 Unicode CLDR 衍生；顏文字由本專案編選", "Unicode-3.0"]]
     .map(([a, b, c]) => `<li><div class="tx"><div class="t1">${a}</div><div class="t2">${b}</div></div><span class="tag">${c}</span>${btn("檢視")}</li>`).join("")}</ul>
@@ -371,10 +371,9 @@ const lexicon = (open, extra = "") => `<h1>詞庫</h1>${card("e8a5", "自訂詞"
   ${card("e8b5", "匯入主題詞庫", "你的詞彙清單，或其他輸入法的詞庫檔", btn("選擇檔案", { cls: "primary" }))}${extra}
   <p class="note">匯入的主題詞庫只存在這台電腦。開著的時候，裡面的詞不會搶走更常用的同音詞。</p>`;
 
-const updates = `<h1>更新</h1>
-  <div class="card"><div class="head status">${I("e72e")}<div class="tx"><div class="t1">輸入法現在完全不連網</div><div class="t2">打開下面的開關後，才會下載新詞、新主題詞庫與新模型</div></div></div></div>
-  ${card("e895", "自動更新", "只下載，永遠不上傳任何東西；下載的檔案驗證簽章後才會載入", sw(false))}
-  ${card("e72c", "立即檢查", "上次檢查：從未", btn("檢查", { off: true }))}`;
+const updates = (on, icon, title, text, { end = "", bar } = {}) => `<h1>更新</h1>
+  <div class="card"><div class="head status">${I(icon)}<div class="tx" role="status"><div class="t1">${title}</div>${bar ? `<progress value="${bar}"></progress>` : `<div class="t2">${text}</div>`}</div>${end && `<div class="end">${btn(end)}</div>`}</div></div>
+  ${card("e895", "自動更新", "每天檢查一次，只下載，不上傳任何東西", sw(on))}`;
 
 const dialog = (cls, body, foot) => `<dialog class="${cls}"><div class="dbody">${body}</div><div class="dfoot">${foot}</div></dialog>`;
 const forget = dialog("confirm", '<h1>忘記學到的全部偏好？</h1><p>214 個偏好與 5 個「不再優先」會被清掉，選字回到剛安裝時的樣子。</p><p class="detail">37 個自訂詞會保留。清掉之後無法復原；想留一份的話，先複製學習紀錄檔。</p>',
@@ -401,16 +400,15 @@ const found = [["e8a5", "自訂詞", "你自己加的詞", "詞庫"], ["e710", "
 const flyout = (q) => !q ? "" : `<div class="flyout">${q === "自訂詞"
   ? `<ul>${found.map(([i, t, d, where], n) => `<li aria-selected="${!n}">${I(i)}<div class="tx"><div>${t}</div><div class="t2">${d}</div></div><span class="where">${where}</span></li>`).join("")}</ul>`
   : `<p>找不到「${q}」</p>`}</div>`;
-const NAV = [["e765", "輸入"], ["e8f1", "詞庫"], ["e7be", "學習紀錄"], ["e946", "關於"]];
+const NAV = [["e765", "輸入"], ["e8f1", "詞庫"], ["e7be", "學習紀錄"], ["e895", "更新"], ["e946", "關於"]];
 
-function settings(grid, code, title, note, { w = 1000, h = 700, page = "輸入", dark, q = "", max, open, after = "", todo, updater }, content) {
-  const nav = updater ? [...NAV.slice(0, 3), ["e895", "更新"], NAV[3]] : NAV;
+function settings(grid, code, title, note, { w = 1000, h = 700, page = "輸入", dark, q = "", max, open, after = "", todo }, content) {
   const fig = frame(grid, code, title, note, { w, h, todo, theme: dark ? "dark" : "light" }, `<iframe title="${title}"></iframe>`);
   fig.querySelector("iframe").srcdoc = `<!doctype html><html lang="zh-Hant-TW"><head><meta charset="utf-8"><link rel="stylesheet" href="../../../settings/web/styles.css"><style>${extra}:root{color-scheme:${dark ? "dark" : "light"}}</style></head><body>
 <header class="bar"><div class="app"><button class="btn icon menu" popovertarget="nav">${I("e700")}</button><img class="name" src="../../../settings/web/logo.svg" alt="Typin 設定"></div>
 <div class="search"><input class="input" type="search" placeholder="尋找設定" value="${q}">${I("e721")}${flyout(q)}</div>
 <div class="caption"><button>${ICON("e921")}</button><button>${ICON(max ? "e923" : "e922")}</button><button>${ICON("e8bb")}</button></div></header>
-<nav id="nav" popover><ul>${nav.map(([i, t]) => `<li><a href="#" ${t === page ? 'aria-current="page"' : ""}>${I(i)}${t}</a></li>`).join("")}</ul></nav>
+<nav id="nav" popover><ul>${NAV.map(([i, t]) => `<li><a href="#" ${t === page ? 'aria-current="page"' : ""}>${I(i)}${t}</a></li>`).join("")}</ul></nav>
 <main><section>${content}</section></main>${after}
 <script>${open ? "document.getElementById('nav').showPopover();" : ""}document.querySelector("dialog")?.showModal()<\/script></body></html>`;
 }
@@ -434,12 +432,15 @@ settings("set", "3p", "詞庫群組　窄視窗", "小詞庫改成一欄。", { 
 settings("set", "3e", "匯入之後", "選好檔案就匯入完成，沒有中間步驟。底部的提示可以復原。", { page: "詞庫", h: 800, after: toastBar("已匯入 5 個詞") }, lexicon(false));
 settings("set", "3f", "從其他輸入法匯入", "這台電腦上有別的輸入法的詞庫時才出現。按「匯入」就完成，那一列跟著消失。", { page: "詞庫", h: 940 }, lexicon(false, otherImes));
 settings("set", "3g", "特殊輸入", "捲到這一區，展開快速片語與字形偏好。", { h: 1110 }, `<h1>輸入</h1>${special(true)}`);
-settings("set", "3h", "更新", "預設關閉。第一張卡片回答「它會不會連網」。", { page: "更新", h: 420, todo: true, updater: true }, updates);
+settings("set", "3h", "更新", "預設關閉。第一張卡片回答「它會不會連網」。", { page: "更新", h: 340 }, updates(false, "e72e", "輸入法現在完全不連網", "打開自動更新，才會下載新的詞庫與模型"));
+settings("set", "3q", "更新　下載中", "打開就馬上檢查一次。下載時可以繼續打字，關掉開關就停下來。", { page: "更新", h: 340 }, updates(true, "e896", "正在下載新的詞庫", "", { bar: 0.42 }));
+settings("set", "3r", "更新　完成，深色", "新的詞庫馬上生效，不必重新登入。", { page: "更新", dark: true, h: 340 }, updates(true, "e930", "已經是最新的", "上次檢查：今天 09:12", { end: "檢查" }));
+settings("set", "3s", "更新　沒連上", "失敗時說發生什麼事；原本的詞庫照常使用。", { page: "更新", h: 340 }, updates(true, "e7ba", "這次沒連上", "明天會再試，現在的詞庫照常使用", { end: "再試一次" }));
 settings("set", "3i", "不再優先　深色", "列尾的兩個按鈕是「復原」與「完全不出現」。底部是忘記一筆之後的提示。", { page: "學習紀錄", dark: true, after: toastBar("已忘記「版本」") }, learned(true));
 settings("set", "3j", "改快捷鍵", "每個功能四到五個選擇，怎麼搭配都不會互相撞到；第一個是預設。不能改的鍵列在「其他按鍵」，只有鍵帽、沒有按鈕。", { h: 790 }, `<h1>輸入</h1>${shortcuts(true)}`);
 settings("set", "3k", "關於", "隱私寫成兩句白話，不是法律文字。", { page: "關於", h: 820 }, about(false));
 settings("set", "3l", "授權全文", "照資料檔附的 NOTICE 原文顯示，不改寫。<kbd>Esc</kbd> 關閉後，焦點回到原本的「檢視」。", { page: "關於", after: notice }, about(false));
-settings("set", "3m", "關於　深色，更新已開啟", "第三句跟著更新的開關改變。", { page: "關於", dark: true, h: 480, todo: true, updater: true }, about(true));
+settings("set", "3m", "關於　深色，更新已開啟", "第三句跟著更新的開關改變。", { page: "關於", dark: true, h: 480 }, about(true));
 settings("set", "3n", "模糊音　打開", "打開就展開，關掉就收合。每一組附兩個例字。圖中的說明是滑鼠移到驚嘆號上時的樣子。", { h: 520 }, `<h1>輸入</h1>${tolerance(true)}`);
 </script>
 </body>

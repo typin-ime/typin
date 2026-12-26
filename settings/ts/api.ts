@@ -118,10 +118,18 @@ export interface LearnedChanged extends LearnedView {
   warning: string | null;
 }
 
+/** 上次檢查更新的結果，和 Rust 端 `ime_update::Outcome` 相同。 */
+export type UpdateOutcome = "up-to-date" | "updated" | "offline" | "rejected" | "needs-newer-program" | "not-saved";
+
+export interface Updates {
+  on: boolean;
+  last: { checked: number; outcome: UpdateOutcome } | null;
+}
+
 export type Subject = "program" | "dict" | "symbols" | "emoji";
 
 export type Target =
-  | { kind: "dataFolder" | "userDict" | "quickPhrases" | "glyphs" | "source" | "issues" }
+  | { kind: "dataFolder" | "userDict" | "quickPhrases" | "glyphs" | "source" | "releases" | "issues" }
   | { kind: "pack"; id: string };
 
 export type CaptionButton = "minimize" | "maximize" | "close";
@@ -131,6 +139,10 @@ declare global {
     __TAURI__: {
       core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> };
     };
+  }
+  interface WindowEventMap {
+    /** 更新下載了多少，0 到 1。 */
+    updating: CustomEvent<number>;
   }
 }
 
@@ -172,6 +184,10 @@ export const api = {
   pressCaptionButton: (button: CaptionButton) => invoke<void>("press_caption_button", { button }),
   about: () => invoke<About>("about"),
   notice: (subject: Subject) => invoke<{ file: string; text: string }>("notice", { subject }),
+  updates: () => invoke<Updates>("updates"),
+  setAutoUpdate: (on: boolean) => invoke<Updates>("set_auto_update", { on }),
+  /** 檢查並安裝一次更新，做完才回來；下載時有 `updating` 事件。 */
+  checkUpdates: () => invoke<Updates>("check_updates"),
   packs: () => invoke<Packs>("packs"),
   setPackEnabled: (id: string, on: boolean) => invoke<Changed>("set_pack_enabled", { id, on }),
   setGroupEnabled: (group: string, on: boolean) => invoke<Changed>("set_group_enabled", { group, on }),

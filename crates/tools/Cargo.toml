@@ -10,5 +10,8 @@ rust-version.workspace = true
 ime-core.workspace = true
 ime-learn.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+ime-update.workspace = true
+
 [lints]
 workspace = true

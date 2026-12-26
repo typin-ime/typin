@@ -31,6 +31,7 @@ const EMOJI: &str = "Emoji";
 const QUICK_PHRASES: &str = "QuickPhrases";
 const NUMERALS: &str = "Numerals";
 const DATES: &str = "Dates";
+const AUTO_UPDATE: &str = "AutoUpdate";
 const TASKBAR_ICON: &str = "TaskbarIcon";
 
 /// 每個可以自訂的快捷鍵存在哪個字串值。
@@ -283,6 +284,19 @@ impl Options {
         Ok(key.set_u32(DATES, on.into())?)
     }
 
+    /// DWORD 值 `AutoUpdate`（自動更新）：非零才是開啟，預設關閉；關著時更新程序不連網（ADR 0007）。
+    pub fn auto_update(&self) -> bool {
+        CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_u32(AUTO_UPDATE))
+            .is_ok_and(|v| v != 0)
+    }
+
+    pub fn set_auto_update(&self, on: bool) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_u32(AUTO_UPDATE, on.into())?)
+    }
+
     /// 字串值 `TaskbarIcon`：工作列圖示的款式，見 [`TaskbarIcon::id`]。圖示檔另外寫。
     pub fn taskbar_icon(&self) -> TaskbarIcon {
         CURRENT_USER
@@ -421,6 +435,13 @@ mod tests {
         options.set_dates(false).unwrap();
         assert!(shell.numerals() && !shell.dates());
         assert_eq!(raw.get_u32("Dates").unwrap(), 0);
+
+        assert!(!shell.auto_update(), "沒有主動打開就不連網");
+        options.set_auto_update(true).unwrap();
+        assert!(shell.auto_update());
+        assert_eq!(raw.get_u32("AutoUpdate").unwrap(), 1);
+        options.set_auto_update(false).unwrap();
+        assert!(!shell.auto_update());
 
         assert_eq!(shell.taskbar_icon(), TaskbarIcon::Zhuyin);
         options.set_taskbar_icon(TaskbarIcon::ToneFace).unwrap();

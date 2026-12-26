@@ -254,6 +254,22 @@ impl Client {
     }
 }
 
+/// 請 `pipe` 上的引擎重新讀取主題詞庫、學習紀錄與更新過的資料。引擎沒在跑時是
+/// [`io::ErrorKind::NotFound`]：不必通知，它啟動時會讀到新的。
+pub fn reload(pipe: &str) -> io::Result<()> {
+    // 引擎會先讀完檔案才回應，所以等久一點。
+    let mut client = Client::connect(pipe, Duration::from_millis(100))?
+        .with_timeout(Some(Duration::from_secs(5)));
+    match client.handshake()? {
+        Handshake::Ready { .. } => {}
+        other => return Err(io::Error::other(format!("{other:?}"))),
+    }
+    match client.call(&Request::Reload)? {
+        Response::Ok => Ok(()),
+        other => Err(io::Error::other(format!("{other:?}"))),
+    }
+}
+
 struct DeadlineIo<'a> {
     client: &'a mut Client,
     deadline: Option<Instant>,

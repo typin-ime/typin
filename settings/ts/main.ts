@@ -1,4 +1,4 @@
-// 導覽與換頁。每一頁的內容在 catalog.ts、packs.ts、about.ts。
+// 導覽與換頁。每一頁的內容在 catalog.ts、packs.ts、updates.ts、about.ts。
 
 import { aboutPage } from "./about.js";
 import { api, type Options } from "./api.js";
@@ -8,6 +8,7 @@ import { packsPage } from "./packs.js";
 import { setUpSearch } from "./search.js";
 import { changedEvent, withKeys } from "./shortcuts.js";
 import "./titlebar.js";
+import { updatesPage } from "./updates.js";
 import { attempt, h, head, icon, tip } from "./ui.js";
 
 const content = document.getElementById("content")!;
@@ -37,6 +38,7 @@ let known: Options | undefined;
 async function draw(page: Page, row?: string) {
   if (page.id === "lexicon") return packsPage(content, row);
   if (page.id === "learned") return learnedPage(content);
+  if (page.id === "updates") return updatesPage(content);
   if (page.id === "about") return aboutPage(content);
   const options = await api.options();
   known = options;

@@ -2,6 +2,7 @@
 
 import { api, type Subject } from "./api.js";
 import { attempt, button, h, icon, toast } from "./ui.js";
+import { when } from "./updates.js";
 
 const NAME = "Typin 注音";
 const KEYBOARD = "大千";
@@ -38,7 +39,10 @@ const copy = (text: string, done: string) =>
   });
 
 export async function aboutPage(content: HTMLElement) {
-  const { version, dictVersion } = await api.about();
+  const [{ version, dictVersion }, { on, last }] = await Promise.all([api.about(), api.updates()]);
+  const updating: [string, string][] = on
+    ? [["更新程序只下載，不上傳", `每天檢查一次${last ? `，上次 ${when(new Date(last.checked))}` : ""}`]]
+    : [];
   const dict = dictVersion ?? "不明";
   content.replaceChildren(
     h(
@@ -69,7 +73,7 @@ export async function aboutPage(content: HTMLElement) {
       h(
         "ul",
         { class: "card promises" },
-        ...promises.map(([title, detail]) =>
+        ...[...promises, ...updating].map(([title, detail]) =>
           h(
             "li",
             {},

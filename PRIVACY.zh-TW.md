@@ -34,6 +34,8 @@
 
 每筆學習紀錄只有一個詞和它的前一個詞，沒有整句話，而且只記在你手動選過字的地方。如果用 `UserFolder` 換過資料夾，前四個檔案會在那裡。
 
+打開自動更新之後，下載的詞庫與模型，以及上次檢查的時間和結果，放在 `%LOCALAPPDATA%\Typin\updates`。
+
 選項存在登錄檔的 `HKEY_CURRENT_USER\Software\Typin`。
 
 設定視窗的畫面由 Windows 內建的 Microsoft Edge WebView2 顯示，它的工作檔案在 `%LOCALAPPDATA%\io.github.typin-ime.settings`。
@@ -47,15 +49,17 @@
 **設定視窗：** Typin 自己的程式碼也不連網，但有兩件事會：
 
 - WebView2 是微軟的元件，設定視窗開著時會自己更新元件。那個視窗會顯示你的詞，但畫面不允許發出網路要求。詳情見微軟的[隱私權聲明](https://privacy.microsoft.com/privacystatement)。
-- 按「原始碼」或「回報問題」時，會用瀏覽器打開 GitHub。
+- 按「原始碼」、「回報問題」或「前往下載」時，會用瀏覽器打開 GitHub。
 
-目前沒有自動更新。以後加入時，預設會是關閉的，而且只下載、不上傳。
+**自動更新：** 預設關閉，由你在「Typin 設定」›「更新」打開。關著時不會連網，也沒有程式在背景等。
+
+打開之後，另一個程式 `ime-updater.exe` 每天檢查一次，你按「檢查」時也會。它從我們在 GitHub 的發布頁下載詞庫、主題詞庫與模型，只用檔名要檔案，不會送出你的詞、設定、版本或任何識別碼。和一般下載一樣，GitHub 看得到你的 IP 位址，詳情見 [GitHub 的隱私權聲明](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)。簽章是我們的檔案才會使用。
 
 ## 怎麼刪除
 
 - **學習紀錄**：「Typin 設定」›「學習紀錄」，可以刪一筆或全部忘記。
 - **自訂詞與主題詞庫**：「Typin 設定」›「詞庫」。
-- **全部**：移除 Typin，再刪掉 `%APPDATA%\Typin`、`%LOCALAPPDATA%\io.github.typin-ime.settings` 與上面的登錄機碼。只移除 Typin 時會保留它們，重新安裝後你的詞還在。
+- **全部**：移除 Typin，再刪掉 `%APPDATA%\Typin`、`%LOCALAPPDATA%\Typin`、`%LOCALAPPDATA%\io.github.typin-ime.settings` 與上面的登錄機碼。只移除 Typin 時會保留它們，重新安裝後你的詞還在。
 
 ## 回報問題時
 

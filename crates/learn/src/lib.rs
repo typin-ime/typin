@@ -13,6 +13,7 @@
 //! -坂本 ㄅㄢˇ ㄅㄣˇ
 //! ```
 
+mod data_files;
 mod glyphs;
 mod learned;
 mod pack;
@@ -28,6 +29,7 @@ use std::time::SystemTime;
 use ime_core::decoder::MAX_WORD_SYLLABLES;
 use ime_core::{Syllable, UserDict, UserDictData};
 
+pub use data_files::{BUNDLED_SERIAL, DataFiles, DataSet, install_data, remove_old_data};
 pub use glyphs::{GlyphFile, glyphs_path_beside};
 pub use learned::{
     LearnedFile, UserLayer, format_learned, learned_path_beside, load_learned, parse_learned,

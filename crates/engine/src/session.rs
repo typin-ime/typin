@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use ime_core::{Composer, Dictionary, Reranker, SymbolTable, UserDict, UserDictData};
 use ime_learn::PackStore;
@@ -21,34 +21,72 @@ pub enum Flow {
     Close,
 }
 
-/// 所有連線共用的主題詞庫。
-///
-/// [`reload`](Self::reload) 在收到請求的那條連線上讀檔，打字的連線只比較一個編號，
-/// 所以重新載入大的主題詞庫也不會卡住按鍵。
-pub struct Packs {
-    store: PackStore,
-    generation: AtomicU64,
-    reloaded: RwLock<Vec<Arc<UserDictData>>>,
+/// 基礎詞庫與跟著它的符號表。
+#[derive(Clone)]
+pub struct Base<D> {
+    pub dict: D,
+    pub symbols: Arc<SymbolTable>,
 }
 
-impl Packs {
-    pub fn new(store: PackStore) -> Self {
+/// 更新程序有沒有下載新的基礎詞庫；沒有就是 `None`。
+type Newer<D> = Box<dyn Fn() -> Option<Base<D>> + Send + Sync>;
+
+/// 所有連線共用的基礎詞庫與主題詞庫。
+///
+/// [`reload`](Self::reload) 在收到請求的那條連線上讀檔，打字的連線只比較一個編號，
+/// 所以重新載入大的詞庫也不會卡住按鍵。
+pub struct Lexicon<D> {
+    store: PackStore,
+    newer: Newer<D>,
+    /// 一次只重新載入一次，較舊的結果才不會蓋掉較新的。
+    reloading: Mutex<()>,
+    generation: AtomicU64,
+    loaded: RwLock<Loaded<D>>,
+}
+
+struct Loaded<D> {
+    base: Base<D>,
+    /// `base` 是第幾次載入時換的。
+    base_since: u64,
+    packs: Vec<Arc<UserDictData>>,
+}
+
+impl<D: Dictionary + Copy> Lexicon<D> {
+    pub fn new(base: Base<D>, store: PackStore, newer: Newer<D>) -> Self {
         Self {
             store,
+            newer,
+            reloading: Mutex::default(),
             generation: AtomicU64::new(0),
-            reloaded: RwLock::default(),
+            loaded: RwLock::new(Loaded {
+                base,
+                base_since: 0,
+                packs: Vec::new(),
+            }),
         }
     }
 
     fn reload(&self) {
-        // 讀檔也在鎖裡：兩個同時的重新載入不會讓較舊的結果蓋掉較新的。
-        let mut reloaded = self.reloaded.write().expect("phrase packs lock");
-        *reloaded = self.store.enabled();
-        self.generation.fetch_add(1, Ordering::Release);
+        let _one = self.reloading.lock().expect("reloading lock");
+        let base = (self.newer)();
+        let packs = self.store.enabled();
+        // 檔案都讀完才上鎖：這時別的連線可能正要拿來打字。
+        let mut loaded = self.loaded.write().expect("lexicon lock");
+        let generation = self.generation.load(Ordering::Acquire) + 1;
+        if let Some(base) = base {
+            loaded.base = base;
+            loaded.base_since = generation;
+        }
+        loaded.packs = packs;
+        self.generation.store(generation, Ordering::Release);
+    }
+
+    fn base(&self) -> Base<D> {
+        self.loaded.read().expect("lexicon lock").base.clone()
     }
 }
 
-/// 一個輸入情境，以及它掛著的是第幾次載入的主題詞庫。
+/// 一個輸入情境，以及它用的是第幾次載入的詞庫。
 struct Context<D> {
     composer: Composer<D>,
     generation: u64,
@@ -62,11 +100,9 @@ impl<D: Dictionary> Context<D> {
 }
 
 pub struct Session<D> {
-    dict: D,
-    symbols: Arc<SymbolTable>,
+    /// 每個輸入情境建立時掛上當下的詞庫，重新載入後在下一次開始組字時換上。
+    lexicon: Arc<Lexicon<D>>,
     user_dict: Arc<dyn UserDict>,
-    /// 主題詞庫；每個輸入情境建立時掛上當下開啟的那些，重新載入後在下一次開始組字時換上。
-    packs: Arc<Packs>,
     reranker: Arc<dyn Reranker>,
     special: Arc<SpecialInput>,
     greeted: bool,
@@ -77,28 +113,22 @@ impl<D: Dictionary + Copy> Session<D> {
     #[cfg(test)]
     pub fn new(dict: D) -> Self {
         Self::with_resources(
-            dict,
-            Arc::new(SymbolTable::default()),
+            only_base(dict),
             Arc::new(ime_core::NoopUserDict::default()),
-            Arc::new(Packs::new(PackStore::open("no-packs-in-tests"))),
             Arc::new(ime_core::NoopReranker),
             no_special_input(),
         )
     }
 
     pub fn with_resources(
-        dict: D,
-        symbols: Arc<SymbolTable>,
+        lexicon: Arc<Lexicon<D>>,
         user_dict: Arc<dyn UserDict>,
-        packs: Arc<Packs>,
         reranker: Arc<dyn Reranker>,
         special: Arc<SpecialInput>,
     ) -> Self {
         Self {
-            dict,
-            symbols,
+            lexicon,
             user_dict,
-            packs,
             reranker,
             special,
             greeted: false,
@@ -128,14 +158,12 @@ impl<D: Dictionary + Copy> Session<D> {
         let resp = match req {
             Request::Hello { .. } => Response::Error("already greeted".into()),
             Request::CreateContext { context } => {
-                let generation = self.packs.generation.load(Ordering::Acquire);
-                let mut composer = Composer::with_resources(
-                    self.dict,
-                    Arc::clone(&self.symbols),
-                    Arc::clone(&self.user_dict),
-                )
-                .with_reranker(Arc::clone(&self.reranker));
-                composer.set_phrase_packs(self.packs.store.enabled());
+                let generation = self.lexicon.generation.load(Ordering::Acquire);
+                let Base { dict, symbols } = self.lexicon.base();
+                let mut composer =
+                    Composer::with_resources(dict, symbols, Arc::clone(&self.user_dict))
+                        .with_reranker(Arc::clone(&self.reranker));
+                composer.set_phrase_packs(self.lexicon.store.enabled());
                 self.contexts.insert(
                     context,
                     Context {
@@ -164,10 +192,14 @@ impl<D: Dictionary + Copy> Session<D> {
             },
             Request::Key { context, event } => match self.contexts.get_mut(&context) {
                 Some(c) => {
-                    let generation = self.packs.generation.load(Ordering::Acquire);
+                    let generation = self.lexicon.generation.load(Ordering::Acquire);
                     if c.generation != generation && c.composer.is_empty() {
-                        let packs = self.packs.reloaded.read().expect("phrase packs lock");
-                        c.composer.set_phrase_packs(packs.clone());
+                        let loaded = self.lexicon.loaded.read().expect("lexicon lock");
+                        if loaded.base_since > c.generation {
+                            let Base { dict, symbols } = loaded.base.clone();
+                            c.composer.set_base(dict, symbols);
+                        }
+                        c.composer.set_phrase_packs(loaded.packs.clone());
                         c.generation = generation;
                     }
                     if c.composer.is_empty() {
@@ -229,7 +261,7 @@ impl<D: Dictionary + Copy> Session<D> {
                 None => unknown(context),
             },
             Request::Reload => {
-                self.packs.reload();
+                self.lexicon.reload();
                 self.user_dict.reload();
                 Response::Ok
             }
@@ -378,6 +410,17 @@ fn wire_effect(e: ime_core::Effect) -> proto::Effect {
     }
 }
 
+/// 沒有主題詞庫，也不會有更新。
+#[cfg(test)]
+fn only_base<D: Dictionary + Copy>(dict: D) -> Arc<Lexicon<D>> {
+    let base = Base {
+        dict,
+        symbols: Arc::default(),
+    };
+    let no_packs = PackStore::open("no-packs-in-tests");
+    Arc::new(Lexicon::new(base, no_packs, Box::new(|| None)))
+}
+
 /// 特殊輸入全部關著。
 #[cfg(test)]
 fn no_special_input() -> Arc<SpecialInput> {
@@ -517,10 +560,8 @@ mod tests {
         let bytes = b.build();
         let reranker = Arc::new(RecordingReranker::default());
         let mut s = Session::with_resources(
-            BaseDict::from_bytes(&bytes).unwrap(),
-            Arc::new(SymbolTable::default()),
+            only_base(BaseDict::from_bytes(&bytes).unwrap()),
             Arc::new(ime_core::NoopUserDict::default()),
-            Arc::new(Packs::new(PackStore::open("no-packs-in-tests"))),
             reranker.clone(),
             no_special_input(),
         );

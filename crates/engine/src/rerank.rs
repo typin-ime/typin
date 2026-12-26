@@ -8,9 +8,9 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use ime_core::Reranker;
@@ -204,6 +204,39 @@ impl Reranker for BackgroundReranker {
                 None
             }
         }
+    }
+}
+
+/// 可以換掉的重排器：更新下載了新模型時，所有輸入情境一起換過去，舊的模型立刻釋放。
+#[derive(Debug)]
+pub struct Replaceable(RwLock<Arc<dyn Reranker>>);
+
+impl Replaceable {
+    pub fn new(reranker: Arc<dyn Reranker>) -> Self {
+        Self(RwLock::new(reranker))
+    }
+
+    pub fn replace(&self, reranker: Arc<dyn Reranker>) {
+        *self.0.write().expect("reranker lock") = reranker;
+    }
+
+    /// 不拿著鎖打分，換模型時不必等。
+    fn now(&self) -> Arc<dyn Reranker> {
+        Arc::clone(&self.0.read().expect("reranker lock"))
+    }
+}
+
+impl Reranker for Replaceable {
+    fn n_best(&self) -> usize {
+        self.now().n_best()
+    }
+
+    fn prepare(&self, surrounding: &str) {
+        self.now().prepare(surrounding);
+    }
+
+    fn rerank(&self, surrounding: &str, candidates: &[Hypothesis]) -> Option<usize> {
+        self.now().rerank(surrounding, candidates)
     }
 }
 

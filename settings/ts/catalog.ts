@@ -17,7 +17,7 @@ export interface Row {
   description: string;
   /** 打開的副作用，收在標題旁的提示裡。 */
   caution?: string;
-  /** 詞庫、關於頁另外畫，那裡的項目沒有這個。 */
+  /** 詞庫、更新、關於頁另外畫，那裡的項目沒有這個。 */
   control?: (options: Options) => HTMLElement | Expandable;
 }
 
@@ -32,7 +32,7 @@ export interface Section {
   rows: Row[];
 }
 
-export type PageId = "typing" | "lexicon" | "learned" | "about";
+export type PageId = "typing" | "lexicon" | "learned" | "updates" | "about";
 
 export interface Page {
   id: PageId;
@@ -391,6 +391,18 @@ export const pages: Page[] = [
     ],
   },
   {
+    id: "updates",
+    icon: 0xe895,
+    title: "更新",
+    sections: [
+      {
+        rows: [
+          { id: "auto-update", icon: 0xe895, title: "自動更新", description: "每天下載新的詞庫與模型，預設關閉" },
+        ],
+      },
+    ],
+  },
+  {
     id: "about",
     icon: 0xe946,
     title: "關於",
@@ -398,7 +410,7 @@ export const pages: Page[] = [
       {
         rows: [
           { id: "version", icon: 0xe946, title: "版本", description: "程式、基礎詞庫與鍵盤配列" },
-          { id: "privacy", icon: 0xe72e, title: "隱私", description: "不連網、沒有遙測" },
+          { id: "privacy", icon: 0xe72e, title: "隱私", description: "引擎不連網、沒有遙測" },
           { id: "licenses", icon: 0xe8a5, title: "授權與資料來源", description: "程式、詞庫、符號表與表情資料的授權" },
         ],
       },

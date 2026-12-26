@@ -1,7 +1,9 @@
 //! 設定介面（ADR 0011）。
 //!
-//! 用法：`ime-settings [--dict PATH] [--user-dict PATH] [--pipe NAME] [--options-key KEY]`。
-//! 預設值和引擎相同：基礎詞庫在執行檔旁，使用者詞庫與主題詞庫的位置見 [`ime_learn::UserFiles`]。
+//! 用法：`ime-settings [--dict PATH] [--updates-dir PATH] [--user-dict PATH] [--pipe NAME] [--options-key KEY]
+//! [--updater PATH]`。
+//! 預設值和引擎相同：基礎詞庫等資料檔的位置見 [`ime_learn::DataFiles`]，使用者詞庫與主題詞庫的位置見
+//! [`ime_learn::UserFiles`]；更新程序在執行檔旁。
 //! 改動直接寫進引擎與薄殼會讀的檔案與登錄值；這個程式不連網（ADR 0007）。
 #![windows_subsystem = "windows"]
 
@@ -14,26 +16,30 @@ mod packs;
 mod quick_phrases;
 mod shortcuts;
 mod taskbar;
+mod update;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
 
 use ime_core::{BaseDict, FuzzySounds};
 use ime_learn::{
-    GlyphFile, PackStore, QuickPhraseFile, UserFiles, glyphs_path_beside, quick_phrases_path_beside,
+    DataFiles, GlyphFile, PackStore, QuickPhraseFile, UserFiles, glyphs_path_beside,
+    quick_phrases_path_beside,
 };
 use ime_options::taskbar_icon::TaskbarIcon;
 use ime_options::{CandidateOrientation, Options};
-use ime_protocol::client::{Client, Handshake};
-use ime_protocol::{Request, Response};
+use ime_protocol::client::reload;
 use ime_tools::g2p::G2p;
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State, WebviewWindow};
 
 /// 所有指令共用的狀態。
 struct App {
-    dict: PathBuf,
+    /// 基礎詞庫與授權說明等資料檔。
+    files: DataFiles,
+    /// 更新程序的執行檔，以及要照傳給它的參數。
+    updater: PathBuf,
+    shared_args: Vec<String>,
     user_dict: PathBuf,
     packs_dir: PathBuf,
     taskbar_icon: PathBuf,
@@ -54,15 +60,22 @@ struct App {
 impl App {
     fn from_args() -> Result<Self, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let mut dict = exe.with_file_name("base.dict");
+        let mut updater = exe.with_file_name("ime-updater.exe");
+        let mut shared_args = Vec::new();
+        let (mut dict, mut updates) = (None, None);
         let mut user_dict = None;
         let mut pipe = ime_protocol::client::pipe_name();
         let mut options = Options::default();
         let mut args = std::env::args().skip(1);
         while let Some(flag) = args.next() {
             let value = args.next().ok_or_else(|| format!("{flag} 需要一個值"))?;
+            if flag != "--updater" {
+                shared_args.extend([flag.clone(), value.clone()]);
+            }
             match flag.as_str() {
-                "--dict" => dict = value.into(),
+                "--updater" => updater = value.into(),
+                "--dict" => dict = Some(value.into()),
+                "--updates-dir" => updates = Some(value.into()),
                 "--user-dict" => user_dict = Some(value.into()),
                 "--pipe" => pipe = value,
                 "--options-key" => options = Options::at(value),
@@ -71,11 +84,14 @@ impl App {
         }
         let files = UserFiles::locate(user_dict, options.user_folder())
             .ok_or("找不到 %APPDATA%，請用 --user-dict 指定使用者詞庫")?;
+        let data = DataFiles::locate(dict, updates).map_err(|e| e.to_string())?;
         let store = PackStore::open(&files.packs_dir);
         let quick_phrases = QuickPhraseFile::open(quick_phrases_path_beside(&files.user_dict));
         let glyphs = GlyphFile::open(glyphs_path_beside(&files.user_dict));
         Ok(Self {
-            dict,
+            files: data,
+            updater,
+            shared_args,
             user_dict: files.user_dict,
             packs_dir: files.packs_dir,
             taskbar_icon: files.taskbar_icon,
@@ -96,10 +112,11 @@ impl App {
         if let Some(g2p) = self.g2p.get() {
             return Ok(g2p);
         }
+        let dict = self.files.current().dict();
         let missing = |e: &dyn std::fmt::Display| {
-            format!("讀不到基礎詞庫，無法標注音（{}：{e}）", self.dict.display())
+            format!("讀不到基礎詞庫，無法標注音（{}：{e}）", dict.display())
         };
-        let bytes = std::fs::read(&self.dict).map_err(|e| missing(&e))?;
+        let bytes = std::fs::read(&dict).map_err(|e| missing(&e))?;
         let dict = BaseDict::from_bytes(&bytes).map_err(|e| missing(&e))?;
         Ok(self.g2p.get_or_init(|| G2p::from_base(&dict)))
     }
@@ -107,24 +124,10 @@ impl App {
     /// 請引擎重新讀取主題詞庫。引擎沒在跑就不必通知：它啟動時會讀到新的。
     /// 其他失敗回傳要告訴使用者的話；檔案已經存好，最晚下一個輸入框就會生效。
     fn reload_engine(&self) -> Option<String> {
-        match self.send_reload() {
+        match reload(&self.pipe) {
             Ok(()) => None,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => Some("已儲存，但輸入法沒有回應；切到別的輸入框後才會生效".into()),
-        }
-    }
-
-    fn send_reload(&self) -> std::io::Result<()> {
-        // 引擎會先讀完檔案才回應，所以等久一點。
-        let mut client = Client::connect(&self.pipe, Duration::from_millis(100))?
-            .with_timeout(Some(Duration::from_secs(5)));
-        match client.handshake()? {
-            Handshake::Ready { .. } => {}
-            other => return Err(std::io::Error::other(format!("{other:?}"))),
-        }
-        match client.call(&Request::Reload)? {
-            Response::Ok => Ok(()),
-            other => Err(std::io::Error::other(format!("{other:?}"))),
         }
     }
 }
@@ -337,6 +340,7 @@ enum Target {
         id: String,
     },
     Source,
+    Releases,
     Issues,
 }
 
@@ -352,7 +356,13 @@ fn open(app: State<App>, target: Target) -> Result<(), String> {
         tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| format!("打不開 {url}：{e}"))
     };
     match target {
-        Target::DataFolder => path(app.dict.parent().unwrap_or(Path::new("."))),
+        Target::DataFolder => path(
+            app.files
+                .current()
+                .dict()
+                .parent()
+                .unwrap_or(Path::new(".")),
+        ),
         Target::UserDict if app.user_dict.exists() => path(&app.user_dict),
         Target::UserDict => {
             let keys = shortcuts::add_phrase_keys(&app.options.shortcuts());
@@ -372,6 +382,7 @@ fn open(app: State<App>, target: Target) -> Result<(), String> {
         }
         Target::Pack { id } => path(&packs::find(&app.store, &id).map(|p| app.store.path(&p.id))?),
         Target::Source => url(REPOSITORY),
+        Target::Releases => url(&format!("{REPOSITORY}/releases")),
         Target::Issues => url(&format!("{REPOSITORY}/issues/new")),
     }
 }
@@ -445,6 +456,9 @@ fn main() {
             learned::hide_learned,
             learned::undo_learned,
             learned::forget_all_learned,
+            update::updates,
+            update::set_auto_update,
+            update::check_updates,
             import::choose_import,
             import::import_other_ime,
         ])

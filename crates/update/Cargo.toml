@@ -1,0 +1,16 @@
+[package]
+name = "ime-update"
+description = "更新用的資料清單與簽章：製作、驗證、檢查結果。不連網；下載在 ime-updater（ADR 0007）。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }
+
+[lints]
+workspace = true

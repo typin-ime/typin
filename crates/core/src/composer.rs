@@ -66,7 +66,7 @@ use crate::user_dict::{
     DictLayers, LayeredDict, NoopUserDict, REJECTION_PENALTY, UserDict, UserDictData,
 };
 
-/// 組字區最多容納的音節數；超過時自動送出最前面的一段。
+/// 組字區最多容納的音節數；超過時自動送出最前面的一段。重新轉換剛送出的字時，可以再多一個標點。
 pub const MAX_SYLLABLES: usize = 40;
 /// 候選窗每頁的候選數，對應數字鍵 1–9、0（D4）。
 pub const PAGE_SIZE: usize = 10;
@@ -3434,6 +3434,25 @@ mod tests {
         let sent = commits(&press(&mut c, "g4")).concat();
         assert!(!sent.is_empty());
         assert_eq!(commits(&c.key(Key::Esc)), [""; 0]);
+    }
+
+    #[test]
+    fn a_full_composition_and_its_punctuation_can_be_edited_together() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, &"g4".repeat(MAX_SYLLABLES));
+        let mut text = commits(&c.key(Key::Enter)).concat();
+        text += &commits(&c.key(KeyEvent {
+            shift: true,
+            ..KeyEvent::plain(Key::Char(','))
+        }))
+        .concat();
+        assert!(text.ends_with('，'));
+        assert!(!c.reconvert(&text).is_empty());
+        assert_eq!(c.lattice.len(), MAX_SYLLABLES + 1);
+        // 再打字時照樣送出最前面的一段，不會越來越長。
+        press(&mut c, "g4g4g4");
+        assert!(c.lattice.len() <= MAX_SYLLABLES + 1);
     }
 
     #[test]

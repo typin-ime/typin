@@ -149,7 +149,8 @@ fn syllables(p: &Preedit) -> usize {
 
 fn check_preedit(p: &Preedit) {
     let total = syllables(p);
-    assert!(total <= MAX_SYLLABLES, "組字區有 {total} 個音節");
+    // 整整一個組字區連同後面的標點送出後，重新轉換會多那一個標點。
+    assert!(total <= MAX_SYLLABLES + 1, "組字區有 {total} 個音節");
     assert!(p.cursor <= total, "游標 {} 超出 {total}", p.cursor);
     assert!(!(p.selected && p.is_empty()), "沒有字可以選取");
     for s in &p.segments {

@@ -326,6 +326,17 @@ impl Host {
         })
     }
 
+    /// 不支援的宿主送出 `word` 之後，字剛好在其中一邊。目前的鍵盤是中文時，Windows 馬上把字
+    /// 送進欄位，欄位變成 `field`；是英文時，看不見的桌面上不會送，字留在暫時文件裡。
+    fn assert_sent(&self, word: &str, field: &str) {
+        let rest = field.replacen(word, "", 1);
+        let (typing, text) = (self.typing(), self.text());
+        assert!(
+            (typing.is_empty() && text == field) || (typing == word && text == rest),
+            "暫時文件「{typing}」，欄位「{text}」"
+        );
+    }
+
     /// 使用者看到的文字欄位內容。
     fn text(&self) -> String {
         let Some(window) = self.window else {
@@ -510,7 +521,7 @@ fn rewrites_in_place() {
 }
 
 /// 不支援的宿主：從欄位刪掉選取的字，在按鍵用的暫時文件裡組字。暫時文件的內容由 Windows
-/// 轉成訊息送進欄位，和平常打字一樣；看不見的桌面上不會送，這一段由 `ime-smoke` 測。
+/// 轉成訊息送進欄位，和平常打字一樣；看不見的桌面上不一定會送，這一段由 `ime-smoke` 測。
 fn moves_the_text_into_the_composition() {
     let host = Host::classic("他說你是場的ok");
     host.select(3, 4);
@@ -520,7 +531,7 @@ fn moves_the_text_into_the_composition() {
     assert!(host.press(VK_2));
     assert_eq!(host.typing(), "市");
     assert!(host.press(VK_RETURN));
-    assert_eq!(host.typing(), "市");
+    host.assert_sent("市", "他說你市場的ok");
     assert!(!host.press(VK_RETURN), "組字區應該已經結束");
     drop(host);
 
@@ -528,7 +539,7 @@ fn moves_the_text_into_the_composition() {
     host.select(3, 4);
     host.reconvert();
     while host.press(VK_ESCAPE) {}
-    assert_eq!(host.typing(), "是");
+    host.assert_sent("是", "他說你是場的ok");
     drop(host);
 
     let host = Host::classic("他說你是場的ok");

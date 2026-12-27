@@ -2,7 +2,8 @@
 //!
 //! 任何錯誤（連不上、版本不符、引擎中途結束、單次呼叫超過 `CALL_TIMEOUT`）都讓連線暫時停用：
 //! 這時的按鍵一律交還宿主，宿主照常能打英文。之後的按鍵會再試著連上：引擎中途結束時下一個鍵
-//! 就試，連線失敗後至少隔 `RETRY_COOLDOWN` 才再試，免得每個按鍵都卡在等引擎。
+//! 就試，連線失敗後至少隔 `RETRY_COOLDOWN` 才再試，免得每個按鍵都卡在等引擎。沒有按鍵時由
+//! [`Link::restore`] 重連，免得引擎早就好了，指示器還顯示降級。
 
 use std::io;
 use std::os::windows::process::CommandExt;
@@ -30,6 +31,9 @@ const RECONVERT_TIMEOUT: Duration = Duration::from_millis(250);
 /// 連線失敗後，至少隔這麼久才再試一次。
 pub const RETRY_COOLDOWN: Duration = Duration::from_secs(5);
 
+/// 斷線這麼久還連不回來才顯示警示。剛開機時引擎讀檔慢，第一次常常連不上，下一次就好了。
+const WARN_AFTER: Duration = Duration::from_secs(10);
+
 /// 跟引擎一問一答；測試用假的引擎。
 pub trait Engine {
     fn call(&mut self, req: &Request) -> io::Result<Response>;
@@ -53,16 +57,30 @@ pub struct Target {
     pub after: String,
 }
 
-/// 連上引擎並建立輸入情境；連不上或版本不符時回傳 `None`。
-type Open<E> = Box<dyn FnMut() -> Option<E>>;
+/// 連上引擎並建立輸入情境；連不上或版本不符時回傳 `None`。參數是引擎不在、剛啟動它時，
+/// 願意等它就緒多久。
+type Open<E> = Box<dyn FnMut(Duration) -> Option<E>>;
 
 enum State<E> {
     /// 連著；記下連上的時刻，用來分辨偶發斷線和一啟動就當掉。
     Connected { engine: E, since: Instant },
-    /// 斷了，按鍵交還宿主；到 `retry_at` 之後的下一個鍵再試著連。
-    Down { retry_at: Instant },
+    /// 斷了，按鍵交還宿主；到 `retry_at` 之後的下一個鍵再試著連。`restore_at` 是
+    /// [`Link::restore`] 最早可以再試的時刻，分開記才不會拖慢按鍵的重連。
+    Down {
+        retry_at: Instant,
+        restore_at: Instant,
+    },
     /// 不連、也不再試（文字服務已停用）。
     Off,
+}
+
+impl<E> State<E> {
+    fn down(retry_at: Instant) -> Self {
+        Self::Down {
+            retry_at,
+            restore_at: retry_at,
+        }
+    }
 }
 
 pub struct Link<E = Client> {
@@ -70,13 +88,17 @@ pub struct Link<E = Client> {
     open: Open<E>,
     /// 連線斷了、還沒被文字服務取走的通知。
     dropped: bool,
+    /// 從什麼時候起沒連上；連著時是 `None`。
+    down_since: Option<Instant>,
+    /// 沒連上的這段期間，有按鍵因此交還宿主。
+    missed_key: bool,
 }
 
 impl Link {
     /// 連上這個工作階段的引擎；還沒有引擎時從 `dir` 啟動一個。之後斷線會自己重連。
     pub fn connect(dir: PathBuf, now: Instant) -> Self {
         Self::new(
-            Box::new(move || open(&dir).and_then(greet).ok().flatten()),
+            Box::new(move |wait| open(&pipe_name(), &dir, wait).ok().flatten()),
             now,
         )
     }
@@ -85,8 +107,10 @@ impl Link {
     pub fn off() -> Self {
         Self {
             state: State::Off,
-            open: Box::new(|| None),
+            open: Box::new(|_| None),
             dropped: false,
+            down_since: None,
+            missed_key: false,
         }
     }
 }
@@ -95,9 +119,11 @@ impl<E: Engine> Link<E> {
     /// 立刻試著連一次。
     pub fn new(open: Open<E>, now: Instant) -> Self {
         let mut link = Self {
-            state: State::Down { retry_at: now },
+            state: State::down(now),
             open,
             dropped: false,
+            down_since: None,
+            missed_key: false,
         };
         link.connected(now);
         link
@@ -113,10 +139,9 @@ impl<E: Engine> Link<E> {
             context: CONTEXT,
             event,
         };
-        matches!(
-            self.call(&req, now),
-            Some(Response::TestKey { accepted: true })
-        )
+        let resp = self.call(&req, now);
+        self.missed_key |= resp.is_none();
+        matches!(resp, Some(Response::TestKey { accepted: true }))
     }
 
     /// 回傳 `None` 表示這個鍵交還宿主。
@@ -125,7 +150,9 @@ impl<E: Engine> Link<E> {
             context: CONTEXT,
             event,
         };
-        match self.call(&req, now) {
+        let resp = self.call(&req, now);
+        self.missed_key |= resp.is_none();
+        match resp {
             Some(Response::Effects(effects)) if !effects.contains(&Effect::PassThrough) => {
                 Some(effects)
             }
@@ -190,23 +217,58 @@ impl<E: Engine> Link<E> {
         }
     }
 
-    /// 目前連著引擎（沒連上時按鍵交還宿主，指示器顯示降級）。
+    /// 目前連著引擎（沒連上時按鍵交還宿主）。
     pub fn is_up(&self) -> bool {
         matches!(self.state, State::Connected { .. })
     }
 
+    /// 該讓使用者知道連不上：已經影響到打字，或過了 `WARN_AFTER` 還沒好。
+    pub fn in_trouble(&self, now: Instant) -> bool {
+        self.down_since
+            .is_some_and(|since| self.missed_key || now.duration_since(since) >= WARN_AFTER)
+    }
+
+    fn enter(&mut self, state: State<E>, now: Instant) {
+        self.state = state;
+        if self.is_up() {
+            self.down_since = None;
+            self.missed_key = false;
+        } else {
+            self.down_since.get_or_insert(now);
+        }
+    }
+
+    /// 斷線時在沒有按鍵的情況下試著連回來。引擎不在就啟動它，但不等它就緒，宿主不會卡住；
+    /// 連不上時隔 `RETRY_COOLDOWN` 才再試，不影響下一個按鍵何時重連。
+    pub fn restore(&mut self, now: Instant) {
+        if let State::Down {
+            retry_at,
+            restore_at,
+        } = self.state
+            && now >= restore_at
+        {
+            let state = match (self.open)(Duration::ZERO) {
+                Some(engine) => State::Connected { engine, since: now },
+                None => State::Down {
+                    retry_at,
+                    restore_at: now + RETRY_COOLDOWN,
+                },
+            };
+            self.enter(state, now);
+        }
+    }
+
     /// 連著就回傳引擎；斷了而且到了可以再試的時候，先試著連一次。
     fn connected(&mut self, now: Instant) -> Option<&mut E> {
-        if let State::Down { retry_at } = self.state {
+        if let State::Down { retry_at, .. } = self.state {
             if now < retry_at {
                 return None;
             }
-            self.state = match (self.open)() {
+            let state = match (self.open)(SPAWN_WAIT) {
                 Some(engine) => State::Connected { engine, since: now },
-                None => State::Down {
-                    retry_at: now + RETRY_COOLDOWN,
-                },
+                None => State::down(now + RETRY_COOLDOWN),
             };
+            self.enter(state, now);
         }
         match &mut self.state {
             State::Connected { engine, .. } => Some(engine),
@@ -232,7 +294,7 @@ impl<E: Engine> Link<E> {
                 } else {
                     now
                 };
-                self.state = State::Down { retry_at };
+                self.enter(State::down(retry_at), now);
                 self.dropped = true;
                 None
             }
@@ -243,20 +305,25 @@ impl<E: Engine> Link<E> {
 
 const ERROR_FILE_NOT_FOUND: i32 = 2;
 
-fn open(dir: &Path) -> io::Result<Client> {
-    let name = pipe_name();
-    match Client::connect(&name, Duration::ZERO) {
-        Ok(client) => return Ok(client.with_timeout(Some(CALL_TIMEOUT))),
+/// 連上引擎並握手；版本不符時回傳 `None`。
+fn open(name: &str, dir: &Path, wait: Duration) -> io::Result<Option<Client>> {
+    match Client::connect(name, Duration::ZERO) {
+        Ok(client) => return greet(client, CALL_TIMEOUT),
         // 只有找不到管線（引擎不在）才啟動並等它就緒；管線忙碌代表引擎卡住，不該再啟動並阻塞 3 秒。
         Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND) => {}
         Err(e) => return Err(e),
     }
     spawn(&dir.join(ENGINE_EXE))?;
-    Ok(Client::connect(&name, SPAWN_WAIT)?.with_timeout(Some(CALL_TIMEOUT)))
+    let ready_by = Instant::now() + wait;
+    let client = Client::connect(name, wait)?;
+    // 引擎先建立管線、再讀詞庫，讀完才會回話。剛開機時讀得慢，不能只等一般按鍵的時間。
+    let left = ready_by.saturating_duration_since(Instant::now());
+    greet(client, left.max(CALL_TIMEOUT))
 }
 
-/// 握手並建立輸入情境；版本不符時回傳 `None`。
-fn greet(mut client: Client) -> io::Result<Option<Client>> {
+/// 握手並建立輸入情境，每一步最多等 `wait`；版本不符時回傳 `None`。
+fn greet(mut client: Client, wait: Duration) -> io::Result<Option<Client>> {
+    client.set_timeout(Some(wait));
     match client.handshake()? {
         Handshake::Ready { .. } => {}
         Handshake::Mismatch { .. } => return Ok(None),
@@ -325,7 +392,7 @@ mod tests {
         fn link(&self, now: Instant) -> Link<Fake> {
             let (up, dead, opens) = (self.up.clone(), self.dead.clone(), self.opens.clone());
             Link::new(
-                Box::new(move || {
+                Box::new(move |_| {
                     opens.set(opens.get() + 1);
                     up.get().then(|| {
                         dead.set(false);
@@ -426,8 +493,147 @@ mod tests {
     }
 
     #[test]
+    fn a_link_that_dropped_between_keys_comes_back_without_a_key() {
+        let world = World::new(true);
+        let t0 = Instant::now();
+        let mut link = world.link(t0);
+        // 引擎重新啟動過，切換視窗時才發現舊的連線已經斷了。
+        let later = t0 + RETRY_COOLDOWN;
+        world.dead.set(true);
+        link.reset(later);
+        assert!(!link.is_up());
+        link.restore(later);
+        assert!(link.is_up());
+    }
+
+    #[test]
+    fn restoring_waits_a_cooldown_after_failing_but_never_delays_the_next_key() {
+        let world = World::new(true);
+        let t0 = Instant::now();
+        let mut link = world.link(t0);
+        let later = t0 + RETRY_COOLDOWN;
+        world.dead.set(true);
+        world.up.set(false);
+        link.reset(later);
+        link.restore(later);
+        assert_eq!(world.opens.get(), 2);
+        link.restore(later + Duration::from_secs(1));
+        assert_eq!(world.opens.get(), 2);
+
+        world.up.set(true);
+        assert!(link.key(a(), later + Duration::from_secs(1)).is_some());
+        assert_eq!(world.opens.get(), 3);
+    }
+
+    #[test]
+    fn restoring_respects_the_cooldown_of_a_stuck_engine() {
+        let world = World::new(false);
+        let t0 = Instant::now();
+        let mut link = world.link(t0);
+        world.up.set(true);
+        link.restore(t0 + Duration::from_secs(1));
+        assert_eq!(world.opens.get(), 1);
+        link.restore(t0 + RETRY_COOLDOWN);
+        assert!(link.is_up());
+    }
+
+    #[test]
+    fn a_slow_start_is_not_shown_unless_it_lasts_or_swallows_a_key() {
+        // 剛開機：第一次連不上，沒有人按鍵，之後自己接上。
+        let world = World::new(false);
+        let t0 = Instant::now();
+        let mut link = world.link(t0);
+        assert!(!link.is_up() && !link.in_trouble(t0));
+        world.up.set(true);
+        link.restore(t0 + RETRY_COOLDOWN);
+        assert!(link.is_up() && !link.in_trouble(t0 + WARN_AFTER * 2));
+
+        // 一直連不上。
+        let world = World::new(false);
+        let mut link = world.link(t0);
+        link.restore(t0 + RETRY_COOLDOWN);
+        assert!(!link.in_trouble(t0 + RETRY_COOLDOWN));
+        link.restore(t0 + WARN_AFTER);
+        assert!(link.in_trouble(t0 + WARN_AFTER));
+
+        // 按了鍵卻沒有作用，馬上說。
+        let world = World::new(false);
+        let mut link = world.link(t0);
+        assert!(!link.test_key(a(), t0));
+        assert!(link.in_trouble(t0));
+        world.up.set(true);
+        link.restore(t0 + RETRY_COOLDOWN);
+        assert!(!link.in_trouble(t0 + RETRY_COOLDOWN));
+    }
+
+    /// 假的引擎程序：管線馬上就有，`delay` 之後才回話，像是還在讀詞庫。
+    fn slow_engine(name: &str, delay: Duration) -> std::thread::JoinHandle<()> {
+        use std::os::windows::io::FromRawHandle;
+        use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE};
+
+        let name = windows_core::HSTRING::from(name);
+        // SAFETY: 名稱有效；handle 交給 `File` 負責關閉。
+        let mut pipe = unsafe {
+            let pipe = CreateNamedPipeW(
+                &name,
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE,
+                1,
+                4096,
+                4096,
+                0,
+                None,
+            );
+            assert!(!pipe.is_invalid());
+            std::fs::File::from_raw_handle(pipe.0)
+        };
+        std::thread::spawn(move || {
+            use std::os::windows::io::AsRawHandle;
+            // SAFETY: handle 有效；客戶端先連上時會回報錯誤，一樣可以用。
+            let _ = unsafe {
+                ConnectNamedPipe(
+                    windows::Win32::Foundation::HANDLE(pipe.as_raw_handle()),
+                    None,
+                )
+            };
+            std::thread::sleep(delay);
+            while let Ok(req) = ime_protocol::recv_request(&mut pipe) {
+                let resp = match req {
+                    Request::Hello { version } => Response::Hello {
+                        version,
+                        engine: "test".into(),
+                    },
+                    _ => Response::Ok,
+                };
+                if ime_protocol::send_response(&mut pipe, &resp).is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn a_new_engine_may_answer_later_than_a_key_is_allowed_to_wait() {
+        let connect = |wait| {
+            let name = format!(r"\\.\pipe\typin-test-slow-{}-{wait:?}", std::process::id());
+            let engine = slow_engine(&name, CALL_TIMEOUT * 4);
+            let client = Client::connect(&name, Duration::from_secs(1)).unwrap();
+            let greeted = greet(client, wait);
+            let ready = matches!(greeted, Ok(Some(_)));
+            drop(greeted);
+            engine.join().unwrap();
+            ready
+        };
+        assert!(!connect(CALL_TIMEOUT));
+        assert!(connect(SPAWN_WAIT));
+    }
+
+    #[test]
     fn a_link_that_is_off_never_connects() {
         let mut link = Link::off();
+        link.restore(Instant::now() + RETRY_COOLDOWN * 10);
+        assert!(!link.is_up());
         assert!(
             link.key(a(), Instant::now() + RETRY_COOLDOWN * 10)
                 .is_none()
@@ -446,7 +652,7 @@ mod tests {
         let opens_ref = Rc::clone(&opens);
         let t0 = Instant::now();
         let mut link = Link::new(
-            Box::new(move || {
+            Box::new(move |_| {
                 opens_ref.set(opens_ref.get() + 1);
                 Some(StallingEngine)
             }),

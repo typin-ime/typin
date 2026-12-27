@@ -29,6 +29,8 @@ pub mod pill;
 #[cfg(windows)]
 mod register;
 #[cfg(windows)]
+mod retry;
+#[cfg(windows)]
 mod service;
 #[cfg(windows)]
 mod surrounding;

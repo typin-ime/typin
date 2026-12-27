@@ -7,7 +7,7 @@ use std::ops::Deref;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ime_options::Options;
 use ime_options::shortcuts::{ReconvertKey, UserShortcuts};
@@ -53,9 +53,13 @@ use crate::owner;
 use crate::password;
 use crate::pill::Pill;
 use crate::present::{self, Bounds, Marks};
+use crate::retry::RetryTimer;
 use crate::surrounding;
 use crate::theme_watch::ThemeWatch;
 use crate::ui_element::UiElementController;
+
+/// 斷線期間多久檢查一次能不能重連；真正嘗試的間隔由 [`Link::restore`] 決定。
+const RETRY_TICK: Duration = Duration::from_secs(1);
 
 /// TSF 只在建立文字服務的那條 STA 執行緒上呼叫它，但 `windows` 要求 COM 物件是
 /// `Send + Sync`。這個包裝承諾內容只在那條執行緒上使用。
@@ -149,7 +153,7 @@ impl State {
             caps_lock: modifiers().caps_lock,
             fullwidth: self.fullwidth,
             password: self.password,
-            degraded: !self.link.is_up(),
+            degraded: self.link.in_trouble(Instant::now()),
         }
     }
 }
@@ -177,6 +181,8 @@ pub struct TextService {
     pill: Sta<RefCell<Option<Pill>>>,
     /// 深淺色改變時重畫指示器；啟用期間存在。
     theme_watch: Sta<RefCell<Option<ThemeWatch>>>,
+    /// 斷線時定時重連；只在斷線、而且這條執行緒有焦點時存在。
+    retry_timer: Sta<RefCell<Option<RetryTimer>>>,
 }
 
 impl TextService {
@@ -211,14 +217,7 @@ impl TextService {
             ui_element: Sta(RefCell::new(UiElementController::default())),
             pill: Sta(RefCell::new(None)),
             theme_watch: Sta(RefCell::new(None)),
-        }
-    }
-
-    /// 依目前的模式、Caps Lock 與連線狀態更新工作列指示器（有變才重畫）。
-    fn refresh_indicator(&self) {
-        if let Ok((Some(indicator), look)) = with(&self.state, |s| (s.indicator.clone(), s.look()))
-        {
-            indicator.set(look);
+            retry_timer: Sta(RefCell::new(None)),
         }
     }
 
@@ -318,6 +317,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         let _ = with(&self.window, |w| *w = None);
         let _ = with(&self.pill, |p| *p = None);
         let _ = with(&self.theme_watch, |w| *w = None);
+        let _ = with(&self.retry_timer, |t| *t = None);
         let (thread_mgr, client_id, cookies, compartment, fullwidth_compartment, indicator) =
             with(&self.state, |s| {
                 s.link = Link::off();
@@ -464,6 +464,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             self.check_password(self.focused_context(), false);
         }
         self.sync_standard_compartments();
+        self.refresh_indicator();
         Ok(())
     }
 }
@@ -560,6 +561,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
                 s.fullwidth = mode::read(&slot.compartment);
             }
             s.read_options();
+            s.link.restore(Instant::now());
         });
         self.check_password(self.focused_context(), false);
         self.sync_standard_compartments();
@@ -980,8 +982,43 @@ impl TextService_Impl {
         let _ = keep_composition_async(self);
         let _ = with(&self.state, |s| {
             s.tap = ShiftTap::default();
-            s.link.reset(Instant::now());
+            // 引擎重新啟動過時，常常是這裡才發現舊連線斷了；馬上重連，不閃一下警示。
+            let now = Instant::now();
+            s.link.reset(now);
+            s.link.restore(now);
         });
+        self.refresh_indicator();
+    }
+
+    /// 依目前的模式、Caps Lock 與連線狀態更新工作列指示器（有變才重畫）；斷線時開始定時重連。
+    fn refresh_indicator(&self) {
+        let Ok((Some(indicator), look, down, thread_mgr)) = with(&self.state, |s| {
+            let down = !s.link.is_up();
+            (s.indicator.clone(), s.look(), down, s.thread_mgr.clone())
+        }) else {
+            return;
+        };
+        indicator.set(look);
+        // 背景的程式不必重連：回到前景時會先試一次。
+        // SAFETY: 介面指標有效。
+        let wanted = down
+            && thread_mgr
+                .is_some_and(|tm| unsafe { tm.IsThreadFocus() }.is_ok_and(|focus| focus.as_bool()));
+        let _ = with(&self.retry_timer, |timer| {
+            if !wanted {
+                *timer = None;
+            } else if timer.is_none() {
+                let service = self.to_object();
+                *timer =
+                    RetryTimer::start(RETRY_TICK, Rc::new(move || service.restore_link())).ok();
+            }
+        });
+    }
+
+    /// 斷線期間定時呼叫：沒有按鍵也把連線接回來，警示才會自己消失。
+    fn restore_link(&self) {
+        let _ = with(&self.state, |s| s.link.restore(Instant::now()));
+        settle_dropped_link(self);
         self.refresh_indicator();
     }
 

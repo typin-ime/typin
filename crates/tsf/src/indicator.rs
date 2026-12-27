@@ -34,7 +34,7 @@ pub struct Look {
     pub fullwidth: bool,
     /// 焦點在密碼欄位：強制英文，顯示帶鎖頭的「英」。
     pub password: bool,
-    /// 沒連上引擎：按鍵交還宿主。
+    /// 連不上引擎，而且使用者該知道：按鍵交還宿主。
     pub degraded: bool,
 }
 

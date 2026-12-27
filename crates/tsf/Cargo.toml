@@ -39,6 +39,8 @@ windows = { version = "0.101.0", features = [
 ] }
 
 [dev-dependencies]
+# `link` 的測試用假的引擎管線。
+windows = { version = "0.101.0", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes"] }
 # `symbol_preview` 用內附的表情資料畫 feat-4d。
 ime-core.workspace = true
 

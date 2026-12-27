@@ -68,7 +68,9 @@ foreach ($f in $OptionalArtifacts) {
 $icon = Join-Path $env:APPDATA 'Typin\taskbar.ico'
 if (-not (Test-Path $icon)) {
     New-Item -ItemType Directory -Force (Split-Path $icon) | Out-Null
-    Copy-Item (Join-Path $Root 'crates\options\icons\zhuyin.ico') $icon
+    $theme = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue
+    $name = $theme.SystemUsesLightTheme -eq 0 ? 'zhuyin-dark.ico' : 'zhuyin-light.ico'
+    Copy-Item (Join-Path $Root "crates\options\icons\$name") $icon
 }
 
 Start-ElevatedSelf -Script $PSCommandPath -Arguments @('-Elevated')

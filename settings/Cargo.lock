@@ -1589,6 +1589,7 @@ version = "0.0.1"
 dependencies = [
  "ime-protocol",
  "windows-registry",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

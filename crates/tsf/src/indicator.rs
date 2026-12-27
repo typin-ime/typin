@@ -21,7 +21,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core::{BOOL, BSTR, Error, GUID, IUnknown, Interface, Ref, Result, implement, w};
 use windows_numerics::Vector2;
-use windows_registry::CURRENT_USER;
 
 use crate::canvas::{self, Canvas, Factories};
 use crate::service::Sta;
@@ -78,13 +77,7 @@ impl Look {
 const WARNING: &str = "\u{E7BA}";
 const LOCK: &str = "\u{E72E}";
 
-/// 工作列是不是深色（Windows「選擇您的預設 Windows 模式」）。
-pub fn taskbar_dark() -> bool {
-    CURRENT_USER
-        .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
-        .and_then(|k| k.get_u32("SystemUsesLightTheme"))
-        .is_ok_and(|light| light == 0)
-}
+pub use ime_options::taskbar_icon::taskbar_is_dark as taskbar_dark;
 
 /// 這台電腦工作列小圖示的邊長（像素）。
 pub fn icon_size() -> i32 {

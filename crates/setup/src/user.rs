@@ -39,7 +39,7 @@ impl User {
 
     pub fn write_icon(&self) -> io::Result<()> {
         let icon = Options::default().taskbar_icon();
-        icon.restore_missing(&self.icon())
+        icon.write(&self.icon())
     }
 
     /// `official` 底下一個資料夾是一包。第一次安裝時全部打開；之後已經有的維持原本的開關，

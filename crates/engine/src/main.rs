@@ -154,11 +154,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // 另一個引擎已經在服務這個工作階段。
         return Ok(());
     };
-    // 剛裝好或檔案被刪掉時，工作列才有圖示可用。
-    let icon = args.options.taskbar_icon();
-    if let Err(e) = icon.restore_missing(&args.taskbar_icon) {
-        eprintln!("ime-engine: {}: {e}", args.taskbar_icon.display());
-    }
+    let (options, icon) = (args.options.clone(), args.taskbar_icon);
+    std::thread::spawn(move || keep_taskbar_icon(&options, &icon));
     let data = args.data;
     let mut set = data.files.current();
     let base = match data.base(&set) {
@@ -227,6 +224,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("ime-engine: accept failed: {e}");
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
+        }
+    }
+}
+
+/// 圖示檔不見時補回來，Windows 換深淺色時換成看得清楚的那一個。檔案總管在下次切換輸入法時重讀。
+#[cfg(windows)]
+fn keep_taskbar_icon(options: &ime_options::Options, path: &std::path::Path) {
+    loop {
+        if let Err(e) = options.taskbar_icon().write(path) {
+            eprintln!("ime-engine: {}: {e}", path.display());
+        }
+        if ime_options::taskbar_icon::wait_for_theme_change().is_err() {
+            return;
         }
     }
 }

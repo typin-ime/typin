@@ -430,6 +430,32 @@ fn breaks_up(segments: &[Segment], spans: &[(usize, usize)]) -> bool {
         .any(|&(start, len)| (start..start + len).all(|i| starts.contains(&i)))
 }
 
+/// 同一個字在台灣少用與常用的寫法。只收意思完全相同的，不收兩種都常見的（「秘／祕」「台／臺」）。
+const RARE_SPELLINGS: &[(char, char)] = &[
+    ('荐', '薦'),
+    ('証', '證'),
+    ('賬', '帳'),
+    ('歎', '嘆'),
+    ('鎗', '槍'),
+    ('閑', '閒'),
+    ('脣', '唇'),
+    ('晒', '曬'),
+    ('彫', '雕'),
+    ('絃', '弦'),
+    ('裏', '裡'),
+    ('羣', '群'),
+    ('牀', '床'),
+    ('竈', '灶'),
+    ('糉', '粽'),
+];
+
+/// `text` 是不是把 `best` 裡的常用寫法換成少用寫法。
+fn respells_rarely(text: &str, best: &str) -> bool {
+    text.chars()
+        .zip(best.chars())
+        .any(|pair| RARE_SPELLINGS.contains(&pair))
+}
+
 /// 單獨打一個詞時，首選的分數（log10）比別的詞高出這麼多，模型就不能改掉它。
 const LONE_WORD_CLEAR_LEAD: f32 = 1.5;
 
@@ -2577,6 +2603,8 @@ impl<D: Dictionary> Composer<D> {
         if !from_packs.is_empty() {
             candidates.retain(|h| !breaks_up(&h.segments, &from_packs));
         }
+        // 寫法照詞庫的次數決定，不讓模型猜（「推薦」變成「推荐」）。
+        candidates.retain(|h| !respells_rarely(&h.text(), &best_text));
         // 整段就是一個詞時沒有前後文可以參考，模型常挑不成詞的單字（「泛淚」變成「飯類」）。
         // 句子裡不能這樣限制：單字湊巧成詞的太多，要讓模型改得掉。
         if matches!(best.as_slice(), [only] if only.syllables > 1) {
@@ -4982,6 +5010,26 @@ mod tests {
                 .with_phrase_pack(test_pack(&[("ㄅㄢˇ ㄅㄣˇ", word)]));
             assert_eq!(type_text(&mut c, "1031p3"), word);
         }
+    }
+
+    #[test]
+    fn the_reranker_never_changes_to_a_rare_spelling() {
+        let typed = |common: f32, rare: f32, pick| {
+            let mut b = DictBuilder::new();
+            for (text, reading, score) in [
+                ("你", "ㄋㄧˇ", -3.0),
+                ("推薦", "ㄊㄨㄟ ㄐㄧㄢˋ", common),
+                ("推荐", "ㄊㄨㄟ ㄐㄧㄢˋ", rare),
+            ] {
+                b.add_phrase(text, &syl(reading), score, Variant::Primary);
+            }
+            let bytes = b.build();
+            let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap())
+                .with_reranker(FakeReranker::picking(pick));
+            type_text(&mut c, "su3wjo ru04")
+        };
+        assert_eq!(typed(-3.4, -5.3, "你推荐"), "你推薦");
+        assert_eq!(typed(-5.3, -3.4, "你推薦"), "你推薦", "換成常用的可以");
     }
 
     #[test]

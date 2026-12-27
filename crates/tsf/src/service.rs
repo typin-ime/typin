@@ -1,6 +1,6 @@
 //! TSF 文字服務：把按鍵轉給引擎，把效果寫進宿主的文件。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
 
@@ -13,7 +13,7 @@ use ime_options::Options;
 use ime_options::shortcuts::{ReconvertKey, UserShortcuts};
 use ime_protocol::{CandidateList, CannotReconvert, Effect, Notice, Preedit};
 use windows::Win32::Foundation::{
-    E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, FALSE, LPARAM, POINT, RECT, TRUE, WPARAM,
+    E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, FALSE, HWND, LPARAM, POINT, RECT, TRUE, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -175,6 +175,8 @@ pub struct TextService {
     state: Sta<RefCell<State>>,
     /// 宿主文件裡正在進行的組字（組字區所在的範圍）。
     composition: Sta<RefCell<Option<ITfComposition>>>,
+    /// 開始組字時的欄位視窗；宿主沒有提供時是 `None`。
+    composing_window: Sta<Cell<Option<HWND>>>,
     /// 候選窗；第一次有候選時才建立。和 `state` 分開，畫圖時不必借用其他狀態。
     window: Sta<RefCell<Option<CandidateWindow>>>,
     /// TSF 候選清單 UI element（給全螢幕遊戲或自繪宿主取用）。
@@ -215,6 +217,7 @@ impl TextService {
                 indicator: None,
             })),
             composition: Sta(RefCell::new(None)),
+            composing_window: Sta(Cell::new(None)),
             window: Sta(RefCell::new(None)),
             ui_element: Sta(RefCell::new(UiElementController::default())),
             pill: Sta(RefCell::new(None)),
@@ -588,9 +591,11 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
 
     /// 同一個程式裡換到別的文件（例如另一個分頁或欄位）：結束原組字區並重檢是否為密碼欄位。
     fn OnSetFocus(&self, focus: Ref<ITfDocumentMgr>, _prev: Ref<ITfDocumentMgr>) -> Result<()> {
-        self.settle_focus_loss();
         // SAFETY: TSF 傳入的文件管理員指標有效。
         let context = focus.as_ref().and_then(|dm| unsafe { dm.GetTop().ok() });
+        if !context.as_ref().is_some_and(|c| self.is_composing_in(c)) {
+            self.settle_focus_loss();
+        }
         self.check_password(context, false);
         Ok(())
     }
@@ -884,10 +889,10 @@ impl TextService_Impl {
                 parent: Some(parent),
             };
         }
-        // 宿主給的可能就是父文件；組字仍然要在按鍵用的那份暫時文件裡。
-        let typing = self.focused_context().filter(|focused| {
-            surrounding::parent(focused).is_some_and(|p| p.as_raw() == context.as_raw())
-        });
+        // 宿主給的可能就是父文件；組字仍然要在按鍵用的那份暫時文件裡。按 Win+/ 時 Windows 會
+        // 暫時把焦點移到父文件，所以不能只看有焦點的那一份。
+        let thread_mgr = with(&self.state, |s| s.thread_mgr.clone()).ok().flatten();
+        let typing = thread_mgr.and_then(|tm| surrounding::transitory(&tm, &context));
         match typing {
             Some(typing) => Place {
                 typing,
@@ -898,6 +903,21 @@ impl TextService_Impl {
                 parent: None,
             },
         }
+    }
+
+    /// 正在 `context` 的欄位裡組字。不支援 TSF 的欄位有兩份文件，焦點在兩份之間移動不算離開；
+    /// 但按鍵用的那一份是所有欄位共用的，所以還要看是不是同一個視窗。
+    fn is_composing_in(&self, context: &ITfContext) -> bool {
+        let Ok(Some(composition)) = with(&self.composition, |c| c.clone()) else {
+            return false;
+        };
+        // SAFETY: 介面指標有效。
+        let Ok(typing) = (unsafe { composition.GetRange().and_then(|r| r.GetContext()) }) else {
+            return false;
+        };
+        let same_document = typing.as_raw() == context.as_raw()
+            || surrounding::parent(&typing).is_some_and(|p| p.as_raw() == context.as_raw());
+        same_document && crate::owner::window_of(Some(context)) == self.composing_window.get()
     }
 
     /// 讀要轉換的文字、問引擎、放回組字區。宿主不讓寫時文件不變，當成沒有可以轉的字。
@@ -1638,6 +1658,14 @@ impl Inner {
         }
     }
 
+    /// 記下剛開始的組字區。
+    fn started(&self, composition: ITfComposition) -> Result<()> {
+        self.service
+            .composing_window
+            .set(crate::owner::window_of(Some(&self.context)));
+        with(&self.service.composition, |c| *c = Some(composition))
+    }
+
     fn take_composition(&self) -> Result<Option<ITfComposition>> {
         with(&self.service.composition, |c| c.take())
     }
@@ -1800,7 +1828,7 @@ impl Inner {
                     }
                 }
             };
-            with(&self.service.composition, |c| *c = Some(composition))?;
+            self.started(composition)?;
         }
         Ok(before)
     }
@@ -1866,7 +1894,7 @@ impl Inner {
                     let contexts: ITfContextComposition = self.context.cast()?;
                     let sink: ITfCompositionSink = self.service.to_interface();
                     let c = contexts.StartComposition(ec, &range, &sink)?;
-                    with(&self.service.composition, |slot| *slot = Some(c.clone()))?;
+                    self.started(c.clone())?;
                     c
                 }
             };

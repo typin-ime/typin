@@ -35,8 +35,8 @@ use windows::Win32::UI::TextServices::{
     ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl,
     ITfFnReconversion, ITfFunctionProvider, ITfKeyEventSink, ITfKeystrokeMgr, ITfKeystrokeMgr_Impl,
     ITfRange, ITfSource, ITfSource_Impl, ITfTextInputProcessorEx, ITfThreadMgr, ITfThreadMgr_Impl,
-    TF_ANCHOR_END, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION, TF_ES_READWRITE,
-    TF_ES_SYNC, TF_PRESERVEDKEY, TF_SELECTION,
+    ITfThreadMgrEventSink, TF_ANCHOR_END, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION,
+    TF_ES_READWRITE, TF_ES_SYNC, TF_PRESERVEDKEY, TF_SELECTION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowW, GW_OWNER, GetWindow,
@@ -402,6 +402,19 @@ impl Host {
         settle();
     }
 
+    /// 把焦點移到 `document`，`None` 是離開。看不見的桌面不會有焦點通知，由這裡直接告訴文字服務。
+    fn focus(&self, document: Option<&ITfDocumentMgr>) {
+        let sink: ITfThreadMgrEventSink = self.service.cast().unwrap();
+        // SAFETY: 介面指標有效。
+        unsafe {
+            if let Some(document) = document {
+                self.thread_mgr.SetFocus(document).unwrap();
+            }
+            sink.OnSetFocus(document, None).unwrap();
+        }
+        settle();
+    }
+
     /// 按一個鍵；回傳輸入法有沒有接手。
     fn press(&self, key: VIRTUAL_KEY) -> bool {
         self.press_with(&[0; 256], key)
@@ -485,6 +498,7 @@ fn the_composition_works_in_both_kinds_of_hosts() {
     on_hidden_desktop(stays_out_of_disabled_documents);
     on_hidden_desktop(the_typed_window_owns_the_candidates);
     on_hidden_desktop(moves_the_text_into_the_composition);
+    on_hidden_desktop(keeps_composing_while_the_focus_moves_within_a_field);
     drop(engine);
     let _ = std::fs::remove_file(dict);
 }
@@ -542,6 +556,43 @@ fn moves_the_text_into_the_composition() {
     host.reconvert();
     assert!(!host.press(VK_ESCAPE), "不該開始組字");
     assert_eq!(host.text(), "他說你是場的ok");
+}
+
+/// 不支援的宿主：按 Win+/ 時，Windows 先把焦點移到欄位真正的文件，要求轉換之後才移回按鍵用的
+/// 那一份。組字要開在後者，而且焦點移回來時不能結束；真的離開欄位才結束。
+fn keeps_composing_while_the_focus_moves_within_a_field() {
+    let host = Host::classic("你是");
+    host.select(0, 2);
+    let typing = focused_document(&host.thread_mgr).unwrap();
+    // SAFETY: 暫時文件的這個 compartment 裡一定是父文件的介面指標。
+    let parent: ITfDocumentMgr = unsafe {
+        let compartments: ITfCompartmentMgr = typing.cast().unwrap();
+        let value = compartments
+            .GetCompartment(&GUID_COMPARTMENT_TRANSITORYEXTENSION_PARENT)
+            .and_then(|c| c.GetValue())
+            .unwrap();
+        let document = &value.Anonymous.Anonymous.Anonymous.punkVal;
+        document.as_ref().unwrap().cast().unwrap()
+    };
+    host.focus(Some(&parent));
+    let function: ITfFnReconversion = host.service.cast().unwrap();
+    // SAFETY: 介面指標有效；沒給範圍時看目前的選取。
+    unsafe { function.Reconvert(None).unwrap() };
+    host.focus(Some(&typing));
+    assert_eq!((host.typing(), host.text()), ("你是".into(), "".into()));
+    assert!(host.press(VK_DOWN), "應該還在組字");
+
+    host.focus(None);
+    assert!(!host.press(VK_ESCAPE), "離開欄位後應該已經結束組字");
+    drop(host);
+
+    // 同一條執行緒上的欄位共用一份按鍵用的文件，所以換欄位時通知裡的文件看起來沒變。
+    let first = Host::classic("");
+    first.type_keys("su3g4");
+    let second = Host::classic("");
+    first.focus(Some(&focused_document(&first.thread_mgr).unwrap()));
+    assert!(!first.press(VK_ESCAPE), "換到別的欄位後應該已經結束組字");
+    assert_eq!(second.text(), "", "字不能跟著跑到別的欄位");
 }
 
 /// 宿主要求停用輸入法的文件（Chrome 的密碼欄位只這樣表示，不報 InputScope）：按鍵與重新轉換都

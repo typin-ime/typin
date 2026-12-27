@@ -6,7 +6,7 @@
 use windows::Win32::System::Variant::VT_UNKNOWN;
 use windows::Win32::UI::TextServices::{
     GUID_COMPARTMENT_TRANSITORYEXTENSION_PARENT, ITfCompartmentMgr, ITfContext, ITfDocumentMgr,
-    ITfRange, TF_ANCHOR_END, TF_ANCHOR_START,
+    ITfRange, ITfThreadMgr, TF_ANCHOR_END, TF_ANCHOR_START,
 };
 use windows_core::Interface;
 
@@ -162,6 +162,25 @@ pub fn parent(context: &ITfContext) -> Option<ITfContext> {
         }
         let parent: ITfDocumentMgr = inner.Anonymous.punkVal.as_ref()?.cast().ok()?;
         parent.GetTop().ok()
+    }
+}
+
+/// [`parent`] 反過來：`context` 是父文件時，回傳按鍵用的那份暫時文件的情境。
+pub fn transitory(thread_mgr: &ITfThreadMgr, context: &ITfContext) -> Option<ITfContext> {
+    // SAFETY: 介面指標有效；列舉完時 `document` 是空的。
+    unsafe {
+        let documents = thread_mgr.EnumDocumentMgrs().ok()?;
+        loop {
+            let mut document = [None];
+            documents.Next(&mut document, &mut 0).ok()?;
+            let [document] = document;
+            let Ok(typing) = document?.GetTop() else {
+                continue;
+            };
+            if parent(&typing).is_some_and(|p| p.as_raw() == context.as_raw()) {
+                return Some(typing);
+            }
+        }
     }
 }
 

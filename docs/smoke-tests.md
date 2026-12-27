@@ -45,7 +45,7 @@ pwsh scripts/smoke.ps1
 - `start` 會把測試用的字送去網頁搜尋，但不打開任何結果。剛換過 DLL 時搜尋還載著舊版，先登出再登入，用 `-SkipInstall` 測。
 - **LINE 與 Discord 不在裡面。** 它們只能用真的帳號測，以日常使用為準，不擋發布（ADR 0013）。
 
-前兩條路，`crates/engine/tests/hosts.rs` 會在看不見的桌面上用真的文字服務和真的引擎測，不必安裝，CI 也會跑；它測不到的是組字區怎麼顯示在 `EDIT` 裡、送出的字怎麼寫回去，以及 Win+/ 本身。
+前兩條路，`crates/engine/tests/hosts.rs` 會在看不見的桌面上用真的文字服務和真的引擎測，不必安裝，CI 也會跑；按 Win+/ 時 Windows 會在 `EDIT` 的兩份文件之間移動焦點，這一步在測試裡是模擬的。它測不到的是組字區怎麼顯示在 `EDIT` 裡、送出的字怎麼寫回去，以及 Win+/ 本身。
 
 ## 情境
 

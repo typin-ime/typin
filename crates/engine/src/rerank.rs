@@ -371,8 +371,8 @@ mod tests {
         assert_eq!(r.status().state(), ModelState::Ready);
         drop(open);
         assert_eq!(r.rerank("", &[]), None);
-        wait_until(|| r.n_best() == 0);
-        assert_eq!(r.status().state(), ModelState::Missing);
+        wait_until(|| r.status().state() == ModelState::Missing);
+        assert_eq!(r.n_best(), 0);
         assert_eq!(r.rerank("", &[]), None);
     }
 

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ime-settings",
+  "productName": "Typin",
   "identifier": "io.github.typin-ime.settings",
   "build": { "frontendDist": "web" },
   "app": {
@@ -8,7 +8,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Typin 設定",
+        "title": "Typin",
         "width": 1000,
         "height": 700,
         "minWidth": 360,

@@ -195,7 +195,7 @@ function finish(outcome: Outcome) {
       });
   }
   const problem =
-    outcome.kind === "doneExcept" && h("p", { class: "big problem" }, `有些選擇沒有存成功，可以在「Typin 設定」裡改。${outcome.message}`);
+    outcome.kind === "doneExcept" && h("p", { class: "big problem" }, `有些選擇沒有存成功，可以在「Typin」裡改。${outcome.message}`);
   const failed = h("p", { class: "big problem", role: "alert" });
   // 已經開著的程式要重開才用得到剛裝好的輸入法，更新時則是還在用舊版。檔案總管這類的不好自己重開。
   const restart = () => api.restart().catch(() => (failed.textContent = "沒有重新啟動成功，請從「開始」重新啟動。"));

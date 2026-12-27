@@ -8,7 +8,7 @@ Report it privately with [**Report a vulnerability**](https://github.com/typin-i
 
 Please include:
 
-- the version, from 「Typin 設定」 › 「關於」, and your version of Windows
+- the version, from 「Typin」 › 「關於」, and your version of Windows
 - what an attacker could do
 - the steps to reproduce it
 

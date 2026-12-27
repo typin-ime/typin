@@ -33,6 +33,6 @@ body:
     id: version
     attributes:
       label: Typin 版本 / Version
-      description: 在「Typin 設定」的「關於」。
+      description: 在「Typin」的「關於」。
     validations:
       required: true

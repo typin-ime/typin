@@ -48,7 +48,7 @@ After installing, press <kbd>Win</kbd>+<kbd>Space</kbd> until 「Typin」 is sel
 | <kbd>Ctrl</kbd>+<kbd>2</kbd>–<kbd>9</kbd> | Save the last 2–9 characters as a word |
 | <kbd>Shift</kbd>+<kbd>Delete</kbd> | Stop preferring the selected candidate |
 
-Options are in 「Typin 設定」 in the Start menu.
+Options are in 「Typin」 in the Start menu.
 
 ## Privacy
 

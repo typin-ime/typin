@@ -405,7 +405,7 @@ const NAV = [["e765", "輸入"], ["e8f1", "詞庫"], ["e7be", "學習紀錄"], [
 function settings(grid, code, title, note, { w = 1000, h = 700, page = "輸入", dark, q = "", max, open, after = "", todo }, content) {
   const fig = frame(grid, code, title, note, { w, h, todo, theme: dark ? "dark" : "light" }, `<iframe title="${title}"></iframe>`);
   fig.querySelector("iframe").srcdoc = `<!doctype html><html lang="zh-Hant-TW"><head><meta charset="utf-8"><link rel="stylesheet" href="../../../settings/web/styles.css"><style>${extra}:root{color-scheme:${dark ? "dark" : "light"}}</style></head><body>
-<header class="bar"><div class="app"><button class="btn icon menu" popovertarget="nav">${I("e700")}</button><img class="name" src="../../../settings/web/logo.svg" alt="Typin 設定"></div>
+<header class="bar"><div class="app"><button class="btn icon menu" popovertarget="nav">${I("e700")}</button><img class="name" src="../../../settings/web/logo.svg" alt="Typin"></div>
 <div class="search"><input class="input" type="search" placeholder="尋找設定" value="${q}">${I("e721")}${flyout(q)}</div>
 <div class="caption"><button>${ICON("e921")}</button><button>${ICON(max ? "e923" : "e922")}</button><button>${ICON("e8bb")}</button></div></header>
 <nav id="nav" popover><ul>${NAV.map(([i, t]) => `<li><a href="#" ${t === page ? 'aria-current="page"' : ""}>${I(i)}${t}</a></li>`).join("")}</ul></nav>

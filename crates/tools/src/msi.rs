@@ -21,7 +21,7 @@ use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
 const PRODUCT: &str = "Typin";
 const MAKER: &str = "The Typin contributors";
 const HOME: &str = "https://github.com/typin-ime/typin";
-const SETTINGS_SHORTCUT: &str = "Typin 設定";
+const SETTINGS_SHORTCUT: &str = "Typin";
 /// 資料庫裡的字串用 Big5 存，Windows Installer 對 UTF-8 的支援不完整。
 const CODE_PAGE: i32 = 950;
 const LANGUAGE: i32 = 1028;

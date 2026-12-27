@@ -24,7 +24,7 @@ $OptionalArtifacts = @(
     (Join-Path $Root 'data\reranker.bin')
 )
 # 開始功能表裡的設定介面，所有使用者共用。
-$SettingsShortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Typin 設定.lnk'
+$SettingsShortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Typin.lnk'
 
 function Invoke-Native {
     $exe, $rest = $args

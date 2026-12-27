@@ -24,7 +24,7 @@ Typin 是 Windows 上免費、開放原始碼的注音輸入法，為台灣的�
 
 ![「笑」的表情符號與顏文字](docs/images/emoji.webp)
 
-![Typin 設定](docs/images/settings.webp)
+![Typin 的設定畫面](docs/images/settings.webp)
 
 ## 安裝
 
@@ -48,7 +48,7 @@ Beta 沒有程式碼簽章，打開安裝檔時 Windows 會跳出警告；智慧
 | <kbd>Ctrl</kbd>+<kbd>2</kbd>–<kbd>9</kbd> | 把前面 2–9 個字存成自訂詞 |
 | <kbd>Shift</kbd>+<kbd>Delete</kbd> | 別再優先選這個候選 |
 
-其他選項在開始功能表的「Typin 設定」。
+其他選項在開始功能表的「Typin」。
 
 ## 隱私
 

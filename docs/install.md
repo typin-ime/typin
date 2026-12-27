@@ -35,7 +35,7 @@ To see whether it is on, open Windows Security › App & browser control › Sma
 
 Download the new installer and run it again. Your words, learned records, options and phrase packs are kept. Select 「重新啟動」 on the last page to restart the computer. If you choose 「稍後」, programs that are already open have to be closed and opened again to use the new version. Until then, you may only be able to type English in them.
 
-Dictionaries, phrase packs and the model can update themselves if you turn it on in 「Typin 設定」 › 「更新」. It is off by default.
+Dictionaries, phrase packs and the model can update themselves if you turn it on in 「Typin」 › 「更新」. It is off by default.
 
 ## Remove
 
@@ -50,4 +50,4 @@ The [privacy notice](../PRIVACY.md) lists the files and where they are.
 
 ## Install with the MSI only
 
-`Typin.msi` has the same content without the pages for choosing features. Features start with their default values and all phrase packs are on; you can change both in 「Typin 設定」. `msiexec /i Typin.msi /qn` shows no window at all, which is useful for many computers. Removing it with `msiexec /x` never asks, and keeps the words and settings of every user.
+`Typin.msi` has the same content without the pages for choosing features. Features start with their default values and all phrase packs are on; you can change both in 「Typin」. `msiexec /i Typin.msi /qn` shows no window at all, which is useful for many computers. Removing it with `msiexec /x` never asks, and keeps the words and settings of every user.

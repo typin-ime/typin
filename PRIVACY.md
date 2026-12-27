@@ -53,14 +53,14 @@ None of these files are encrypted. Programs that run under your Windows account 
 
 **The windows for installing and removing:** every file is inside the installer, so nothing is downloaded. They are also displayed by WebView2, as described for the settings window.
 
-**Automatic updates:** off until you turn them on in 「Typin 設定」 › 「更新」. While they are off, nothing connects and nothing waits in the background.
+**Automatic updates:** off until you turn them on in 「Typin」 › 「更新」. While they are off, nothing connects and nothing waits in the background.
 
 When they are on, a separate program, `ime-updater.exe`, checks once a day and when you click 「檢查」. It downloads dictionaries, phrase packs and the model from our releases on GitHub. It only asks for files by name: it sends no words, no settings, no version and no identifier. As with any download, GitHub sees your IP address, which is covered by the [GitHub privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement). Files are used only if their signature is ours.
 
 ## How to delete it
 
-- **Learned records**: 「Typin 設定」 › 「學習紀錄」, one at a time or all at once.
-- **Your words and phrase packs**: 「Typin 設定」 › 「詞庫」.
+- **Learned records**: 「Typin」 › 「學習紀錄」, one at a time or all at once.
+- **Your words and phrase packs**: 「Typin」 › 「詞庫」.
 - **Everything**: remove Typin in "Installed apps" of Windows and choose 「刪除我的詞和設定」 (delete my words and settings). This deletes the files and the registry key above, and they cannot be recovered. In a folder chosen with `UserFolder`, only the files of Typin are deleted. If you choose to keep them, only the downloaded data and the working files of the settings window are deleted, so that you can install Typin again without losing your words. Only your Windows account is affected.
 
 ## When you report a problem

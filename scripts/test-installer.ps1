@@ -23,7 +23,7 @@ $roaming = Join-Path $env:APPDATA 'Typin'
 $local = Join-Path $env:LOCALAPPDATA 'Typin'
 $clsid = '{ACA3C062-7FD5-4018-9366-9AD488F2158E}'
 $tip = "0404:$clsid{CBA806E1-1C14-48AB-B35D-5D1584AD0598}"
-$shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Typin 設定.lnk'
+$shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Typin.lnk'
 $optionsKey = 'HKCU:\Software\Typin'
 
 $script:failures = 0

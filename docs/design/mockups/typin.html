@@ -336,14 +336,11 @@ const learned = (rejected) => `<h1>學習紀錄</h1>
   ).map((r) => row(r, rejected ? ["e7a7", "ed1a"] : ["e74d"])).join("")}</div>
   ${card("e74d", "忘記全部", "清除所有學習紀錄，自訂詞會保留", btn("忘記全部"), "", "forget-all")}`;
 
-const about = (update) => `<h1>關於</h1>
-  <div class="card"><div class="head status"><img class="logo" src="../../../settings/web/logo.svg" alt=""><div class="tx"><div class="t1">Typin</div><div class="t2">${samples("版本 0.1.0", "基礎詞庫 2026.12.10", "鍵盤配列 大千")}</div></div><div class="end">${btn("複製版本資訊", { icon: "e8c8" })}</div></div></div>
-  <h2>隱私</h2><ul class="card promises">${[["輸入法引擎完全不連網，沒有任何遙測", "你打的字只在這台電腦上處理"], ["游標前的文字只用來選字，不會存下來", "選完字就丟掉，不寫進任何檔案"], update && ["更新程序只下載，不上傳", "每天檢查一次，上次 今天 09:12"]]
-    .filter(Boolean).map(([a, b]) => `<li>${I("e73e")}<div class="tx"><div class="t1">${a}</div><div class="t2">${b}</div></div></li>`).join("")}</ul>
-  ${update ? "" : `<h2>授權與資料來源</h2><ul class="list lic">${[["輸入法程式", "本專案", "MIT 或 Apache-2.0"], ["基礎詞庫", "由新酷音的詞庫衍生；你可以換成自己修改的版本", "LGPL-2.1"], ["詞頻", "由新酷音的雙詞頻資料衍生", "CC BY 4.0"], ["符號表", "本專案依 Unicode 標準編選", "MIT 或 Apache-2.0"], ["表情符號與顏文字", "表情的名稱與關鍵字由 Unicode CLDR 衍生；顏文字由本專案編選", "Unicode-3.0"]]
-    .map(([a, b, c]) => `<li><div class="tx"><div class="t1">${a}</div><div class="t2">${b}</div></div><span class="tag">${c}</span>${btn("檢視")}</li>`).join("")}</ul>
-  <div class="links">${btn("開啟資料夾", { icon: "e838" })}${btn("原始碼", { icon: "e8a7" })}${btn("回報問題", { icon: "e939" })}</div>`}`;
-
+const about = (update, open) => `<div class="hero"><img class="logo" src="../../../settings/web/logo.svg" alt=""><div class="tx"><h1>Typin</h1><div class="version">版本 0.1.0${btn("", { icon: "e8c8", cls: "icon" })}</div></div><div class="actions">${btn("回報問題", { icon: "e939" })}${btn("原始碼", { icon: "e8a7" })}</div></div>
+  <h2>你打的字只留在這台電腦</h2><ul class="card facts">${[["f384", "輸入法不連網", "沒有帳號，也不收集使用資料"], ["e8d2", "游標前的文字不會存下來", "只在選字時讀取，用完就丟掉"], ["e7be", "學到的詞只存在這台電腦", "用來記住你的習慣，隨時可以刪除", btn("學習紀錄")], update && ["e895", "自動更新只下載，不上傳", "每天檢查一次，上次 今天 09:12"]]
+    .filter(Boolean).map(([i, a, b, end = ""]) => `<li><div class="head">${I(i)}<div class="tx"><div class="t1">${a}</div><div class="t2">${b}</div></div><div class="end">${end}</div></div></li>`).join("")}</ul>
+  <div class="card licenses"><div class="head">${I("e8a5")}<div class="tx"><div class="t1">授權與資料來源</div><div class="t2">Typin 是開源軟體，也用了其他開源專案的資料</div></div><div class="end">${chev(open)}</div></div>${open ? `<div class="panel"><ul class="lic">${[["輸入法程式", "Typin", "MIT 或 Apache-2.0"], ["選字模型", "Typin 自行訓練", "Apache-2.0"], ["基礎詞庫與詞頻", "由新酷音的資料衍生，可以換成自己修改的版本", "LGPL-2.1、CC BY 4.0"], ["符號表", "依 Unicode 標準編選", "MIT 或 Apache-2.0"], ["表情符號與顏文字", "名稱與關鍵字由 Unicode CLDR 衍生", "Unicode-3.0"]]
+    .map(([a, b, c]) => `<li><div class="tx"><div class="t1">${a}</div><div class="t2">${b}</div></div><div class="end"><span class="license">${c}</span>${btn("檢視")}</div></li>`).join("")}</ul>${btn("開啟資料夾", { icon: "e838" })}</div>` : ""}</div>`;
 const GROUP = [
   ["鋼彈", "阿姆羅", "夏亞", "吉翁"], ["寶可夢", "皮卡丘", "妙蛙種子", "耿鬼"],
   ["薩爾達傳說", "林克", "薩爾達公主", "曠野之息"], ["航海王", "魯夫", "香吉士", "騙人布"], ["魔獸", "阿薩斯", "巴納札爾", "索爾"], ["閃電十一人", "魔神的右手", "黃金神掌", "閃電日本"],
@@ -438,9 +435,9 @@ settings("set", "3r", "更新　完成，深色", "新的詞庫馬上生效，�
 settings("set", "3s", "更新　沒連上", "失敗時說發生什麼事；原本的詞庫照常使用。", { page: "更新", h: 340 }, updates(true, "e7ba", "這次沒連上", "明天會再試，現在的詞庫照常使用", { end: "再試一次" }));
 settings("set", "3i", "不再優先　深色", "列尾的兩個按鈕是「復原」與「完全不出現」。底部是忘記一筆之後的提示。", { page: "學習紀錄", dark: true, after: toastBar("已忘記「版本」") }, learned(true));
 settings("set", "3j", "改快捷鍵", "每個功能四到五個選擇，怎麼搭配都不會互相撞到；第一個是預設。不能改的鍵列在「其他按鍵」，只有鍵帽、沒有按鈕。", { h: 790 }, `<h1>輸入</h1>${shortcuts(true)}`);
-settings("set", "3k", "關於", "隱私寫成兩句白話，不是法律文字。", { page: "關於", h: 820 }, about(false));
-settings("set", "3l", "授權全文", "照資料檔附的 NOTICE 原文顯示，不改寫。<kbd>Esc</kbd> 關閉後，焦點回到原本的「檢視」。", { page: "關於", after: notice }, about(false));
-settings("set", "3m", "關於　深色，更新已開啟", "第三句跟著更新的開關改變。", { page: "關於", dark: true, h: 480 }, about(true));
+settings("set", "3k", "關於", "授權展開的樣子，平常收著。點標誌會眨眼。", { page: "關於", h: 820 }, about(false, true));
+settings("set", "3l", "授權全文", "照資料檔附的 NOTICE 原文顯示，不改寫。<kbd>Esc</kbd> 關閉後，焦點回到原本的「檢視」。", { page: "關於", after: notice }, about(false, true));
+settings("set", "3m", "關於　深色，更新已開啟", "打開自動更新後多一句。", { page: "關於", dark: true, h: 600 }, about(true));
 settings("set", "3n", "模糊音　打開", "打開就展開，關掉就收合。每一組附兩個例字。圖中的說明是滑鼠移到驚嘆號上時的樣子。", { h: 520 }, `<h1>輸入</h1>${tolerance(true)}`);
 </script>
 </body>

@@ -17,6 +17,7 @@ pub struct About {
 #[serde(rename_all = "camelCase")]
 pub enum Subject {
     Program,
+    Model,
     Dict,
     Symbols,
     Emoji,
@@ -57,6 +58,7 @@ fn read(app: &App, subject: Subject) -> Result<Notice, String> {
                 .into(),
             });
         }
+        Subject::Model => "reranker.bin.NOTICE.txt",
         Subject::Dict => "base.dict.NOTICE.txt",
         Subject::Symbols => "symbols.NOTICE.txt",
         Subject::Emoji => "emoji.NOTICE.txt",

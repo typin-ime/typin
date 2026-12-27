@@ -133,7 +133,7 @@ export interface Updates {
   last: { checked: number; outcome: UpdateOutcome } | null;
 }
 
-export type Subject = "program" | "dict" | "symbols" | "emoji";
+export type Subject = "program" | "model" | "dict" | "symbols" | "emoji";
 
 export type Target =
   | { kind: "dataFolder" | "packsFolder" | "userDict" | "quickPhrases" | "glyphs" | "source" | "releases" | "issues" }

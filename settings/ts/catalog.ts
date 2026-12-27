@@ -409,9 +409,9 @@ export const pages: Page[] = [
     sections: [
       {
         rows: [
-          { id: "version", icon: 0xe946, title: "版本", description: "程式、基礎詞庫與鍵盤配列" },
-          { id: "privacy", icon: 0xe72e, title: "隱私", description: "引擎不連網、沒有遙測" },
-          { id: "licenses", icon: 0xe8a5, title: "授權與資料來源", description: "程式、詞庫、符號表與表情資料的授權" },
+          { id: "version", icon: 0xe946, title: "版本", description: "目前的版本，也可以回報問題" },
+          { id: "privacy", icon: 0xe72e, title: "隱私", description: "你打的字只留在這台電腦" },
+          { id: "licenses", icon: 0xe8a5, title: "授權與資料來源", description: "程式、模型、詞庫、符號表與表情資料的授權" },
         ],
       },
     ],

@@ -12,7 +12,7 @@ The Beta has no code signature yet, so Windows does not know who made it and wil
 2. Open it. If you see "Windows protected your PC", select "More info", then "Run anyway". This is SmartScreen. It stops programs it has not seen before; it does not mean that a virus was found.
 3. Choose the features and phrase packs you want, then select 「安裝」.
 4. When Windows asks whether to allow changes, select "Yes". The publisher is shown as "Unknown". An input method is installed for the whole computer, so this needs administrator permission. On a standard account, ask an administrator to enter their password. Your choices are still saved to your own account.
-5. Press <kbd>Win</kbd>+<kbd>Space</kbd> until 「Typin 注音」 is selected, and try it on the last page.
+5. Press <kbd>Win</kbd>+<kbd>Space</kbd> until 「Typin」 is selected, and try it on the last page.
 
 The installer contains every file and does not need a network connection. If Chinese (Taiwan) is not among the languages of Windows, the installer adds it, because Windows lists the input method under that language.
 
@@ -38,7 +38,7 @@ Dictionaries, phrase packs and the model can update themselves if you turn it on
 
 ## Remove
 
-Open Settings › Apps › Installed apps, find 「Typin 注音」 and select "Uninstall". Files that are still used by an open program are deleted when the computer restarts.
+Open Settings › Apps › Installed apps, find 「Typin」 and select "Uninstall". Files that are still used by an open program are deleted when the computer restarts.
 
 Your words, learned records and options are kept, so that you can continue after installing again. To delete everything, see [PRIVACY.md](../PRIVACY.md).
 

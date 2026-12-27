@@ -65,7 +65,7 @@ mod dll {
     /// 繁體中文（台灣）底下的輸入法設定檔。
     pub const PROFILE: GUID = GUID::from_u128(0xcba806e1_1c14_48ab_b35d_5d1584ad0598);
     pub const LANGID_ZH_TW: u16 = 0x0404;
-    pub const DISPLAY_NAME: &str = "Typin 注音";
+    pub const DISPLAY_NAME: &str = "Typin";
 
     static MODULE: AtomicIsize = AtomicIsize::new(0);
     static OBJECTS: AtomicUsize = AtomicUsize::new(0);

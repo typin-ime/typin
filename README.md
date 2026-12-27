@@ -1,5 +1,5 @@
 <p align="center"><img src="settings/web/logo.svg" width="96" alt=""></p>
-<h1 align="center">Typin 注音</h1>
+<h1 align="center">Typin</h1>
 <p align="center">打字，不該這麼累。</p>
 <p align="center">English · <a href="README.zh-TW.md">繁體中文</a></p>
 
@@ -34,7 +34,7 @@ When the Beta is released, the installer will be on the [Releases](https://githu
 
 The Beta will not have a code signature, so Windows will warn you when you open the installer, and Smart App Control will block it. The [installation guide](docs/install.md) explains each warning. Download the installer only from the Releases page.
 
-After installing, press <kbd>Win</kbd>+<kbd>Space</kbd> until 「Typin 注音」 is selected.
+After installing, press <kbd>Win</kbd>+<kbd>Space</kbd> until 「Typin」 is selected.
 
 | Key | What it does |
 |---|---|

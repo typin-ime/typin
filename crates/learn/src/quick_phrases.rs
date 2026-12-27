@@ -10,7 +10,7 @@ use ime_core::{MAX_PHRASES_PER_KEYWORD, QuickPhrase, QuickPhrases};
 use crate::text_file::TextFile;
 
 const FILE_HEADER: &str = "\
-# Typin 注音快速片語（UTF-8 純文字，可直接編輯與備份）
+# Typin 快速片語（UTF-8 純文字，可直接編輯與備份）
 # 一行一個：關鍵詞、空格或 Tab、內容。內容裡的 \\n 是換行，\\\\ 是反斜線。
 # 例如（去掉最前面的 # 就會生效）：
 # 地址 臺北市信義區市府路 1 號

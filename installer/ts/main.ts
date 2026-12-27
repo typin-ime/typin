@@ -23,7 +23,7 @@ const { update, features, packs } = await api.start();
 /** 沒有主題詞庫可以選時跳過那一步。 */
 const steps = packs.length > 0 ? 5 : 4;
 const verb = update ? "更新" : "安裝";
-document.title = `${verb} Typin 注音`;
+document.title = `${verb} Typin`;
 
 interface Button {
   label: string;
@@ -68,13 +68,13 @@ function welcome() {
   say(update ? "又見面了" : "嗨！");
   if (update) {
     show({
-      title: "更新 Typin 注音",
+      title: "更新 Typin",
       body: [paragraph("你的設定和詞庫都會保留。")],
       main: { label: "更新", run: install },
     });
   } else {
     show({
-      title: "安裝 Typin 注音",
+      title: "安裝 Typin",
       body: [paragraph("原本的輸入法會保留。")],
       step: 0,
       main: { label: "開始", run: chooseFeatures },

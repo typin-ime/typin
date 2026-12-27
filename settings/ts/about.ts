@@ -4,7 +4,7 @@ import { api, type Subject } from "./api.js";
 import { attempt, button, h, icon, toast } from "./ui.js";
 import { when } from "./updates.js";
 
-const NAME = "Typin 注音";
+const NAME = "Typin";
 const KEYBOARD = "大千";
 
 const promises: [string, string][] = [

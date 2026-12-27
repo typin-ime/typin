@@ -62,7 +62,7 @@ fn definition(exe: &Path) -> String {
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Typin 注音：每天檢查一次新的詞庫與模型。在 Typin 設定的「更新」關掉自動更新，就會移除這個工作。</Description>
+    <Description>Typin：每天檢查一次新的詞庫與模型。在 Typin 設定的「更新」關掉自動更新，就會移除這個工作。</Description>
   </RegistrationInfo>
   <Triggers>
     <CalendarTrigger>

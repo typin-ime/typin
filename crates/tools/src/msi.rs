@@ -18,7 +18,7 @@ use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
     MsiSummaryInfoPersist, MsiSummaryInfoSetPropertyW, MsiViewExecute,
 };
 
-const PRODUCT: &str = "Typin 注音";
+const PRODUCT: &str = "Typin";
 const MAKER: &str = "The Typin contributors";
 const HOME: &str = "https://github.com/typin-ime/typin";
 const SETTINGS_SHORTCUT: &str = "Typin 設定";
@@ -545,11 +545,11 @@ fn fill(
     for (condition, message) in [
         (
             format!("Installed OR NOT {NEWER_FOUND}"),
-            "這台電腦已經有比較新的 Typin 注音，不用再裝一次。",
+            "這台電腦已經有比較新的 Typin，不用再裝一次。",
         ),
         (
             "Installed OR VersionNT64 >= 603".into(),
-            "Typin 注音需要 64 位元的 Windows 11。",
+            "Typin 需要 64 位元的 Windows 11。",
         ),
     ] {
         db.insert(

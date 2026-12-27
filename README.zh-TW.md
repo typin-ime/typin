@@ -1,5 +1,5 @@
 <p align="center"><img src="settings/web/logo.svg" width="96" alt=""></p>
-<h1 align="center">Typin 注音</h1>
+<h1 align="center">Typin</h1>
 <p align="center">打字，不該這麼累。</p>
 <p align="center"><a href="README.md">English</a> · 繁體中文</p>
 
@@ -34,7 +34,7 @@ Beta 發布後，安裝檔會放在 [Releases](https://github.com/typin-ime/typi
 
 Beta 沒有程式碼簽章，打開安裝檔時 Windows 會跳出警告；智慧型應用程式控制開啟時不能安裝。每個警告的意思與做法見[安裝說明](docs/install.zh-TW.md)。請只從 Releases 下載。
 
-裝好後按 <kbd>Win</kbd>+<kbd>Space</kbd>，切到「Typin 注音」就能開始打字。
+裝好後按 <kbd>Win</kbd>+<kbd>Space</kbd>，切到「Typin」就能開始打字。
 
 | 按鍵 | 作用 |
 |---|---|

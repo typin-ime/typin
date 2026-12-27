@@ -9,7 +9,7 @@ use ime_core::{GlyphPair, GlyphRule, GlyphTable};
 use crate::text_file::TextFile;
 
 const FILE_HEADER: &str = "\
-# Typin 注音字形對照表（UTF-8 純文字，可直接編輯與備份）
+# Typin 字形對照表（UTF-8 純文字，可直接編輯與備份）
 # 一行一個：原本的字、空格、要用的字。後面可以加注音，只換這些讀音的。
 # 例如（去掉最前面的 # 就會生效）：
 # 線 綫

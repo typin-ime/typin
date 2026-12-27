@@ -33,7 +33,7 @@ impl Package for Msi {
     fn install(&self, progress: &dyn Fn(f64), stop: &AtomicBool) -> Result<(), Stopped> {
         if installed_version().is_some_and(|theirs| is_newer(&theirs, VERSION)) {
             return Err(Stopped::Failed(
-                "這台電腦已經有比較新的 Typin 注音，不用再裝一次。".into(),
+                "這台電腦已經有比較新的 Typin，不用再裝一次。".into(),
             ));
         }
         let shared = Shared::default();

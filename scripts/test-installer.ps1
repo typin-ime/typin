@@ -51,7 +51,7 @@ function New-Package([string]$Name, [string]$Version, [string]$Fail = '') {
 
 function Get-Entry {
     Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
-        Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Typin 注音' }
+        Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Typin' }
 }
 
 function Test-InList {

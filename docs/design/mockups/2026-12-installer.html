@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-Hant-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Typin 注音 安裝流程 mockup</title>
+<html lang="zh-Hant-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Typin 安裝流程 mockup</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:var(--background,#fff);color:var(--foreground,#171717);font:15px/1.6 "Segoe UI Variable Text","Segoe UI","Microsoft JhengHei UI",sans-serif}
@@ -124,7 +124,7 @@ const foot=(next,back=true,skip='')=>{$('foot').innerHTML=`<div class="dots" rol
  if(back)win.querySelector('[data-go=back]').onclick=()=>go(step-1);if(next)win.querySelector('[data-go=next]').onclick=()=>go(step===4?0:step+1)};
 const show=h=>{const m=$('main');m.classList.remove('in');m.innerHTML=h;void m.offsetWidth;m.classList.add('in')};
 const S=[
-()=>{demo.innerHTML=res('嗨！',2);show(`<h1>安裝 Typin 注音</h1><div class="body"><p class="big">原本的輸入法會保留。</p></div>`);foot('開始',false)},
+()=>{demo.innerHTML=res('嗨！',2);show(`<h1>安裝 Typin</h1><div class="body"><p class="big">原本的輸入法會保留。</p></div>`);foot('開始',false)},
 ()=>{show(`<h1>想用哪些功能？</h1><div class="body"><div class="opts">${F.map((f,i)=>`<button class="o" style="--i:${i}" role="switch" aria-checked="${!!f[1]}">${f[0]}<span class="sw"></span></button>`).join('')}</div></div>`);
  const all=[...win.querySelectorAll('.o')];let cur=-1;const see=i=>{if(cur===i)return;cur=i;all.forEach((x,j)=>x.classList.toggle('cur',j===i));demo.innerHTML=F[i][2]};
  all.forEach((x,i)=>{x.onmouseenter=x.onfocus=()=>see(i);x.onclick=()=>{F[i][1]=+!F[i][1];x.setAttribute('aria-checked',!!F[i][1]);act(F[i][1]?'hop':'shake')}});see(3);foot('下一步')},
@@ -135,7 +135,7 @@ const S=[
  const tick=()=>{if(n>=N){clearInterval(timer);go(4);return}now.textContent='正在安裝：'+jobs[Math.floor(n/3)];n++;const v=Math.round(n/N*100);bar.style.width=v+'%';bar.parentNode.setAttribute('aria-valuenow',v);feed()};if(!live)n=2;tick();if(live)timer=setInterval(tick,520)},
 ()=>{demo.innerHTML=res('好了！',1);show(`<h1>裝好了，試打一句</h1><div class="body"><div class="combo"><span class="key">Win</span><span class="key">空白鍵</span>切換到 Typin</div><input class="try" aria-label="試打一句" placeholder="在這裡打字"></div>`);foot('完成',false);act('hop');party();
  win.querySelector('.try').oninput=()=>act('hop')},
-()=>{demo.innerHTML=res('又見面了',0);show(`<h1>更新 Typin 注音</h1><div class="body"><p class="big">你的設定和詞庫都會保留。</p></div>`);end('更新')},
+()=>{demo.innerHTML=res('又見面了',0);show(`<h1>更新 Typin</h1><div class="body"><p class="big">你的設定和詞庫都會保留。</p></div>`);end('更新')},
 ()=>{demo.innerHTML=res('好了！',0);show(`<h1>更新好了</h1><div class="body"><p class="big">可以繼續打字了。</p></div>`);end('完成')},
 ()=>{S[3]();$('main').innerHTML=`<h1>要停止安裝嗎？</h1><div class="body"><p class="big">停止後會恢復成安裝前的樣子。</p></div>`;end('繼續安裝','停止')},
 ()=>{demo.innerHTML='';show(`<h1>已取消安裝</h1><div class="body"><p class="big">這台電腦已恢復成安裝前的樣子。</p></div>`);end('重新安裝','關閉')},

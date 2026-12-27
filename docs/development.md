@@ -1,6 +1,6 @@
 # 開發說明
 
-從原始碼建置、測試與試打 Typin 注音。送出變更的規則見 [CONTRIBUTING.md](../CONTRIBUTING.md)，其他文件見[文件目錄](README.md)。
+從原始碼建置、測試與試打 Typin。送出變更的規則見 [CONTRIBUTING.md](../CONTRIBUTING.md)，其他文件見[文件目錄](README.md)。
 
 ## 需要的工具
 
@@ -77,7 +77,7 @@ cargo run --release -p ime-bench -- type "su3cl3"
 
 兩個腳本各跳一次 UAC。程式裝在 `C:\Program Files\Typin Dev`；移除時不會刪掉你的自訂詞、學習紀錄與選項，位置見[隱私說明](../PRIVACY.zh-TW.md)。
 
-裝好後在記事本按 Win+Space 切到「Typin 注音」，用大千配列打字。第一次用時薄殼會在背景啟動 `ime-engine.exe`，之後同一個登入工作階段的所有程式共用它。按鍵見 [README](../README.zh-TW.md#安裝)，選項在開始功能表的「Typin 設定」。
+裝好後在記事本按 Win+Space 切到「Typin」，用大千配列打字。第一次用時薄殼會在背景啟動 `ime-engine.exe`，之後同一個登入工作階段的所有程式共用它。按鍵見 [README](../README.zh-TW.md#安裝)，選項在開始功能表的「Typin 設定」。
 
 只裝 64 位元的 DLL，在 32 位元的程式裡用不到。
 

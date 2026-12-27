@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>Typin 注音 mockup：打字畫面與設定</title>
+<title>Typin mockup：打字畫面與設定</title>
 <style>
 /* ---------- 顏色：候選窗跟隨系統，這裡是 Windows 11 的預設值，實作一律取系統色 ---------- */
 :root {
@@ -109,7 +109,7 @@ iframe { display: block; border: 0; width: 100%; height: 100%; }
 </style>
 </head>
 <body>
-<h1>Typin 注音 mockup：打字畫面與設定</h1>
+<h1>Typin mockup：打字畫面與設定</h1>
 <p>畫面的比較基準。每個 frame 用「區塊的 id＋代碼」稱呼，例如 <code>cand-1a</code>；怎麼在程式裡重現、怎麼轉成圖片，見同資料夾的 <a href="README.md">README.md</a>，為什麼這樣設計見 <a href="../decisions.md">decisions.md</a>。尺寸是 100% 縮放下的 DIP。標著<span class="todo">尚未實作</span>的畫面是之後的計畫，程式裡還沒有。</p>
 <p class="toc"><a href="#cand">候選窗</a><a href="#comp">組字區</a><a href="#sym">符號表</a><a href="#ind">指示器</a><a href="#re">重新轉換</a><a href="#dont">別再這樣選</a><a href="#feat">特殊輸入</a><a href="#look">讀音查詢</a><a href="#shell">設定的外框</a><a href="#set">設定的每一頁</a></p>
 
@@ -337,7 +337,7 @@ const learned = (rejected) => `<h1>學習紀錄</h1>
   ${card("e74d", "忘記全部", "清除所有學習紀錄，自訂詞會保留", btn("忘記全部"), "", "forget-all")}`;
 
 const about = (update) => `<h1>關於</h1>
-  <div class="card"><div class="head status"><img class="logo" src="../../../settings/web/logo.svg" alt=""><div class="tx"><div class="t1">Typin 注音</div><div class="t2">${samples("版本 0.1.0", "基礎詞庫 2026.12.10", "鍵盤配列 大千")}</div></div><div class="end">${btn("複製版本資訊", { icon: "e8c8" })}</div></div></div>
+  <div class="card"><div class="head status"><img class="logo" src="../../../settings/web/logo.svg" alt=""><div class="tx"><div class="t1">Typin</div><div class="t2">${samples("版本 0.1.0", "基礎詞庫 2026.12.10", "鍵盤配列 大千")}</div></div><div class="end">${btn("複製版本資訊", { icon: "e8c8" })}</div></div></div>
   <h2>隱私</h2><ul class="card promises">${[["輸入法引擎完全不連網，沒有任何遙測", "你打的字只在這台電腦上處理"], ["游標前的文字只用來選字，不會存下來", "選完字就丟掉，不寫進任何檔案"], update && ["更新程序只下載，不上傳", "每天檢查一次，上次 今天 09:12"]]
     .filter(Boolean).map(([a, b]) => `<li>${I("e73e")}<div class="tx"><div class="t1">${a}</div><div class="t2">${b}</div></div></li>`).join("")}</ul>
   ${update ? "" : `<h2>授權與資料來源</h2><ul class="list lic">${[["輸入法程式", "本專案", "MIT 或 Apache-2.0"], ["基礎詞庫", "由新酷音的詞庫衍生；你可以換成自己修改的版本", "LGPL-2.1"], ["詞頻", "由新酷音的雙詞頻資料衍生", "CC BY 4.0"], ["符號表", "本專案依 Unicode 標準編選", "MIT 或 Apache-2.0"], ["表情符號與顏文字", "表情的名稱與關鍵字由 Unicode CLDR 衍生；顏文字由本專案編選", "Unicode-3.0"]]

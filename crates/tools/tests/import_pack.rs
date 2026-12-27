@@ -267,7 +267,7 @@ fn packs_can_be_listed_with_metadata_and_switched() {
 fn a_pack_name_is_never_taken_twice() {
     let env = Env::new("names");
     assert!(env.import("清單.txt", "伊拉橋\n".as_bytes(), &[]).0);
-    assert_eq!(import_pack::unused_name(&env.store(), "清單"), "清單 2");
+    assert_eq!(import_pack::unused_name(&env.store(), "清單", 1), "清單 2");
     // 檔名不能用的字元會換掉。
     assert_eq!(import_pack::pack_id("a/b: c."), "a_b_ c");
 }
@@ -306,4 +306,92 @@ fn a_user_dictionary_of_another_input_method_is_recognized() {
     let (ok, _, err) = env.import("TCEUDP.UPT", b"USERDEFP", &[]);
     assert!(!ok);
     assert!(err.contains("微軟注音的詞庫檔壞了"), "{err}");
+}
+
+#[test]
+fn a_list_with_headings_becomes_a_group_of_small_packs() {
+    let env = Env::new("sections");
+    let list = "\
+# 名稱：橋與雲
+# 版本：3
+# 來源：自己整理
+# 授權：CC0 1.0
+
+伊拉
+
+## 版本：橋
+# 代表詞：伊拉橋 沒有這個詞
+伊拉橋 重要橋
+重雲
+
+## 只有單字
+雲
+
+## 雲
+重雲 ㄔㄨㄥˊ ㄩㄣˊ
+樂雲
+
+## 版本：橋
+橋子橋
+";
+    let (ok, out, err) = env.import("list.txt", list.as_bytes(), &[]);
+    assert!(ok, "{err}");
+    let store = env.store();
+    let packs = store.list();
+    let ids: Vec<_> = packs.iter().map(|p| (p.id.as_str(), p.enabled)).collect();
+    let on = |id| (id, true);
+    assert_eq!(ids, ["橋與雲-1", "橋與雲-2", "橋與雲-3"].map(on));
+    let packs: Vec<_> = packs.iter().map(|p| p.pack.as_ref().unwrap()).collect();
+    let names: Vec<_> = packs.iter().map(|p| p.meta.name.as_str()).collect();
+    assert_eq!(names, ["版本：橋", "雲", "其他"]);
+    let meta = &packs[0].meta;
+    assert_eq!(
+        [&meta.group, &meta.version, &meta.source, &meta.license],
+        ["橋與雲", "3", "自己整理", "CC0 1.0"]
+    );
+    assert_eq!((&*meta.samples, &*meta.order), ("伊拉橋", "1"));
+    assert_eq!(meta.group_id().as_deref(), Some("匯入/橋與雲"));
+
+    let words = |i: usize| {
+        let mut words = import_pack::distinct_words(&packs[i].data);
+        words.sort();
+        words
+    };
+    let mut bridge = ["伊拉橋", "重要橋", "重雲", "橋子橋"];
+    bridge.sort();
+    assert_eq!(words(0), bridge);
+    // 另一段寫好的讀音也照用。
+    assert!(packs[0].data.phrases(&syl("ㄓㄨㄥˋ ㄩㄣˊ")).is_empty());
+    assert_eq!(packs[0].data.phrases(&syl("ㄔㄨㄥˊ ㄩㄣˊ")), ["重雲"]);
+    // 沒收進去的詞，整段都沒有詞時也要說。
+    assert!(out.contains("  雲\n"), "{out}");
+
+    // 同一個名稱不能再匯入一次；換個名稱就可以。
+    let (ok, _, err) = env.import("list.txt", list.as_bytes(), &[]);
+    assert!(!ok && err.contains("橋與雲"), "{err}");
+    assert_eq!(import_pack::unused_name(&store, "橋與雲", 3), "橋與雲 2");
+    let (ok, _, err) = env.import("list.txt", list.as_bytes(), &["--name", "另一份"]);
+    assert!(ok, "{err}");
+    assert_eq!(store.list().len(), 6);
+}
+
+#[test]
+fn one_section_is_a_plain_pack_and_a_failed_group_leaves_nothing_behind() {
+    let env = Env::new("one-section");
+    let (ok, _, err) = env.import(
+        "a.txt",
+        "## 橋\n伊拉橋\n## ====\n#### 註解\n".as_bytes(),
+        &[],
+    );
+    assert!(ok, "{err}");
+    let packs = env.store().list();
+    assert_eq!(packs.len(), 1);
+    assert_eq!(packs[0].id, "a");
+    assert_eq!(packs[0].pack.as_ref().unwrap().meta.group, "");
+
+    // 超過能同時開啟的數量。
+    let many: String = (0..130).map(|n| format!("## 第{n}段\n伊拉橋\n")).collect();
+    let (ok, _, err) = env.import("many.txt", many.as_bytes(), &[]);
+    assert!(!ok && err.contains("最多同時開啟"), "{err}");
+    assert_eq!(env.store().list().len(), 1);
 }

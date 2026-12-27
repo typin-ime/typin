@@ -75,8 +75,12 @@ impl From<PackEntry> for Pack {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Group {
+    /// 開關與移除時用的，見 [`ime_learn::PackMeta::group_id`]。
+    id: String,
     name: String,
-    /// 同一個詞在好幾個小詞庫裡只算一次。
+    /// 使用者自己匯入的；只有這種可以移除。
+    imported: bool,
+    /// 同一個詞在好幾個小詞庫裡、或有好幾種念法，都只算一次。
     words: usize,
     samples: Vec<String>,
     version: String,
@@ -86,11 +90,10 @@ pub struct Group {
 }
 
 impl Group {
-    fn new(name: String, entries: Vec<PackEntry>) -> Self {
+    fn new(id: String, entries: Vec<PackEntry>) -> Self {
         let loaded = || entries.iter().filter_map(|e| e.pack.as_ref().ok());
         let words: HashSet<_> = loaded()
-            .flat_map(|p| p.data.added())
-            .flat_map(|(reading, texts)| texts.iter().map(move |text| (reading, text)))
+            .flat_map(|p| import_pack::distinct_words(&p.data))
             .collect();
         let words = words.len();
         let meta = loaded().next().map(|p| p.meta.clone()).unwrap_or_default();
@@ -103,7 +106,9 @@ impl Group {
             }
         };
         Self {
-            name,
+            id,
+            name: meta.group,
+            imported: meta.imported,
             words,
             samples,
             version: meta.version,
@@ -167,16 +172,14 @@ fn list(store: &PackStore) -> Packs {
     let mut groups: Vec<(String, Vec<PackEntry>)> = Vec::new();
     let mut packs = Vec::new();
     for entry in store.list() {
-        let name = match &entry.pack {
-            Ok(pack) if !pack.meta.group.is_empty() => pack.meta.group.clone(),
-            _ => {
-                packs.push(Pack::from(entry));
-                continue;
-            }
+        let group = entry.pack.as_ref().ok().and_then(|p| p.meta.group_id());
+        let Some(id) = group else {
+            packs.push(Pack::from(entry));
+            continue;
         };
-        match groups.iter_mut().find(|(group, _)| *group == name) {
+        match groups.iter_mut().find(|(group, _)| *group == id) {
             Some((_, entries)) => entries.push(entry),
-            None => groups.push((name, vec![entry])),
+            None => groups.push((id, vec![entry])),
         }
     }
     let order = |entry: &PackEntry| {
@@ -251,6 +254,34 @@ pub fn remove_pack(app: State<App>, id: String) -> Result<Removed, String> {
     })
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupRemoved {
+    /// 移除的小詞庫與它們原本是否開啟，復原時交回來。
+    removed: Vec<(String, bool)>,
+    #[serde(flatten)]
+    changed: Changed,
+}
+
+#[tauri::command(async)]
+pub fn remove_group(app: State<App>, group: String) -> Result<GroupRemoved, String> {
+    let _changing = app.changing.lock().expect("changing lock");
+    let removed = app.store.remove_group(&group);
+    let removed = removed.map_err(|e| format!("沒有移除成功：{e}"))?;
+    Ok(GroupRemoved {
+        removed,
+        changed: changed(&app),
+    })
+}
+
+#[tauri::command(async)]
+pub fn restore_group(app: State<App>, removed: Vec<(String, bool)>) -> Result<Changed, String> {
+    let _changing = app.changing.lock().expect("changing lock");
+    let restored = app.store.restore_all(&removed);
+    restored.map_err(|e| format!("沒有復原成功：{e}"))?;
+    Ok(changed(&app))
+}
+
 #[tauri::command(async)]
 pub fn restore_pack(app: State<App>, id: String, enabled: bool) -> Result<Changed, String> {
     let _changing = app.changing.lock().expect("changing lock");
@@ -276,8 +307,10 @@ mod tests {
         };
         let banben = "坂本 ㄅㄢˇ ㄅㄣˇ\n";
         store.write("a", &small("航海王", 10, banben)).unwrap();
-        let more = format!("{banben}下營 ㄒㄧㄚˋ ㄧㄥˊ\n");
+        let more = format!("{banben}下營 ㄒㄧㄚˋ ㄧㄥˊ\n下營 ㄒㄧㄚˋ ㄧㄥˋ\n");
         store.write("b", &small("鋼彈", 2, &more)).unwrap();
+        let mine = small("自己的", 1, banben).replace("# 順序", "# 匯入：是\n# 順序");
+        store.write("c", &mine).unwrap();
         store.write("mine", banben).unwrap();
         store.write("broken", "壞掉的一行\n").unwrap();
         let Packs { groups, packs, .. } = list(&store);
@@ -286,9 +319,14 @@ mod tests {
         let ids: Vec<&str> = packs.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["broken", "mine"]);
         assert_eq!(packs[1].samples, ["坂本"], "沒有代表詞就從詞裡取");
-        let [group] = &groups[..] else {
+        let [group, imported] = &groups[..] else {
             panic!("{} groups", groups.len());
         };
+        assert!(!group.imported && imported.imported, "同名也分開");
+        assert_eq!(
+            (&*imported.id, imported.packs.len()),
+            ("匯入/動漫與遊戲", 1)
+        );
         let names: Vec<&str> = group.packs.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["鋼彈", "航海王"], "照順序的數字，不是文字");
         assert_eq!(group.samples, ["鋼彈甲", "航海王甲"]);

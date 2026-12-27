@@ -138,8 +138,10 @@ impl Choices {
     }
 }
 
+/// 官方的群組名稱；使用者自己匯入的可以同名，不算。
 fn group(entry: &PackEntry) -> &str {
-    entry.pack.as_ref().map_or("", |pack| &pack.meta.group)
+    let official = entry.pack.as_ref().ok().filter(|p| !p.meta.imported);
+    official.map_or("", |pack| &pack.meta.group)
 }
 
 /// 資料夾裡那一包的名稱與代表詞；不是主題詞庫群組時是 `None`。

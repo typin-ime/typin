@@ -64,7 +64,11 @@ export interface Pack {
 
 /** 可以整組開關的一群小詞庫。 */
 export interface Group {
+  /** 開關與移除時用的；匯入的可以和官方的同名。 */
+  id: string;
   name: string;
+  /** 使用者自己匯入的；只有這種可以移除。 */
+  imported: boolean;
   words: number;
   samples: string[];
   version: string;
@@ -86,7 +90,10 @@ export interface Changed extends Packs {
 }
 
 export interface Imported extends Changed {
+  /** 主題詞庫的 id；分成小詞庫時是群組的。 */
   id: string;
+  /** 分成幾個小詞庫；沒有分是 1。 */
+  parts: number;
   words: number;
   /** 沒辦法匯入的詞有幾個。 */
   leftOut: number;
@@ -129,7 +136,7 @@ export interface Updates {
 export type Subject = "program" | "dict" | "symbols" | "emoji";
 
 export type Target =
-  | { kind: "dataFolder" | "userDict" | "quickPhrases" | "glyphs" | "source" | "releases" | "issues" }
+  | { kind: "dataFolder" | "packsFolder" | "userDict" | "quickPhrases" | "glyphs" | "source" | "releases" | "issues" }
   | { kind: "pack"; id: string };
 
 export type CaptionButton = "minimize" | "maximize" | "close";
@@ -194,6 +201,8 @@ export const api = {
   enableWholeGroup: (group: string) => invoke<Changed>("enable_whole_group", { group }),
   removePack: (id: string) => invoke<Changed & { wasEnabled: boolean }>("remove_pack", { id }),
   restorePack: (id: string, enabled: boolean) => invoke<Changed>("restore_pack", { id, enabled }),
+  removeGroup: (group: string) => invoke<Changed & { removed: [string, boolean][] }>("remove_group", { group }),
+  restoreGroup: (removed: [string, boolean][]) => invoke<Changed>("restore_group", { removed }),
   chooseImport: () => invoke<Imported | null>("choose_import"),
   importOtherIme: (ime: string) => invoke<Imported>("import_other_ime", { ime }),
   learned: () => invoke<LearnedView>("learned"),

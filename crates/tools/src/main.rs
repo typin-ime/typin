@@ -615,49 +615,35 @@ fn import_personal_pack(args: &[String]) -> Result<(), Error> {
     }
     let input = Path::new(&f["input"]);
     let stem = input.file_stem().unwrap_or_default().to_string_lossy();
-    let name = match f["name"].trim() {
-        "" => stem.trim(),
-        name => name,
-    };
     let store = pack_store(&f["dir"])?;
-    let path = store.path(&import_pack::pack_id(name));
-    if path.exists() {
-        return Err(format!(
-            "已經有主題詞庫 {}；請用 --name 換一個名稱，或先移走這個檔案",
-            path.display()
-        )
-        .into());
-    }
 
     let dict_bytes = std::fs::read(&f["dict"]).map_err(|e| format!("{}: {e}", f["dict"]))?;
     let g2p = G2p::from_base(&ime_core::BaseDict::from_bytes(&dict_bytes)?);
 
     let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", input.display());
-    let source = if let Some(mut found) = other_ime::read(input).map_err(|e| failed(&e))? {
-        let known = found.keep_new(&g2p);
-        println!("{}的使用者詞庫", found.ime.name());
-        if known > 0 {
-            println!("{known} 個詞本來就打得出來，不用匯入");
-        }
-        found.words
-    } else {
-        let bytes = std::fs::read(input).map_err(|e| failed(&e))?;
-        let text = import_pack::decode(&bytes).map_err(|e| failed(&e))?;
-        let column = Some(f["column"].as_str()).filter(|c| !c.is_empty());
-        match import_pack::delimiter(input) {
-            Some(delimiter) => import_pack::read_csv(&text, delimiter, column)?,
-            None if column.is_some() => return Err("--column 只能用在 .csv 或 .tsv".into()),
-            None => import_pack::read_text(&text),
-        }
-    };
-    let mut import = import_pack::import(&g2p, &source);
-    import.accept_every_reading();
-    print!("{}", import_pack::report(&import));
-    if import.words == 0 {
-        return Err("沒有可以匯入的詞".into());
-    }
-
-    let mut meta = import_pack::personal_meta(name, input);
+    let list: import_pack::List =
+        if let Some(mut found) = other_ime::read(input).map_err(|e| failed(&e))? {
+            let known = found.keep_new(&g2p);
+            println!("{}的使用者詞庫", found.ime.name());
+            if known > 0 {
+                println!("{known} 個詞本來就打得出來，不用匯入");
+            }
+            found.words.into()
+        } else {
+            let bytes = std::fs::read(input).map_err(|e| failed(&e))?;
+            let text = import_pack::decode(&bytes).map_err(|e| failed(&e))?;
+            let column = Some(f["column"].as_str()).filter(|c| !c.is_empty());
+            match import_pack::delimiter(input) {
+                Some(delimiter) => import_pack::read_csv(&text, delimiter, column)?.into(),
+                None if column.is_some() => return Err("--column 只能用在 .csv 或 .tsv".into()),
+                None => import_pack::read_text(&text),
+            }
+        };
+    let name = [f["name"].trim(), &list.meta.name, stem.trim()]
+        .into_iter()
+        .find(|name| !name.is_empty())
+        .unwrap_or_default();
+    let mut meta = import_pack::list_meta(name, input, &list.meta);
     for (field, value) in [
         (&mut meta.version, &f["version"]),
         (&mut meta.source, &f["source"]),
@@ -667,11 +653,34 @@ fn import_personal_pack(args: &[String]) -> Result<(), Error> {
             field.clone_from(value);
         }
     }
-    let comments = import_pack::import_comments(&import);
-    import_pack::save(&store, meta, import.data, &comments)?;
-    println!("主題詞庫     {}（已開啟）", path.display());
-    if !comments.is_empty() {
-        println!("要更正注音，直接編輯這個檔案；上面列出的詞也寫在檔案最後");
+
+    let parts = import_pack::import_sections(&g2p, list.sections);
+    let empty = parts.iter().all(|part| part.import.words == 0);
+    if !empty && import_pack::unused_name(&store, name, parts.len()) != name {
+        let message = format!("已經有主題詞庫「{name}」；請用 --name 換一個名稱，或先移走它");
+        return Err(message.into());
+    }
+    let mut doubtful = false;
+    for part in &parts {
+        if parts.len() > 1 {
+            println!("{}", part.name);
+        }
+        print!("{}", import_pack::report(&part.import));
+        doubtful |= !import_pack::import_comments(&part.import).is_empty();
+    }
+    if empty {
+        return Err("沒有可以匯入的詞".into());
+    }
+    match import_pack::save_parts(&store, &meta, parts)? {
+        import_pack::Saved::Pack(id) => {
+            println!("主題詞庫     {}（已開啟）", store.path(&id).display());
+        }
+        import_pack::Saved::Group(_) => {
+            println!("主題詞庫     {name}（已開啟），每個小詞庫一個檔案");
+        }
+    }
+    if doubtful {
+        println!("要更正注音，直接編輯檔案；上面列出的詞也寫在檔案最後");
     }
     Ok(())
 }

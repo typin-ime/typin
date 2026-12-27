@@ -52,6 +52,8 @@ pub struct PackMeta {
     pub order: String,
     /// 讓人一眼認出內容的幾個詞，以空白分隔。
     pub samples: String,
+    /// 群組是使用者自己匯入的，不是官方的；名稱一樣也不會混在一起。
+    pub imported: bool,
 }
 
 impl PackMeta {
@@ -68,9 +70,42 @@ impl PackMeta {
             ("分類", &self.category),
             ("順序", &self.order),
             ("代表詞", &self.samples),
+            ("匯入", if self.imported { "是" } else { "" }),
         ];
         let written = grouped.into_iter().filter(|(_, value)| !value.is_empty());
         always.into_iter().chain(written).collect()
+    }
+
+    /// 認出群組的字串，沒有群組時是 `None`。官方的就是群組名稱。
+    pub fn group_id(&self) -> Option<String> {
+        match (self.group.as_str(), self.imported) {
+            ("", _) => None,
+            (group, false) => Some(group.to_owned()),
+            (group, true) => Some(format!("匯入/{group}")),
+        }
+    }
+
+    /// 讀第一個詞條之前的 `# 欄位：值`；不認得的當成註解。
+    pub fn parse(text: &str) -> Self {
+        let mut meta = Self::default();
+        let header = text
+            .trim_start_matches('\u{FEFF}')
+            .lines()
+            .map(str::trim)
+            .take_while(|l| l.is_empty() || l.starts_with('#'));
+        for line in header {
+            let comment = line.trim_start_matches('#');
+            let Some((key, value)) = comment.split_once(['：', ':']) else {
+                continue;
+            };
+            let (key, value) = (key.trim(), value.trim());
+            if key == "匯入" {
+                meta.imported = value == "是";
+            } else if let Some(field) = meta.field(key) {
+                *field = value.to_owned();
+            }
+        }
+        meta
     }
 
     fn field(&mut self, key: &str) -> Option<&mut String> {
@@ -99,20 +134,7 @@ impl PhrasePack {
     pub fn parse(bytes: &[u8]) -> Result<Self, UserDictError> {
         let data = Arc::new(parse_user_dict_bytes(bytes)?);
         let text = std::str::from_utf8(bytes).map_err(|_| UserDictError::InvalidUtf8)?;
-        let mut meta = PackMeta::default();
-        let header = text
-            .trim_start_matches('\u{FEFF}')
-            .lines()
-            .map(str::trim)
-            .take_while(|l| l.is_empty() || l.starts_with('#'));
-        for line in header {
-            let comment = line.trim_start_matches('#');
-            if let Some((key, value)) = comment.split_once(['：', ':'])
-                && let Some(field) = meta.field(key.trim())
-            {
-                *field = value.trim().to_owned();
-            }
-        }
+        let meta = PackMeta::parse(text);
         Ok(Self { meta, data })
     }
 
@@ -211,6 +233,29 @@ impl PackStore {
         std::fs::rename(self.removed_path(id), self.path(id))?;
         if enabled {
             self.set_enabled(id, true)?;
+        }
+        Ok(())
+    }
+
+    /// 移除整個群組，回傳移除的小詞庫與它們原本是否開啟。有一個移不走就全部放回去。
+    pub fn remove_group(&self, group: &str) -> io::Result<Vec<(String, bool)>> {
+        let mut removed = Vec::new();
+        for id in self.members(group) {
+            match self.remove(&id) {
+                Ok(was_enabled) => removed.push((id, was_enabled)),
+                Err(e) => {
+                    let _ = self.restore_all(&removed);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    /// 復原 [`remove_group`](Self::remove_group) 移除的。
+    pub fn restore_all(&self, removed: &[(String, bool)]) -> io::Result<()> {
+        for (id, enabled) in removed {
+            self.restore(id, *enabled)?;
         }
         Ok(())
     }
@@ -317,7 +362,7 @@ impl PackStore {
         self.write_enabled(&ids)
     }
 
-    /// 開關整個群組。關掉時記住開了哪幾個小詞庫，打開時恢復；沒有記住的就全部開啟。
+    /// 開關整個群組，`group` 是 [`PackMeta::group_id`]，以下都是。關掉時記住開了哪幾個小詞庫，打開時恢復；沒有記住的就全部開啟。
     pub fn set_group_enabled(&self, group: &str, on: bool) -> io::Result<()> {
         let members = self.members(group);
         let mut ids = self.enabled_ids()?;
@@ -362,7 +407,7 @@ impl PackStore {
             .ids()
             .into_iter()
             .filter_map(|id| Some((source.load(&id).ok()?, id)))
-            .filter(|(pack, _)| !pack.meta.group.is_empty())
+            .filter(|(pack, _)| !pack.meta.group.is_empty() && !pack.meta.imported)
             .map(|(pack, id)| (id, pack))
             .collect();
         let Some((_, first)) = new.first() else {
@@ -418,8 +463,7 @@ impl PackStore {
     }
 
     fn group_of(&self, id: &str) -> Option<String> {
-        let group = &self.load(id).ok()?.meta.group;
-        (!group.is_empty()).then(|| group.clone())
+        self.load(id).ok()?.meta.group_id()
     }
 
     /// 記住 `members` 這個群組關掉之前開了 `chosen`。
@@ -691,6 +735,36 @@ mod tests {
         assert_eq!(on(&store), ["g-c"]);
 
         assert!(store.install_group(&dir.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_imported_group_never_mixes_with_an_official_one_of_the_same_name() {
+        let dir = temp_dir("packs-imported");
+        let from = PackStore::open(dir.join("new"));
+        from.write("g-a", GROUPED).unwrap();
+        let store = PackStore::open(dir.join("packs"));
+        let mine = GROUPED.replace("# 代表詞", "# 匯入：是\n# 代表詞");
+        store.write("mine-1", &mine).unwrap();
+        store.write("mine-2", &mine).unwrap();
+        let pack = store.list().remove(0).pack.unwrap();
+        assert!(pack.meta.imported);
+        assert_eq!(PhrasePack::parse(pack.to_text().as_bytes()).unwrap(), *pack);
+
+        // 安裝同名的官方群組，不會動到自己匯入的。
+        store.set_enabled("mine-1", true).unwrap();
+        store.install_group(&from.dir).unwrap();
+        assert_eq!(store.list().len(), 3);
+        store.set_group_enabled("動漫與遊戲", true).unwrap();
+        assert_eq!(on(&store), ["g-a", "mine-1"]);
+
+        // 整組移除再復原，開關和原本一樣。
+        let removed = store.remove_group("匯入/動漫與遊戲").unwrap();
+        assert_eq!(removed, [("mine-1".into(), true), ("mine-2".into(), false)]);
+        assert_eq!(store.list().len(), 1);
+        store.restore_all(&removed).unwrap();
+        assert_eq!(on(&store), ["g-a", "mine-1"]);
+        assert_eq!(store.list().len(), 3);
         let _ = std::fs::remove_dir_all(dir);
     }
 

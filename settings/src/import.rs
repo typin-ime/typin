@@ -1,9 +1,11 @@
 //! 個人匯入：檔案，或這台電腦上其他輸入法的使用者詞庫 → 存成主題詞庫，馬上能打。
 
+use std::collections::HashSet;
 use std::path::Path;
 
-use ime_learn::PackStore;
-use ime_tools::import_pack::{self, Import};
+use ime_learn::{PackMeta, PackStore};
+use ime_tools::import_pack::Saved::{Group, Pack};
+use ime_tools::import_pack::{self, List, Part};
 use ime_tools::other_ime::{self, Words};
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -16,7 +18,7 @@ use crate::{App, not_saved};
 #[serde(rename_all = "camelCase")]
 pub struct Imported {
     #[serde(flatten)]
-    pack: Saved,
+    saved: Saved,
     #[serde(flatten)]
     changed: Changed,
 }
@@ -24,7 +26,10 @@ pub struct Imported {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Saved {
+    /// 主題詞庫的 id；分成小詞庫時是群組的。
     id: String,
+    /// 分成幾個小詞庫；沒有分是 1。
+    parts: usize,
     words: usize,
     /// 沒辦法匯入的詞有幾個；是哪些寫在檔案最後。
     left_out: usize,
@@ -52,15 +57,15 @@ pub fn choose_import(handle: AppHandle, app: State<App>) -> Result<Option<Import
     }
     let bytes = std::fs::read(&path).map_err(|e| format!("讀不到 {}：{e}", path.display()))?;
     let text = import_pack::decode(&bytes)?;
-    let source = match import_pack::delimiter(&path) {
-        Some(delimiter) => import_pack::read_csv(&text, delimiter, None)?,
+    let list = match import_pack::delimiter(&path) {
+        Some(delimiter) => import_pack::read_csv(&text, delimiter, None)?.into(),
         None => import_pack::read_text(&text),
     };
-    let import = import_pack::import(app.g2p()?, &source);
-    if import.words == 0 {
+    let parts = import_pack::import_sections(app.g2p()?, list.sections);
+    if parts.iter().all(|part| part.import.words == 0) {
         return Err("這個檔案裡沒有可以匯入的詞；一個詞要有 2 到 10 個漢字".into());
     }
-    finish(&app, &path, import).map(Some)
+    finish(&app, &path, &list.meta, parts).map(Some)
 }
 
 /// 匯入這台電腦上 `ime`（輸入法的名稱）的使用者詞庫；裝了不只一種版本時合在一起。
@@ -89,42 +94,54 @@ pub fn import_other_ime(app: State<App>, ime: String) -> Result<Imported, String
 fn import_words(app: &App, mut words: Words) -> Result<Imported, String> {
     let g2p = app.g2p()?;
     let known = words.keep_new(g2p);
-    let import = import_pack::import(g2p, &words.words);
     let name = words.ime.name();
-    if import.words == 0 {
+    let list = List::from(words.words);
+    let parts = import_pack::import_sections(g2p, list.sections);
+    if parts.iter().all(|part| part.import.words == 0) {
         return Err(match known {
             0 => format!("{name}的詞庫裡沒有可以匯入的詞"),
             _ => format!("{name}的詞庫裡，每個詞本來就打得出來，不用匯入"),
         });
     }
-    finish(app, Path::new(name), import)
+    finish(app, Path::new(name), &list.meta, parts)
 }
 
-fn finish(app: &App, path: &Path, import: Import) -> Result<Imported, String> {
+fn finish(app: &App, path: &Path, header: &PackMeta, parts: Vec<Part>) -> Result<Imported, String> {
     let _changing = app.changing.lock().expect("changing lock");
-    let pack = save(&app.store, path, import).map_err(|e| not_saved(&e))?;
+    let saved = save(&app.store, path, header, parts).map_err(|e| not_saved(&e))?;
     Ok(Imported {
-        pack,
+        saved,
         changed: packs::changed(app),
     })
 }
 
-/// 存成新的主題詞庫並開啟。`path` 是檔案，或只有輸入法的名稱；名稱與來源從這裡來。
-fn save(store: &PackStore, path: &Path, mut import: Import) -> std::io::Result<Saved> {
-    import.accept_every_reading();
+/// 存成新的主題詞庫並開啟。`path` 是檔案，或只有輸入法的名稱；檔頭沒寫名稱與來源時從這裡來。
+fn save(
+    store: &PackStore,
+    path: &Path,
+    header: &PackMeta,
+    parts: Vec<Part>,
+) -> std::io::Result<Saved> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let name = match stem.trim() {
-        stem if import_pack::pack_id(stem).is_empty() => "匯入的詞",
-        stem => stem,
-    };
-    let name = import_pack::unused_name(store, name);
-    let comments = import_pack::import_comments(&import);
-    let words = import_pack::distinct_words(&import.data).len();
-    let left_out = import.unreadable.len() + import.skipped.len();
-    let meta = import_pack::personal_meta(&name, path);
-    let id = import_pack::save(store, meta, import.data, &comments)?;
+    let name = [header.name.as_str(), stem.trim()]
+        .into_iter()
+        .find(|name| !import_pack::pack_id(name).is_empty())
+        .unwrap_or("匯入的詞");
+    let name = import_pack::unused_name(store, name, parts.len());
+    let imports = || parts.iter().map(|part| &part.import);
+    let words: HashSet<&str> = imports()
+        .flat_map(|import| import_pack::distinct_words(&import.data))
+        .collect();
+    let words = words.len();
+    let left_out = imports()
+        .map(|i| i.unreadable.len() + i.skipped.len())
+        .sum();
+    let count = parts.len();
+    let meta = import_pack::list_meta(&name, path, header);
+    let (Pack(id) | Group(id)) = import_pack::save_parts(store, &meta, parts)?;
     Ok(Saved {
         id,
+        parts: count,
         words,
         left_out,
     })
@@ -147,20 +164,35 @@ mod tests {
         let g2p = G2p::from_base(&BaseDict::from_bytes(&bytes).unwrap());
         let dir = std::env::temp_dir().join(format!("ime-settings-import-{}", std::process::id()));
         let store = PackStore::open(&dir);
-        let import = || import_pack::import(&g2p, &import_pack::read_text("重雲\n凪雲\nC4雲\n"));
-        let first = save(&store, Path::new("清單.txt"), import()).unwrap();
-        let second = save(&store, Path::new("清單.txt"), import()).unwrap();
+        let save = |text: &str| {
+            let list = import_pack::read_text(text);
+            let parts = import_pack::import_sections(&g2p, list.sections);
+            save(&store, Path::new("清單.txt"), &list.meta, parts).unwrap()
+        };
+        let first = save("重雲\n凪雲\nC4雲\n");
+        let second = save("重雲\n凪雲\nC4雲\n");
         let listed = store.list();
+        let named = save("# 名稱：雲\n## 甲\n重雲\n## 乙\n重雲\n雲重\n");
+        let again = save("# 名稱：雲\n## 甲\n重雲\n## 乙\n重雲\n雲重\n");
         let file = std::fs::read_to_string(store.path("清單")).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
 
         // 「重雲」有兩種念法，還是一個詞。
         let saved = |id: &str| Saved {
             id: id.into(),
+            parts: 1,
             words: 1,
             left_out: 2,
         };
         assert_eq!([first, second], ["清單", "清單 2"].map(saved));
+        // 分成小詞庫的，同一個詞在好幾個裡只算一次。
+        let group = |id: &str| Saved {
+            id: id.into(),
+            parts: 2,
+            words: 2,
+            left_out: 0,
+        };
+        assert_eq!([named, again], ["匯入/雲", "匯入/雲 2"].map(group));
         assert!(listed.iter().all(|entry| entry.enabled));
         assert!(file.contains("重雲 ㄓㄨㄥˋ ㄩㄣˊ\n"), "{file}");
         assert!(file.contains("重雲 ㄔㄨㄥˊ ㄩㄣˊ\n"), "{file}");

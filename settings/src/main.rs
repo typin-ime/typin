@@ -336,6 +336,8 @@ enum Target {
     UserDict,
     QuickPhrases,
     Glyphs,
+    /// 放主題詞庫的資料夾。
+    PacksFolder,
     Pack {
         id: String,
     },
@@ -380,6 +382,7 @@ fn open(app: State<App>, target: Target) -> Result<(), String> {
             file.create_if_missing().map_err(|e| not_saved(&e))?;
             path(file.path())
         }
+        Target::PacksFolder => path(&app.packs_dir),
         Target::Pack { id } => path(&packs::find(&app.store, &id).map(|p| app.store.path(&p.id))?),
         Target::Source => url(REPOSITORY),
         Target::Releases => url(&format!("{REPOSITORY}/releases")),
@@ -443,6 +446,8 @@ fn main() {
             packs::set_pack_enabled,
             packs::set_group_enabled,
             packs::enable_whole_group,
+            packs::remove_group,
+            packs::restore_group,
             packs::remove_pack,
             packs::restore_pack,
             quick_phrases::quick_phrases,

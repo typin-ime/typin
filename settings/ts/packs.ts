@@ -7,12 +7,12 @@ import { attempt, button, count, expander, h, head, icon, toast, toggle, toggleW
 /** 群組的圖示；沒列在這裡的用一般詞庫的。 */
 const groupIcons: Record<string, number> = { 動漫與遊戲: 0xe7fc, 台灣地名與路名: 0xe707 };
 const packIcon = 0xe8a5;
-const groupIcon = (group: Group) => groupIcons[group.name] ?? packIcon;
+const groupIcon = (group: Group) => (group.imported ? undefined : groupIcons[group.name]) ?? packIcon;
 
 const imeIcon = 0xe765;
 
 const packRowId = (pack: Pack) => `pack-${pack.id}`;
-const groupRowId = (group: Group) => `group-${group.name}`;
+const groupRowId = (group: Group) => `group-${group.id}`;
 const imeRow = (ime: string): Row => ({ id: `ime-${ime}`, icon: imeIcon, title: ime, description: "在這台電腦上找到" });
 
 /** 現在有的群組與主題詞庫，給搜尋用。 */
@@ -68,10 +68,12 @@ function draw(content: HTMLElement, { groups, packs, otherImes }: Packs) {
         apply(done);
         focusImport();
         if (done.warning) return;
+        const split = done.parts > 1 ? `，分成 ${done.parts} 個小詞庫` : "";
         const left = done.leftOut > 0 ? `，另外 ${count(done.leftOut)} 個沒辦法匯入` : "";
-        toast(`已匯入 ${count(done.words)} 個詞${left}`, {
+        toast(`已匯入 ${count(done.words)} 個詞${split}${left}`, {
           label: "復原",
-          run: () => void attempt(async () => apply(await api.removePack(done.id))),
+          run: () =>
+            void attempt(async () => apply(await (done.parts > 1 ? api.removeGroup : api.removePack)(done.id))),
         });
       }).finally(() => {
         start.disabled = false;
@@ -85,6 +87,8 @@ function draw(content: HTMLElement, { groups, packs, otherImes }: Packs) {
     return h("div", { class: "card", id: `row-${id}` }, head(icon, title, description, start));
   };
 
+  const official = groups.filter((group) => !group.imported);
+  const imported = groups.filter((group) => group.imported);
   const section = h(
     "section",
     {},
@@ -100,9 +104,10 @@ function draw(content: HTMLElement, { groups, packs, otherImes }: Packs) {
       ),
     ),
     h("h2", {}, "主題詞庫"),
-    groups.length > 0 && h("h3", {}, "官方提供"),
-    ...groups.map((group) => groupCard(group, apply)),
-    packs.length > 0 && h("h3", {}, "已匯入"),
+    official.length > 0 && h("h3", {}, "官方提供"),
+    ...official.map((group) => groupCard(group, apply)),
+    imported.length + packs.length > 0 && h("h3", {}, "已匯入"),
+    ...imported.map((group) => groupCard(group, apply)),
     ...packs.map((pack) => packCard(pack, apply)),
     h(
       "div",
@@ -140,7 +145,7 @@ function groupCard(group: Group, apply: (c: Changed) => void): HTMLElement {
     const update = (packs: Packs) => {
       // 後面還有改動沒回來時，這份清單已經是舊的。
       if (request !== latest) return;
-      const now = packs.groups.find(({ name }) => name === group.name);
+      const now = packs.groups.find(({ id }) => id === group.id);
       on = new Set(now?.packs.filter((pack) => pack.enabled).map((pack) => pack.id));
       for (const [id, { show }] of switches) show(on.has(id));
       whole.show(on.size > 0);
@@ -160,7 +165,7 @@ function groupCard(group: Group, apply: (c: Changed) => void): HTMLElement {
   const whole = toggleWith(
     group.name,
     on.size > 0,
-    (wanted) => change(() => api.setGroupEnabled(group.name, wanted)),
+    (wanted) => change(() => api.setGroupEnabled(group.id, wanted)),
     state,
     `on-${groupRowId(group)}`,
   );
@@ -168,7 +173,7 @@ function groupCard(group: Group, apply: (c: Changed) => void): HTMLElement {
     "全部開啟",
     () => {
       void attempt(async () => {
-        await change(() => api.enableWholeGroup(group.name));
+        await change(() => api.enableWholeGroup(group.id));
         // 按鈕全開之後就收起來，焦點要有地方去。
         if (all.hidden) whole.input.focus();
       });
@@ -188,21 +193,38 @@ function groupCard(group: Group, apply: (c: Changed) => void): HTMLElement {
       h("div", { class: "tx" }, h("div", { class: "t1" }, pack.name), h("div", { class: "t2" }, sampleList(pack.samples))),
       switches.get(pack.id)!.element,
     );
+  const remove = async () => {
+    const { removed, ...changed } = await api.removeGroup(group.id);
+    apply(changed);
+    focusImport();
+    toast(`已移除「${group.name}」`, {
+      label: "復原",
+      run: () => void attempt(async () => apply(await api.restoreGroup(removed))),
+    });
+  };
   const categories = [...new Set(group.packs.map((pack) => pack.category))];
+  const overlapping = group.packs.reduce((sum, pack) => sum + pack.words, 0) > group.words;
   const panel = h(
     "div",
     { class: "panel" },
     ...(single ? [] : categories).flatMap((category, i) => [
-      h("div", { class: "top" }, h("h4", {}, category), i === 0 && all),
-      h("ul", { class: "kids", "aria-label": category }, ...group.packs.filter((pack) => pack.category === category).map(item)),
+      h("div", { class: "top" }, h("h4", {}, category || "小詞庫"), i === 0 && all),
+      h("ul", { class: "kids", "aria-label": category || "小詞庫" }, ...group.packs.filter((pack) => pack.category === category).map(item)),
     ]),
-    !single && h("p", { class: "t2 overlap" }, "同一個詞可能在好幾個小詞庫裡，關掉其中一個，詞不一定會消失。"),
+    overlapping && h("p", { class: "t2 overlap" }, "同一個詞可能在好幾個小詞庫裡，關掉其中一個，詞不一定會消失。"),
     fieldList([
       ["詞數", count(group.words)],
       ["版本", group.version],
       ["來源", group.source],
       ["授權", group.license],
     ]),
+    group.imported &&
+      h(
+        "div",
+        { class: "actions" },
+        button("開啟資料夾", () => attempt(() => api.open({ kind: "packsFolder" }))),
+        button("移除", () => attempt(remove), { class: "btn danger" }),
+      ),
   );
   const key = groupRowId(group);
   const card = h(

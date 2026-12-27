@@ -27,7 +27,7 @@ cargo run --release -p ime-tools -- update-key --out <repo 以外的位置>\typi
 
 ## 每次發布
 
-1. 準備好 `data/`：用 `build-dict` 產生 `base.dict` 與它的授權說明（見[開發說明](development.md)），放好 `reranker.bin`。換了詞庫或模型時，先確認評測分數沒有下降。
+1. 準備好 `data/`：用 `build-dict` 產生 `base.dict` 與它的授權說明（見[開發說明](development.md)），放好 `reranker.bin`。換了模型時，把 `reranker.bin.NOTICE.txt` 裡 `Neural reranker v1.0.0` 的版本號往上加：換了模型結構加第一個數字，重新訓練加第二個，只修小問題加第三個。設定的「更新」頁顯示的版本就是從那裡讀的。換了詞庫或模型時，先確認評測分數沒有下降。
 2. 主題詞庫從 typin-data 的 `packs/` 拿，用已經合併的版本。
 3. 做出要上傳的檔案。編號是年月日加兩位數，表示當天第幾次：
 

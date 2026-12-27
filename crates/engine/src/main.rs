@@ -77,22 +77,29 @@ impl DataSource {
         // 換掉的詞庫不收回：可能還有輸入情境在用，而沒人讀的部分不佔記憶體。
         let map: &'static memmap2::Mmap = Box::leak(Box::new(map));
         let symbols = self.symbols.clone();
+        let dict = BaseDict::from_bytes(map).map_err(|e| failed(&e))?;
+        let (reranker, model) = self.reranker(set);
         Ok(Base {
-            dict: BaseDict::from_bytes(map).map_err(|e| failed(&e))?,
+            dict,
             symbols: Arc::new(load_symbols(
                 &symbols.unwrap_or_else(|| set.path("symbols.txt")),
             )),
             emoji: Arc::new(special_input::load_emoji(set)),
-            reranker: self.reranker(set),
+            reranker,
+            model,
         })
     }
 
     /// 沒裝模型是正常情況，不算錯誤；指定了卻讀不到才會留下訊息。
-    fn reranker(&self, set: &DataSet) -> Arc<dyn ime_core::Reranker> {
+    fn reranker(&self, set: &DataSet) -> (Arc<dyn ime_core::Reranker>, rerank::ModelStatus) {
         let installed = || Some(set.path("reranker.bin")).filter(|p| p.exists());
         match self.reranker.clone().or_else(installed) {
-            Some(path) => Arc::new(rerank::BackgroundReranker::load(path)),
-            None => Arc::new(ime_core::NoopReranker),
+            Some(path) => {
+                let reranker = rerank::BackgroundReranker::load(path);
+                let status = reranker.status();
+                (Arc::new(reranker), status)
+            }
+            None => (Arc::new(ime_core::NoopReranker), Default::default()),
         }
     }
 }
@@ -183,17 +190,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         },
     ));
     let lexicon = {
-        let loaded = Mutex::new(set);
+        // 最後看到的，以及正在用的；新的讀不懂時兩個不一樣。
+        let loaded = Mutex::new((set.clone(), set));
         // 更新程序裝好新資料之後，和主題詞庫一樣用 `Reload` 通知。
-        let newer = move || {
+        let newer = move |now: &Base<_>| {
             let mut loaded = loaded.lock().expect("loaded data lock");
             let set = data.files.current();
-            if *loaded == set {
-                return None;
+            if loaded.0 == set {
+                // 模型沒載入時，每次通知都再試一次：設定的「重新載入」就是送這個通知。
+                if now.model.state() != ime_protocol::ModelState::Missing {
+                    return None;
+                }
+                let (reranker, model) = data.reranker(&loaded.1);
+                return Some(Base {
+                    reranker,
+                    model,
+                    ..now.clone()
+                });
             }
             let base = data.base(&set);
             // 讀不懂的也記著，不必每次通知都再讀一遍。
-            *loaded = set;
+            if base.is_ok() {
+                loaded.1 = set.clone();
+            }
+            loaded.0 = set;
             base.inspect_err(|e| eprintln!("ime-engine: {e}；繼續用原本的資料"))
                 .ok()
         };
@@ -277,7 +297,8 @@ fn describe(req: &ime_protocol::Request) -> String {
         | ime_protocol::Request::TestKey { .. }
         | ime_protocol::Request::Key { .. }
         | ime_protocol::Request::ModeChanged { .. }
-        | ime_protocol::Request::Reload => format!("{req:?}"),
+        | ime_protocol::Request::Reload
+        | ime_protocol::Request::Model => format!("{req:?}"),
     }
 }
 

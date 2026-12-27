@@ -398,6 +398,7 @@ export const pages: Page[] = [
       {
         rows: [
           { id: "auto-update", icon: 0xe895, title: "自動更新", description: "每天下載新的詞庫與模型，預設關閉" },
+          { id: "model", icon: 0xe950, title: "選字模型", description: "模型的版本，以及有沒有載入" },
         ],
       },
     ],

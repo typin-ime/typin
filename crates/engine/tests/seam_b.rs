@@ -632,6 +632,32 @@ fn a_broken_model_never_interrupts_typing() {
 }
 
 #[test]
+fn the_settings_see_whether_the_model_works_and_can_load_it_again() {
+    use ime_protocol::ModelState;
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../neural/tests/data/tiny.bin");
+    let dict = test_dict();
+    let model = std::env::temp_dir().join(format!("{}.bin", unique("model")));
+    std::fs::write(&model, b"BCLM but not really").unwrap();
+    let engine = start_with_reranker(&dict, &model);
+    let _typing = engine.session();
+    let settles_as = |wanted| {
+        (0..500).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            ime_protocol::client::model_state(&engine.pipe).unwrap() == wanted
+        })
+    };
+    assert!(settles_as(ModelState::Missing));
+
+    std::fs::copy(tiny, &model).unwrap();
+    ime_protocol::client::reload(&engine.pipe).unwrap();
+    assert!(settles_as(ModelState::Ready));
+
+    drop(engine);
+    let _ = std::fs::remove_file(model);
+    let _ = std::fs::remove_file(dict);
+}
+
+#[test]
 fn two_contexts_on_same_connection_do_not_interfere() {
     let dict = test_dict();
     let engine = Engine::start(&dict);

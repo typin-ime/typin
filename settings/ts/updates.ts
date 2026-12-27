@@ -1,6 +1,6 @@
-// 更新頁（mockup `set-3h`、`set-3q` 到 `set-3s`）。
+// 更新頁（mockup `set-3h`、`set-3q` 到 `set-3u`）。
 
-import { api, type Updates } from "./api.js";
+import { api, type Model, type Updates } from "./api.js";
 import { attempt, button, h, head, icon, message, toast, toggleWith } from "./ui.js";
 
 /** `date` 是哪天幾點，寫成「今天 09:12」。 */
@@ -59,8 +59,63 @@ addEventListener("updating", ({ detail }) => {
   else redraw();
 });
 
+/** 只用圖示表示的狀態；滑鼠停留時顯示文字，報讀軟體也會念。 */
+const state = (code: number, name: string, kind = "") =>
+  h("span", { class: `i ${kind}`, role: "img", "aria-label": name, title: name }, String.fromCodePoint(code));
+
+/** 選字模型的版本與狀態。`refresh` 重新問一次引擎，載入中會一直問到有結果。 */
+function modelCard(first: Model) {
+  let model = first;
+  const text = h("div", { class: "t2" });
+  const end = h("div", { class: "end", role: "status" });
+  const element = h(
+    "div",
+    { class: "card", id: "row-model", tabindex: -1 },
+    h("div", { class: "head" }, icon(0xe950), h("div", { class: "tx" }, h("div", { class: "t1" }, "選字模型"), text), end),
+  );
+
+  const show = () => {
+    const version = model.version ? `版本 ${model.version}` : "";
+    // 按鈕不見時，焦點留在這一列。
+    const focused = end.contains(document.activeElement);
+    text.textContent = model.state === "missing" ? "沒有載入，選字準確度會降低" : model.state === "asleep" ? `${version}　開始打字後載入`.trim() : version;
+    end.replaceChildren(
+      ...{
+        ready: [state(0xe73e, "使用中")],
+        loading: [state(0xe895, "載入中", "turning")],
+        missing: [button("重新載入", () => attempt(reload), { "aria-label": "重新載入選字模型" })],
+        asleep: [],
+        unknown: [],
+      }[model.state],
+    );
+    if (focused) element.focus();
+  };
+
+  let asking = 0;
+  const refresh = async () => {
+    const mine = ++asking;
+    do {
+      model = await api.model();
+      if (mine !== asking) return;
+      show();
+      if (model.state === "loading") await new Promise((done) => setTimeout(done, 300));
+    } while (model.state === "loading" && mine === asking && element.isConnected);
+  };
+  const reload = async () => {
+    await api.reloadModel();
+    await refresh();
+    if (model.state === "missing") toast("還是沒有載入，請重新安裝 Typin");
+    if (model.state === "ready") toast("選字模型載入好了");
+  };
+
+  show();
+  return { element, refresh };
+}
+
 export async function updatesPage(content: HTMLElement) {
-  let updates = await api.updates();
+  const [found, firstModel] = await Promise.all([api.updates(), api.model()]);
+  let updates = found;
+  const model = modelCard(firstModel);
   const symbol = icon(0xe72e);
   const text = h("div", { class: "tx", role: "status" });
   const end = h("div", { class: "end" });
@@ -98,6 +153,7 @@ export async function updatesPage(content: HTMLElement) {
       const done = await checking;
       // 檢查到一半關掉了：開關那邊已經換過畫面。
       if (updates.on) updates = done;
+      void model.refresh().catch(() => {});
     } catch (e) {
       toast(message(e));
     }
@@ -120,7 +176,10 @@ export async function updatesPage(content: HTMLElement) {
       h("h1", {}, "更新"),
       h("div", { class: "card", id: "row-updates" }, h("div", { class: "head status" }, symbol, text, end)),
       h("div", { class: "card", id: "row-auto-update" }, head(0xe895, "自動更新", "每天檢查一次，只下載，不上傳任何東西", auto.element)),
+      h("h2", {}, "模型"),
+      model.element,
     ),
   );
+  if (firstModel.state === "loading") void model.refresh().catch(() => {});
   if (checking) void check();
 }

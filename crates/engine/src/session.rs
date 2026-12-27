@@ -11,6 +11,7 @@ use ime_core::{
 use ime_learn::PackStore;
 use ime_protocol::{self as proto, ContextId, Request, Response, VERSION};
 
+use crate::rerank::ModelStatus;
 use crate::special_input::SpecialInput;
 
 pub const ENGINE_NAME: &str = concat!("ime-engine ", env!("CARGO_PKG_VERSION"));
@@ -29,10 +30,12 @@ pub struct Base<D> {
     pub symbols: Arc<SymbolTable>,
     pub emoji: Arc<EmojiTable>,
     pub reranker: Arc<dyn Reranker>,
+    /// `reranker` 的模型載入了沒。
+    pub model: ModelStatus,
 }
 
-/// 更新程序有沒有下載新的資料；沒有就是 `None`。
-type Newer<D> = Box<dyn Fn() -> Option<Base<D>> + Send + Sync>;
+/// 收到現在用的，有要換的才回傳：更新程序下載了新的，或模型要重新載入。
+type Newer<D> = Box<dyn Fn(&Base<D>) -> Option<Base<D>> + Send + Sync>;
 
 /// 所有連線共用的 [`Base`] 與主題詞庫。
 ///
@@ -72,7 +75,8 @@ impl<D: Dictionary + Copy> Lexicon<D> {
 
     fn reload(&self) {
         let _one = self.reloading.lock().expect("reloading lock");
-        let base = (self.newer)();
+        let now = self.base();
+        let base = (self.newer)(&now);
         let packs = self.store.enabled();
         // 檔案都讀完才上鎖：這時別的連線可能正要拿來打字。
         let mut loaded = self.loaded.write().expect("lexicon lock");
@@ -82,6 +86,10 @@ impl<D: Dictionary + Copy> Lexicon<D> {
             loaded.base_since = loaded.generation;
         }
         loaded.packs = packs;
+    }
+
+    fn base(&self) -> Base<D> {
+        self.loaded.read().expect("lexicon lock").base.clone()
     }
 }
 
@@ -279,6 +287,7 @@ impl<D: Dictionary + Copy> Session<D> {
                 self.user_dict.reload();
                 Response::Ok
             }
+            Request::Model => Response::Model(self.lexicon.base().model.state()),
         };
         (resp, Flow::Continue)
     }
@@ -432,9 +441,10 @@ fn only_base<D: Dictionary + Copy>(dict: D, reranker: Arc<dyn Reranker>) -> Arc<
         symbols: Arc::default(),
         emoji: Arc::default(),
         reranker,
+        model: ModelStatus::default(),
     };
     let no_packs = PackStore::open("no-packs-in-tests");
-    Arc::new(Lexicon::new(base, no_packs, Box::new(|| None)))
+    Arc::new(Lexicon::new(base, no_packs, Box::new(|_| None)))
 }
 
 /// 特殊輸入全部關著。
@@ -669,6 +679,7 @@ mod tests {
             symbols: Arc::default(),
             emoji: Arc::new(EmojiTable::parse(&format!("{emoji}\t圖\t市 事\n"), "").unwrap()),
             reranker: Arc::new(Picks(model)),
+            model: ModelStatus::default(),
         };
         let first = base("市", "😀");
         let old_model = Arc::downgrade(&first.reranker);
@@ -685,7 +696,7 @@ mod tests {
             Arc::new(Lexicon::new(
                 first,
                 PackStore::open("no-packs-in-tests"),
-                Box::new(move || next.lock().unwrap().take()),
+                Box::new(move |_| next.lock().unwrap().take()),
             )),
             Arc::new(ime_core::NoopUserDict::default()),
             Arc::new(special),

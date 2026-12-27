@@ -1,8 +1,8 @@
 # data/reranker.bin 來源與授權說明
 # Source and license of data/reranker.bin
 
-- **內容 / Contents**：Typin 的神經重排模型 v1，字級因果 Transformer 的權重與字表，由 `scripts/train-reranker` 訓練、`export.py` 匯出。
-  Neural reranker v1 for Typin: weights and vocabulary of a character-level causal Transformer, trained with `scripts/train-reranker` and written by `export.py`.
+- **內容 / Contents**：Typin 的神經重排模型 v1.0.0，字級因果 Transformer 的權重與字表，由 `scripts/train-reranker` 訓練、`export.py` 匯出。
+  Neural reranker v1.0.0 for Typin: weights and vocabulary of a character-level causal Transformer, trained with `scripts/train-reranker` and written by `export.py`.
 - **授權 / License**：Apache-2.0（見根目錄 `LICENSE-APACHE`）。
 - **訓練語料 / Training text**：CC-100 `zh-Hant` 的前 620,000,000 位元組，來源 https://data.statmt.org/cc-100/ ，依 CC-100 與 Common Crawl 的使用條款取得（https://commoncrawl.org/terms-of-use）。
   The first 620,000,000 bytes of CC-100 `zh-Hant`, used under the CC-100 and Common Crawl terms of use.

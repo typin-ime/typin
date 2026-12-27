@@ -21,7 +21,7 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, ResetEvent, WaitForSingleObject,
 };
 
-use crate::{Request, Response, VERSION, recv_response, send_request};
+use crate::{ModelState, Request, Response, VERSION, recv_response, send_request};
 
 static TEST_PIPE: OnceLock<String> = OnceLock::new();
 
@@ -257,15 +257,27 @@ impl Client {
 /// 請 `pipe` 上的引擎重新讀取主題詞庫、學習紀錄與更新過的資料。引擎沒在跑時是
 /// [`io::ErrorKind::NotFound`]：不必通知，它啟動時會讀到新的。
 pub fn reload(pipe: &str) -> io::Result<()> {
-    // 引擎會先讀完檔案才回應，所以等久一點。
+    match ask(pipe, &Request::Reload)? {
+        Response::Ok => Ok(()),
+        other => Err(io::Error::other(format!("{other:?}"))),
+    }
+}
+
+/// 問 `pipe` 上的引擎選字模型能不能用。引擎沒在跑時是 [`io::ErrorKind::NotFound`]。
+pub fn model_state(pipe: &str) -> io::Result<ModelState> {
+    match ask(pipe, &Request::Model)? {
+        Response::Model(state) => Ok(state),
+        other => Err(io::Error::other(format!("{other:?}"))),
+    }
+}
+
+/// 開一條連線，只問一件不需要輸入情境的事。
+fn ask(pipe: &str, request: &Request) -> io::Result<Response> {
+    // 重新讀取時，引擎會先讀完檔案才回應，所以等久一點。
     let mut client = Client::connect(pipe, Duration::from_millis(100))?
         .with_timeout(Some(Duration::from_secs(5)));
     match client.handshake()? {
-        Handshake::Ready { .. } => {}
-        other => return Err(io::Error::other(format!("{other:?}"))),
-    }
-    match client.call(&Request::Reload)? {
-        Response::Ok => Ok(()),
+        Handshake::Ready { .. } => client.call(request),
         other => Err(io::Error::other(format!("{other:?}"))),
     }
 }

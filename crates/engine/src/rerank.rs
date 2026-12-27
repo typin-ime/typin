@@ -16,6 +16,7 @@ use std::time::Duration;
 use ime_core::Reranker;
 use ime_core::decoder::Hypothesis;
 use ime_neural::{Candidate, Model, N_BEST, Ranker};
+use ime_protocol::ModelState;
 
 /// 每次重排最多等多久。平常約 1 ms；系統計時器較粗，實際可能多等一個刻度。
 const BUDGET: Duration = Duration::from_millis(16);
@@ -40,6 +41,8 @@ enum Job {
 #[derive(Default)]
 struct Progress {
     ready: AtomicBool,
+    /// 載入失敗，或 thread 已經結束。
+    stopped: AtomicBool,
     /// 編號最大的、沒等到結果的打分。
     given_up: AtomicU64,
     /// 編號最大的、已經算完的打分。
@@ -50,6 +53,20 @@ impl Progress {
     /// 有一次沒等到的打分還沒算完，現在排進去也得等它。
     fn stuck(&self) -> bool {
         self.given_up.load(Ordering::Acquire) > self.done.load(Ordering::Acquire)
+    }
+}
+
+/// 模型現在能不能用；給設定介面看，也用來決定要不要重新載入。
+#[derive(Clone, Default)]
+pub struct ModelStatus(Option<Arc<Progress>>);
+
+impl ModelStatus {
+    pub fn state(&self) -> ModelState {
+        match &self.0 {
+            Some(p) if p.ready.load(Ordering::Acquire) => ModelState::Ready,
+            Some(p) if !p.stopped.load(Ordering::Acquire) => ModelState::Loading,
+            _ => ModelState::Missing,
+        }
     }
 }
 
@@ -78,6 +95,10 @@ impl BackgroundReranker {
         })
     }
 
+    pub fn status(&self) -> ModelStatus {
+        ModelStatus(Some(Arc::clone(&self.progress)))
+    }
+
     fn spawn<R: Rank>(budget: Duration, load: impl FnOnce() -> Option<R> + Send + 'static) -> Self {
         let (jobs, inbox) = mpsc::channel();
         let progress = Arc::new(Progress::default());
@@ -87,6 +108,7 @@ impl BackgroundReranker {
             struct Unready(Arc<Progress>);
             impl Drop for Unready {
                 fn drop(&mut self) {
+                    self.0.stopped.store(true, Ordering::Release);
                     self.0.ready.store(false, Ordering::Release);
                 }
             }
@@ -346,17 +368,20 @@ mod tests {
     #[test]
     fn a_dead_worker_turns_reranking_off() {
         let (r, open, _) = fake(LONG);
+        assert_eq!(r.status().state(), ModelState::Ready);
         drop(open);
         assert_eq!(r.rerank("", &[]), None);
         wait_until(|| r.n_best() == 0);
+        assert_eq!(r.status().state(), ModelState::Missing);
         assert_eq!(r.rerank("", &[]), None);
     }
 
     #[test]
     fn no_model_means_no_reranking() {
         let r = BackgroundReranker::load("does/not/exist.bin".into());
-        std::thread::sleep(Duration::from_millis(20));
+        wait_until(|| r.status().state() == ModelState::Missing);
         assert_eq!(r.n_best(), 0);
+        assert_eq!(ModelStatus::default().state(), ModelState::Missing);
         r.prepare("前文");
     }
 }

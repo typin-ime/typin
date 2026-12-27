@@ -58,8 +58,8 @@ function logo() {
 let licensesOpen = false;
 
 export async function aboutPage(content: HTMLElement) {
-  const [{ version, dictVersion }, { on, last }] = await Promise.all([api.about(), api.updates()]);
-  const info = `${NAME} ${version}\n詞庫來源版本 ${dictVersion ?? "不明"}`;
+  const [{ version, dictVersion, modelVersion }, { on, last }] = await Promise.all([api.about(), api.updates()]);
+  const info = `${NAME} ${version}\n詞庫來源版本 ${dictVersion ?? "不明"}\n選字模型版本 ${modelVersion ?? "不明"}`;
   const learned = button("學習紀錄", () => {
     location.hash = "learned";
   });

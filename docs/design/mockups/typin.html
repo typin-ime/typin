@@ -368,9 +368,12 @@ const lexicon = (open, extra = "") => `<h1>詞庫</h1>${card("e8a5", "自訂詞"
   ${card("e8b5", "匯入主題詞庫", "你的詞彙清單，或其他輸入法的詞庫檔", btn("選擇檔案", { cls: "primary" }))}${extra}
   <p class="note">匯入的主題詞庫只存在這台電腦。開著的時候，裡面的詞不會搶走更常用的同音詞。</p>`;
 
-const updates = (on, icon, title, text, { end = "", bar } = {}) => `<h1>更新</h1>
+const status = (code, name) => `<span class="i" role="img" aria-label="${name}" title="${name}">${ICON(code)}</span>`;
+const inUse = ["版本 1.0.0", status("e73e", "使用中")];
+const updates = (on, icon, title, text, { end = "", bar, model = inUse } = {}) => `<h1>更新</h1>
   <div class="card"><div class="head status">${I(icon)}<div class="tx" role="status"><div class="t1">${title}</div>${bar ? `<progress value="${bar}"></progress>` : `<div class="t2">${text}</div>`}</div>${end && `<div class="end">${btn(end)}</div>`}</div></div>
-  ${card("e895", "自動更新", "每天檢查一次，只下載，不上傳任何東西", sw(on))}`;
+  ${card("e895", "自動更新", "每天檢查一次，只下載，不上傳任何東西", sw(on))}
+  <h2>模型</h2>${card("e950", "選字模型", ...model)}`;
 
 const dialog = (cls, body, foot) => `<dialog class="${cls}"><div class="dbody">${body}</div><div class="dfoot">${foot}</div></dialog>`;
 const forget = dialog("confirm", '<h1>忘記學到的全部偏好？</h1><p>214 個偏好與 5 個「不再優先」會被清掉，選字回到剛安裝時的樣子。</p><p class="detail">37 個自訂詞會保留。清掉之後無法復原；想留一份的話，先複製學習紀錄檔。</p>',
@@ -429,10 +432,12 @@ settings("set", "3p", "詞庫群組　窄視窗", "小詞庫改成一欄。", { 
 settings("set", "3e", "匯入之後", "選好檔案就匯入完成，沒有中間步驟。底部的提示可以復原。", { page: "詞庫", h: 800, after: toastBar("已匯入 5 個詞") }, lexicon(false));
 settings("set", "3f", "從其他輸入法匯入", "這台電腦上有別的輸入法的詞庫時才出現。按「匯入」就完成，那一列跟著消失。", { page: "詞庫", h: 940 }, lexicon(false, otherImes));
 settings("set", "3g", "特殊輸入", "捲到這一區，展開快速片語與字形偏好。", { h: 1110 }, `<h1>輸入</h1>${special(true)}`);
-settings("set", "3h", "更新", "預設關閉。第一張卡片回答「它會不會連網」。", { page: "更新", h: 340 }, updates(false, "e72e", "輸入法現在完全不連網", "打開自動更新，才會下載新的詞庫與模型"));
-settings("set", "3q", "更新　下載中", "打開就馬上檢查一次。下載時可以繼續打字，關掉開關就停下來。", { page: "更新", h: 340 }, updates(true, "e896", "正在下載新的詞庫", "", { bar: 0.42 }));
-settings("set", "3r", "更新　完成，深色", "新的詞庫馬上生效，不必重新登入。", { page: "更新", dark: true, h: 340 }, updates(true, "e930", "已經是最新的", "上次檢查：今天 09:12", { end: "檢查" }));
-settings("set", "3s", "更新　沒連上", "失敗時說發生什麼事；原本的詞庫照常使用。", { page: "更新", h: 340 }, updates(true, "e7ba", "這次沒連上", "明天會再試，現在的詞庫照常使用", { end: "再試一次" }));
+settings("set", "3h", "更新", "預設關閉。第一張卡片回答「它會不會連網」。", { page: "更新", h: 420 }, updates(false, "e72e", "輸入法現在完全不連網", "打開自動更新，才會下載新的詞庫與模型"));
+settings("set", "3q", "更新　下載中", "打開就馬上檢查一次。下載時可以繼續打字，關掉開關就停下來。", { page: "更新", h: 420 }, updates(true, "e896", "正在下載新的詞庫", "", { bar: 0.42 }));
+settings("set", "3r", "更新　完成，深色", "新的詞庫馬上生效，不必重新登入。", { page: "更新", dark: true, h: 420 }, updates(true, "e930", "已經是最新的", "上次檢查：今天 09:12", { end: "檢查" }));
+settings("set", "3s", "更新　沒連上", "失敗時說發生什麼事；原本的詞庫照常使用。", { page: "更新", h: 420 }, updates(true, "e7ba", "這次沒連上", "明天會再試，現在的詞庫照常使用", { end: "再試一次" }));
+settings("set", "3t", "更新　模型載入中", "剛啟動或剛換上新模型時。這時先用詞庫選字，不用等。", { page: "更新", h: 420 }, updates(true, "e930", "已換上新的詞庫", "上次檢查：今天 09:12", { end: "檢查", model: ["版本 1.0.0", status("e895", "載入中")] }));
+settings("set", "3u", "更新　模型沒有載入", "檔案不見或壞掉時。平常打勾的地方換成按鈕。", { page: "更新", h: 420 }, updates(true, "e930", "已經是最新的", "上次檢查：今天 09:12", { end: "檢查", model: ["沒有載入，選字準確度會降低", btn("重新載入")] }));
 settings("set", "3i", "不再優先　深色", "列尾的兩個按鈕是「復原」與「完全不出現」。底部是忘記一筆之後的提示。", { page: "學習紀錄", dark: true, after: toastBar("已忘記「版本」") }, learned(true));
 settings("set", "3j", "改快捷鍵", "每個功能四到五個選擇，怎麼搭配都不會互相撞到；第一個是預設。不能改的鍵列在「其他按鍵」，只有鍵帽、沒有按鈕。", { h: 790 }, `<h1>輸入</h1>${shortcuts(true)}`);
 settings("set", "3k", "關於", "授權展開的樣子，平常收著。點標誌會眨眼。", { page: "關於", h: 820 }, about(false, true));

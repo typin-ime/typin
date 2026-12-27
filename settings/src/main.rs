@@ -442,6 +442,8 @@ fn main() {
             caption::press_caption_button,
             about::about,
             about::notice,
+            about::model,
+            about::reload_model,
             packs::packs,
             packs::set_pack_enabled,
             packs::set_group_enabled,

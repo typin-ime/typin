@@ -456,6 +456,9 @@ pub enum Request {
     ///
     /// 薄殼不送這個請求，所以加入它時沒有升 [`VERSION`]；更舊的引擎會回 [`Response::Error`]。
     Reload,
+    /// 設定介面問選字模型現在能不能用。不需要輸入情境，回應 [`Response::Model`]。
+    /// 和 [`Self::Reload`] 一樣，薄殼不送，所以沒有升 [`VERSION`]。
+    Model,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -471,7 +474,18 @@ pub enum Response {
     Effects(Vec<Effect>),
     /// 不能重新轉換；組字區與宿主的文字都不變。
     CannotReconvert(CannotReconvert),
+    Model(ModelState),
     Error(String),
+}
+
+/// 選字模型的狀態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelState {
+    /// 還在背景載入，先用詞庫選字。
+    Loading,
+    Ready,
+    /// 沒有檔案、讀不懂或當掉了，只用詞庫選字。
+    Missing,
 }
 
 /// 為什麼不能重新轉換；薄殼用一句話告訴使用者。
@@ -546,6 +560,7 @@ mod tag {
     pub const MODE_CHANGED: u8 = 7;
     pub const SURROUNDING_TEXT: u8 = 8;
     pub const RELOAD: u8 = 9;
+    pub const MODEL: u8 = 11;
     pub const RECONVERT: u8 = 10;
 
     pub const R_HELLO: u8 = 101;
@@ -554,6 +569,7 @@ mod tag {
     pub const R_EFFECTS: u8 = 104;
     pub const R_ERROR: u8 = 105;
     pub const R_CANNOT_RECONVERT: u8 = 106;
+    pub const R_MODEL: u8 = 107;
 
     pub const E_PREEDIT: u8 = 1;
     pub const E_COMMIT: u8 = 2;
@@ -617,6 +633,7 @@ pub fn encode_request(req: &Request) -> Vec<u8> {
             w.push(u8::from(*lookup));
         }
         Request::Reload => w.push(tag::RELOAD),
+        Request::Model => w.push(tag::MODEL),
     }
     w
 }
@@ -649,6 +666,7 @@ pub fn decode_request(buf: &[u8]) -> io::Result<Request> {
             lookup: r.bool()?,
         },
         tag::RELOAD => Request::Reload,
+        tag::MODEL => Request::Model,
         t => return Err(invalid_owned(format!("unknown request tag {t}"))),
     };
     r.finish()?;
@@ -682,6 +700,14 @@ pub fn encode_response(resp: &Response) -> Vec<u8> {
                 CannotReconvert::TooLong => 1,
                 CannotReconvert::NoChinese => 2,
                 CannotReconvert::MultipleLines => 3,
+            });
+        }
+        Response::Model(state) => {
+            w.push(tag::R_MODEL);
+            w.push(match state {
+                ModelState::Loading => 0,
+                ModelState::Ready => 1,
+                ModelState::Missing => 2,
             });
         }
         Response::Error(msg) => {
@@ -721,6 +747,12 @@ pub fn decode_response(buf: &[u8]) -> io::Result<Response> {
                     "unknown reason not to reconvert {v}"
                 )));
             }
+        }),
+        tag::R_MODEL => Response::Model(match r.u8()? {
+            0 => ModelState::Loading,
+            1 => ModelState::Ready,
+            2 => ModelState::Missing,
+            v => return Err(invalid_owned(format!("unknown model state {v}"))),
         }),
         tag::R_ERROR => Response::Error(r.string()?),
         t => return Err(invalid_owned(format!("unknown response tag {t}"))),
@@ -1148,6 +1180,7 @@ mod tests {
                 lookup: true,
             },
             Request::Reload,
+            Request::Model,
             Request::TestKey { context: 1, event },
             Request::Key {
                 context: 2,
@@ -1200,6 +1233,9 @@ mod tests {
             Response::CannotReconvert(CannotReconvert::TooLong),
             Response::CannotReconvert(CannotReconvert::NoChinese),
             Response::CannotReconvert(CannotReconvert::MultipleLines),
+            Response::Model(ModelState::Loading),
+            Response::Model(ModelState::Ready),
+            Response::Model(ModelState::Missing),
             Response::Error("no such context".into()),
         ];
         for resp in resps {

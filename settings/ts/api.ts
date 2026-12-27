@@ -102,6 +102,13 @@ export interface Imported extends Changed {
 export interface About {
   version: string;
   dictVersion: string | null;
+  modelVersion: string | null;
+}
+
+export interface Model {
+  version: string | null;
+  /** `asleep`：引擎還沒啟動；`unknown`：舊的引擎不會回答。 */
+  state: "ready" | "loading" | "missing" | "asleep" | "unknown";
 }
 
 export interface LearnedItem {
@@ -191,6 +198,9 @@ export const api = {
   pressCaptionButton: (button: CaptionButton) => invoke<void>("press_caption_button", { button }),
   about: () => invoke<About>("about"),
   notice: (subject: Subject) => invoke<{ file: string; text: string }>("notice", { subject }),
+  model: () => invoke<Model>("model"),
+  /** 請引擎再載入一次；馬上回來，結果用 `model` 看。 */
+  reloadModel: () => invoke<void>("reload_model"),
   updates: () => invoke<Updates>("updates"),
   setAutoUpdate: (on: boolean) => invoke<Updates>("set_auto_update", { on }),
   /** 檢查並安裝一次更新，做完才回來；下載時有 `updating` 事件。 */

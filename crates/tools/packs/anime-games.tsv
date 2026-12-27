@@ -1,8 +1,6 @@
 # 官方主題詞庫「動漫與遊戲」切成哪些小詞庫，照這個順序列出。說明見 docs/official-packs.md。
 # 欄位以 Tab 分隔，欄位裡的多個值以「|」分隔：
 # 代號	名稱	分類	代表詞	Wikidata 編號（系列或媒體企劃）	標題裡的字	公共轉換組
-works	作品名稱	依類型	鬼滅之刃|咒術迴戰|排球少年			
-characters	角色名稱	依類型	炭治郎|芙莉蓮|五條悟			
 gundam	鋼彈	依作品	阿姆羅|夏亞|吉翁	Q732120	鋼彈	GundamSeed|Gundam00|GundamUC|GundamAGE|GundamW|GundamIBO|GGundam|GundamTWFM|GundamX|GundamGQuuuuuuX|GBF
 pokemon	寶可夢	依作品	皮卡丘|妙蛙種子|耿鬼	Q864	寶可夢|神奇寶貝	Pokemon
 zelda	薩爾達傳說	依作品	林克|薩爾達公主|曠野之息	Q12393|Q126726085	薩爾達傳說	

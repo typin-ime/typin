@@ -35,15 +35,6 @@ const DISTINCTIVE_CHARS: usize = 3;
 /// 來源裡沒有規則可以證明、但確定不是台灣譯名的寫法。發現漏網的就加在這裡。
 const KNOWN_FOREIGN: [&str; 2] = ["口袋妖怪", "馬里奧"];
 
-/// 一個小詞庫收哪些詞；依類型的和其他作品由代號決定，其餘是系列。
-enum Kind {
-    Works,
-    Characters,
-    /// 沒有歸到任何系列的。
-    Other,
-    Series(Series),
-}
-
 /// 怎麼認出屬於這個系列的詞，符合一項就算。
 struct Series {
     /// Wikidata 上的系列或媒體企劃；項目直接或間接連到它。
@@ -60,7 +51,8 @@ struct Part {
     name: String,
     category: String,
     samples: Vec<String>,
-    kind: Kind,
+    /// 收哪個系列；「其他作品」沒有，收的是不屬於任何系列的詞。
+    series: Option<Series>,
 }
 
 /// 一個官方主題詞庫切成哪些小詞庫，依畫面上的順序。
@@ -83,19 +75,14 @@ impl Division {
                 name: name.to_owned(),
                 category: category.to_owned(),
                 samples: list(samples),
-                kind: match id {
-                    "works" => Kind::Works,
-                    "characters" => Kind::Characters,
-                    "other" => Kind::Other,
-                    _ => Kind::Series(Series {
-                        roots: list(roots),
-                        titles: list(titles),
-                        groups: list(groups),
-                    }),
-                },
+                series: (id != "other").then(|| Series {
+                    roots: list(roots),
+                    titles: list(titles),
+                    groups: list(groups),
+                }),
             });
         }
-        if !parts.iter().any(|p| matches!(p.kind, Kind::Other)) {
+        if !parts.iter().any(|p| p.series.is_none()) {
             return Err(format!("{file}：要有 other，才不會漏詞"));
         }
         Ok(Self(parts))
@@ -103,45 +90,16 @@ impl Division {
 
     fn series(&self) -> impl Iterator<Item = (usize, &Series)> {
         let parts = self.0.iter().enumerate();
-        parts.filter_map(|(i, p)| match &p.kind {
-            Kind::Series(series) => Some((i, series)),
-            _ => None,
-        })
+        parts.filter_map(|(i, p)| Some((i, p.series.as_ref()?)))
     }
 }
 
-/// 一個詞從哪裡來，用來決定放進哪些小詞庫。
-#[derive(Debug, Clone, Default)]
-struct Origin {
-    work: bool,
-    character: bool,
-    /// [`Division`] 裡的第幾個。
-    series: BTreeSet<usize>,
-}
+/// 收下的詞，以及各屬於哪些系列（[`Division`] 裡的第幾個）。
+type Words = BTreeMap<String, BTreeSet<usize>>;
 
-impl Origin {
-    fn belongs(&self, index: usize, kind: &Kind) -> bool {
-        match kind {
-            Kind::Works => self.work,
-            Kind::Characters => self.character,
-            Kind::Other => self.series.is_empty(),
-            Kind::Series(_) => self.series.contains(&index),
-        }
-    }
-
-    fn merge(&mut self, other: &Self) {
-        self.work |= other.work;
-        self.character |= other.character;
-        self.series.extend(&other.series);
-    }
-}
-
-/// 收下的詞與它們的來源。
-type Words = BTreeMap<String, Origin>;
-
-fn collect<'a>(words: &mut Words, pieces: impl Iterator<Item = &'a str>, origin: &Origin) {
+fn collect<'a>(words: &mut Words, pieces: impl Iterator<Item = &'a str>, series: &BTreeSet<usize>) {
     for piece in pieces {
-        words.entry(piece.to_owned()).or_default().merge(origin);
+        words.entry(piece.to_owned()).or_default().extend(series);
     }
 }
 
@@ -186,8 +144,6 @@ pub struct Snapshot {
     rules: Vec<Rule>,
     /// 項目 → 它出自的作品、所屬的系列等。
     related: HashMap<String, Vec<String>>,
-    /// 招式與能力，不是作品的名稱。
-    moves: HashSet<String>,
     /// 日文姓氏的漢字寫法。
     surnames: HashSet<String>,
     opencc: OpenCc,
@@ -218,7 +174,7 @@ pub struct Unconfirmed {
 
 pub struct Build {
     pub import: Import,
-    origins: Words,
+    words: Words,
     pub unconfirmed: Vec<Unconfirmed>,
     /// 用到的維基百科頁面與修訂版本。
     pub pages: BTreeMap<String, String>,
@@ -264,14 +220,9 @@ impl Snapshot {
             .filter_map(|row| Rule::parse(row, &opencc))
             .collect();
         let mut related: HashMap<String, Vec<String>> = HashMap::new();
-        let mut moves = HashSet::new();
-        for [item, property, target] in rows::<3>("series.tsv", &read("series.tsv")?)? {
-            if property == "P31" {
-                moves.insert(item.to_owned());
-            } else {
-                let targets = related.entry(item.to_owned()).or_default();
-                targets.push(target.to_owned());
-            }
+        for [item, _property, target] in rows::<3>("series.tsv", &read("series.tsv")?)? {
+            let targets = related.entry(item.to_owned()).or_default();
+            targets.push(target.to_owned());
         }
         let source = read("source.tsv")?;
         let source = rows::<2>("source.tsv", &source)?;
@@ -284,7 +235,6 @@ impl Snapshot {
             items,
             rules,
             related,
-            moves,
             surnames: read("surnames.txt")?.lines().map(str::to_owned).collect(),
             date: field("date")?,
             series_date: field("series")?,
@@ -321,7 +271,12 @@ impl Snapshot {
             let mut data = UserDictData::new();
             for (syllables, texts) in build.import.data.added() {
                 for text in texts {
-                    if build.origins[text].belongs(index, &part.kind) {
+                    let series = &build.words[text];
+                    let belongs = match part.series {
+                        Some(_) => series.contains(&index),
+                        None => series.is_empty(),
+                    };
+                    if belongs {
                         data.insert_added(syllables.clone(), text.clone());
                     }
                 }
@@ -363,8 +318,8 @@ impl Snapshot {
         let names = Names::new(self);
         for rule in self.rules.iter().filter(|r| r.group && !r.term) {
             if rule.explicit || !names.is_foreign(&rule.taiwan) {
-                let origin = membership.of_rule(rule);
-                collect(&mut words, pieces(&rule.taiwan), &origin);
+                let series = membership.of_rule(rule);
+                collect(&mut words, pieces(&rule.taiwan), &series);
                 cite(rule);
             }
         }
@@ -445,7 +400,7 @@ impl Snapshot {
             .collect();
         Build {
             import: import_pack::import(g2p, &source),
-            origins: words,
+            words,
             unconfirmed,
             pages,
         }
@@ -453,9 +408,9 @@ impl Snapshot {
 
     /// 收下一個項目的台灣譯名；日文姓名另外收只有名字的部分（「竈門炭治郎」的「炭治郎」）。
     fn accept(&self, item: &Item, name: &str, membership: &Membership, words: &mut Words) {
-        let origin = membership.of_item(item, name);
+        let series = membership.of_item(item, name);
         let name = bare(name);
-        collect(words, pieces(name), &origin);
+        collect(words, pieces(name), &series);
         if !item.character || !name.chars().all(is_han) {
             return;
         }
@@ -467,7 +422,7 @@ impl Snapshot {
             .find(|&n| self.surnames.contains(&ja[..n].iter().collect::<String>()));
         if let Some(n) = surname {
             let given: String = name.chars().skip(n).collect();
-            collect(words, pieces(&given), &origin);
+            collect(words, pieces(&given), &series);
         }
     }
 
@@ -533,7 +488,7 @@ impl<'s> Membership<'s> {
         }
     }
 
-    fn of_item(&self, item: &Item, name: &str) -> Origin {
+    fn of_item(&self, item: &Item, name: &str) -> BTreeSet<usize> {
         let mut series = self.of_name(name);
         let mut seen = HashSet::from([item.id.as_str()]);
         let mut next = vec![item.id.as_str()];
@@ -545,21 +500,14 @@ impl<'s> Membership<'s> {
                 }
             }
         }
-        Origin {
-            work: !item.character && !self.snapshot.moves.contains(&item.id),
-            character: item.character,
-            series,
-        }
+        series
     }
 
-    fn of_rule(&self, rule: &Rule) -> Origin {
+    fn of_rule(&self, rule: &Rule) -> BTreeSet<usize> {
         let mut series = self.of_name(&rule.taiwan);
         let group = rule.page.split_once("CGroup/").map_or("", |(_, name)| name);
         series.extend(self.groups.get(group));
-        Origin {
-            series,
-            ..Origin::default()
-        }
+        series
     }
 
     fn of_name(&self, name: &str) -> BTreeSet<usize> {

@@ -443,7 +443,7 @@ fn one_snapshot_is_divided_by_kind_and_by_series() {
             ["C2", "", "竈門炭治郎", "", "竈門炭治郎", "", "", "", ""],
             // 沒有關聯，但名稱裡有系列的名稱。
             ["Q3", "", "", "", "寶可夢：飛龍", "", "", "", ""],
-            // 招式不是作品。
+            // 不屬於任何系列。
             ["Q4", "", "", "", "鬼滅", "", "", "", ""],
             ["C5", "", "", "", "魯夫", "", "", "", ""],
         ],
@@ -458,28 +458,24 @@ fn one_snapshot_is_divided_by_kind_and_by_series() {
     );
     std::fs::write(
         env.dir.join("source/series.tsv"),
-        "Q4\tP31\tQ99\nC2\tP1441\tQ1\nQ1\tP179\tQ900\nQ900\tP8345\tQ901\nQ901\tP361\tQ900\n",
+        "C2\tP1441\tQ1\nQ1\tP179\tQ900\nQ900\tP8345\tQ901\nQ901\tP361\tQ900\n",
     )
     .unwrap();
     env.build_parts(
         "# 註解\n\
-         works\t作品名稱\t依類型\t龍劍|寶可夢|飛龍\t\t\t\n\
-         characters\t角色名稱\t依類型\t魯夫|炭治郎|竈門炭治郎\t\t\t\n\
          sword\t龍劍\t依作品\t龍劍|炭治郎|竈門炭治郎\tQ901\t\t\n\
          mixed\t寶可夢與航海王\t依作品\t寶可夢|飛龍|達爾\t\t寶可夢\tOnePiece\n\
          other\t其他作品\t依作品\t鬼滅|魯夫\t\t\t\n",
     );
-    let parts = ["works", "characters", "sword", "mixed", "other"].map(|id| env.part(id));
+    let parts = ["sword", "mixed", "other"].map(|id| env.part(id));
 
-    assert_eq!(words(&parts[0]), sorted(&["龍劍", "寶可夢", "飛龍"]));
-    assert_eq!(words(&parts[1]), sorted(&["魯夫", "炭治郎", "竈門炭治郎"]));
-    assert_eq!(words(&parts[2]), sorted(&["龍劍", "炭治郎", "竈門炭治郎"]));
-    assert_eq!(words(&parts[3]), sorted(&["寶可夢", "飛龍", "達爾"]));
-    assert_eq!(words(&parts[4]), sorted(&["鬼滅", "魯夫"]));
-    let meta = &parts[2].meta;
+    assert_eq!(words(&parts[0]), sorted(&["龍劍", "炭治郎", "竈門炭治郎"]));
+    assert_eq!(words(&parts[1]), sorted(&["寶可夢", "飛龍", "達爾"]));
+    assert_eq!(words(&parts[2]), sorted(&["鬼滅", "魯夫"]));
+    let meta = &parts[0].meta;
     assert_eq!(
         [&meta.name, &meta.category, &meta.order, &meta.samples],
-        ["龍劍", "依作品", "3", "龍劍 炭治郎 竈門炭治郎"]
+        ["龍劍", "依作品", "1", "龍劍 炭治郎 竈門炭治郎"]
     );
 }
 

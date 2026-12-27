@@ -1,8 +1,6 @@
 {
   "name": "所有官方主題詞庫",
   "packs": [
-    "data/packs/anime-games/anime-games-works.txt",
-    "data/packs/anime-games/anime-games-characters.txt",
     "data/packs/anime-games/anime-games-gundam.txt",
     "data/packs/anime-games/anime-games-pokemon.txt",
     "data/packs/anime-games/anime-games-zelda.txt",

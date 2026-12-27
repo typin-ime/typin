@@ -65,8 +65,6 @@ SERIES = {
     "虛構世界": "P1080",
     "屬於": "P361",
 }
-# 招式與能力的類別，不是作品的名稱。
-MOVES = ("忍術", "寶可夢特性", "招式與能力", "格鬥遊戲招式")
 # 角色 → 作品 → 系列 → 媒體企劃。
 SERIES_HOPS = 3
 CHINESE = ("zh-tw", "zh-hant", "zh", "zh-hans", "zh-cn")
@@ -204,7 +202,7 @@ def fetch_items():
 
 
 def fetch_series(ids):
-    """（項目, 屬性, 目標）的清單：作品關聯，加上招式與能力的類別（P31）。"""
+    """（項目, 屬性, 目標）的清單：作品關聯。"""
 
     def related(ids, triple):
         batches = [" ".join(f"wd:{i}" for i in ids[n : n + 500]) for n in range(0, len(ids), 500)]
@@ -217,10 +215,8 @@ def fetch_series(ids):
         return {r for r in rows if re.fullmatch(r"Q\d+", r[2])}
 
     properties = " ".join(f"wdt:{p}" for p in SERIES.values())
-    classes = " ".join(CLASSES[name].rsplit(" ", 1)[1] for name in MOVES)
     with ThreadPoolExecutor(SPARQL_WORKERS) as pool:
-        out = related(ids, f"VALUES ?p {{ wdt:P31 }} VALUES ?o {{ {classes} }} ?i ?p ?o.")
-        seen, new = set(), set(ids)
+        out, seen, new = set(), set(), set(ids)
         for _ in range(SERIES_HOPS):
             links = related(sorted(new), f"VALUES ?p {{ {properties} }} ?i ?p ?o.")
             out |= links

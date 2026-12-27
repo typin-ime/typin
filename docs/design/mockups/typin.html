@@ -345,7 +345,7 @@ const about = (update) => `<h1>關於</h1>
   <div class="links">${btn("開啟資料夾", { icon: "e838" })}${btn("原始碼", { icon: "e8a7" })}${btn("回報問題", { icon: "e939" })}</div>`}`;
 
 const GROUP = [
-  ["作品名稱", "鬼滅之刃", "咒術迴戰", "排球少年"], ["角色名稱", "炭治郎", "芙莉蓮", "五條悟"], ["鋼彈", "阿姆羅", "夏亞", "吉翁"], ["寶可夢", "皮卡丘", "妙蛙種子", "耿鬼"],
+  ["鋼彈", "阿姆羅", "夏亞", "吉翁"], ["寶可夢", "皮卡丘", "妙蛙種子", "耿鬼"],
   ["薩爾達傳說", "林克", "薩爾達公主", "曠野之息"], ["航海王", "魯夫", "香吉士", "騙人布"], ["魔獸", "阿薩斯", "巴納札爾", "索爾"], ["閃電十一人", "魔神的右手", "黃金神掌", "閃電日本"],
   ["光之美少女", "美墨渚", "夏木玲", "心戀天使"], ["英雄聯盟", "犽宿", "吉茵珂絲", "提摩"], ["原神、崩壞", "雷電將軍", "納西妲", "三月七"], ["星光樂園", "妮諾", "四季歌姬", "夢川唯"],
   ["惡靈古堡", "克里斯", "吉兒", "蕾貝卡"], ["新幹線變形機器人", "暗黑新幹線", "三合體模式", "變革世代"], ["刀劍神域", "桐人", "亞絲娜", "西莉卡"], ["蔚藍檔案", "早瀨優香", "空崎陽奈", "聖園彌香"],
@@ -357,14 +357,14 @@ const GROUP = [
   ["死神", "黑崎一護", "朽木露琪亞", "井上織姬"], ["其他作品", "新世紀福音戰士", "炭治郎", "芙莉蓮"],
 ];
 const kids = (list, on) => `<ul class="kids">${list.map(([name, ...words]) => `<li><div class="tx"><div class="t1">${name}</div><div class="t2">${samples(...words)}</div></div><label class="switch"><input type="checkbox" role="switch" aria-label="${name}" ${on.includes(name) ? "checked" : ""}></label></li>`).join("")}</ul>`;
-const groupPanel = (on) => panel(`<div class="top"><h4>依類型</h4>${btn("全部開啟")}</div>${kids(GROUP.slice(0, 2), on)}<div class="top"><h4>依作品</h4></div>${kids(GROUP.slice(2), on)}
+const groupPanel = (on) => panel(`<div class="top"><h4>依作品</h4>${btn("全部開啟")}</div>${kids(GROUP, on)}
   <p class="t2 overlap">同一個詞可能在好幾個小詞庫裡，關掉其中一個，詞不一定會消失。</p>
-  <dl>${[["詞數", "21,502"], ["版本", "2026-12-25"], ["來源", "Wikidata（CC0 1.0）、中文維基百科（CC BY-SA 4.0）、OpenCC ver.1.4.2（Apache-2.0）"], ["授權", "CC BY-SA 4.0"]].map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join("")}</dl>`);
-const some = '<label class="switch"><span>已開 3 個，共 38 個</span><input type="checkbox" role="switch" checked></label>';
+  <dl>${[["詞數", "21,494"], ["版本", "2026-12-25"], ["來源", "Wikidata（CC0 1.0）、中文維基百科（CC BY-SA 4.0）、OpenCC ver.1.4.2（Apache-2.0）"], ["授權", "CC BY-SA 4.0"]].map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join("")}</dl>`);
+const some = '<label class="switch"><span>已開 3 個，共 36 個</span><input type="checkbox" role="switch" checked></label>';
 const lexicon = (open, extra = "") => `<h1>詞庫</h1>${card("e8a5", "自訂詞", "你自己加的詞", btn("開啟檔案"))}
   <h2>主題詞庫</h2><h3>官方提供</h3>
   ${card("e8f2", "流行語", samples("傻眼", "母湯", "已讀不回", "暈船", "踩雷"), sw(true) + chev(false))}
-  ${card("e7fc", "動漫與遊戲", samples("鬼滅之刃", "炭治郎", "阿姆羅", "皮卡丘", "林克"), some + chev(open), open ? groupPanel(["寶可夢", "航海王", "進擊的巨人"]) : "")}
+  ${card("e7fc", "動漫與遊戲", samples("阿姆羅", "皮卡丘", "林克", "魯夫", "阿薩斯"), some + chev(open), open ? groupPanel(["寶可夢", "航海王", "進擊的巨人"]) : "")}
   ${card("e707", "台灣地名與路名", samples("福興路", "漁港路", "茄苳路", "員集路", "北勢里"), sw(false) + chev(false))}
   <h3>已匯入</h3>
   ${card("e8a5", "我的動漫清單", samples("重雲", "行秋", "長門", "薙切繪里奈", "和泉紗霧"), sw(true) + chev(false))}
@@ -427,7 +427,7 @@ settings("set", "3a", "輸入", "最常改的放最上面。每一列都是現�
 settings("set", "3b", "學習紀錄", "每一列寫著現在優先選什麼、為什麼。最右邊的按鈕忘記那一筆，馬上生效，可以復原。", { page: "學習紀錄" }, learned(false));
 settings("set", "3c", "忘記全部：確認", "唯一不能復原的動作，所以要確認。焦點預設在「取消」。", { page: "學習紀錄", after: forget }, learned(false));
 settings("set", "3d", "詞庫", "每一包直接看得到五個詞。只開了一部分的群組，用文字寫開了幾個。流行語還沒做。", { page: "詞庫", h: 800 }, lexicon(false));
-settings("set", "3o", "詞庫群組　展開", "先依類型，再依作品，每個小詞庫都能單獨開關。版本、來源、授權只寫一次。", { page: "詞庫", h: 2130 }, lexicon(true));
+settings("set", "3o", "詞庫群組　展開", "依作品分，每個小詞庫都能單獨開關。版本、來源、授權只寫一次。", { page: "詞庫", h: 2130 }, lexicon(true));
 settings("set", "3p", "詞庫群組　窄視窗", "小詞庫改成一欄。", { page: "詞庫", w: 520, h: 3320 }, lexicon(true));
 settings("set", "3e", "匯入之後", "選好檔案就匯入完成，沒有中間步驟。底部的提示可以復原。", { page: "詞庫", h: 800, after: toastBar("已匯入 5 個詞") }, lexicon(false));
 settings("set", "3f", "從其他輸入法匯入", "這台電腦上有別的輸入法的詞庫時才出現。按「匯入」就完成，那一列跟著消失。", { page: "詞庫", h: 940 }, lexicon(false, otherImes));

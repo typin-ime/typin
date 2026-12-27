@@ -1019,6 +1019,80 @@ impl Lattice {
         results
     }
 
+    /// 對 `words` 的每一個 `(起點, 終點, 文字)`，經過它、分數最高的整句；網格裡沒有這個詞時是 `None`。
+    ///
+    /// 句首到每個節點的最佳分數 Viterbi 已經算好，這裡只由後往前補上節點到句尾的部分，一次算完
+    /// 所有的詞；詞都在句尾結束時完全不必補。
+    pub(crate) fn best_through(
+        &self,
+        dict: &impl Dictionary,
+        words: &[(usize, usize, &str)],
+    ) -> Vec<Option<Hypothesis>> {
+        let len = self.len();
+        let first_end = words.iter().map(|w| w.1).min().unwrap_or(len);
+        // rest[j][i]：nodes[j][i] 之後到句尾的最佳分數，以及下一個詞 (結尾, 索引)。
+        type Rest = (f64, Option<(usize, usize)>);
+        let mut rest: Vec<Vec<Rest>> = self
+            .nodes
+            .iter()
+            .map(|column| vec![(f64::NEG_INFINITY, None); column.len()])
+            .collect();
+        rest[len].fill((0.0, None));
+        for end in (first_end + 1..=len).rev() {
+            for (i, node) in self.nodes[end].iter().enumerate() {
+                let after = rest[end][i].0;
+                if node.start < first_end || after == f64::NEG_INFINITY {
+                    continue;
+                }
+                for (p, prev) in self.nodes[node.start].iter().enumerate() {
+                    let score = self.step(dict, Some(prev), node, end) + node.penalty + after;
+                    if score > rest[node.start][p].0 {
+                        rest[node.start][p] = (score, Some((end, i)));
+                    }
+                }
+            }
+        }
+        let through = |&(start, end, text): &(usize, usize, &str)| {
+            let column = self.nodes.get(end)?;
+            let score = |i: usize| column[i].best + rest[end][i].0;
+            let at = (0..column.len())
+                .filter(|&i| column[i].start == start && column[i].text == text)
+                .max_by(|&a, &b| score(a).total_cmp(&score(b)))?;
+            if score(at) == f64::NEG_INFINITY {
+                return None;
+            }
+            let mut path = Vec::new();
+            let mut here = Some((end, at));
+            while let Some((e, i)) = here {
+                path.push((e, i));
+                here = self.nodes[e][i].back.map(|b| (self.nodes[e][i].start, b));
+            }
+            path.reverse();
+            let mut next = rest[end][at].1;
+            while let Some((e, i)) = next {
+                path.push((e, i));
+                next = rest[e][i].1;
+            }
+            let nodes = path.iter().map(|&(e, i)| (e, &self.nodes[e][i]));
+            Some(Hypothesis {
+                segments: nodes.clone().map(|(e, n)| self.segment(n, e)).collect(),
+                score: score(at),
+                tolerance_penalty: nodes.map(|(_, n)| n.tolerated).sum(),
+            })
+        };
+        words.iter().map(through).collect()
+    }
+
+    /// 解除和 `[start, end)` 重疊的固定。
+    pub(crate) fn unpin_between(&mut self, dict: &impl Dictionary, start: usize, end: usize) {
+        let pins = self.pins.iter();
+        let overlapping = pins.filter(|p| p.start < end && start < p.end());
+        if let Some(from) = overlapping.map(|p| p.start).min() {
+            self.pins.retain(|p| p.end() <= start || end <= p.start);
+            self.rebuild_from(dict, from);
+        }
+    }
+
     /// 從某個 link 往句尾走，組出整句的各段與容錯扣分總和。
     fn path(&self, links: &[(usize, usize, Option<usize>)], first: usize) -> (Vec<Segment>, f64) {
         let mut segments = Vec::new();

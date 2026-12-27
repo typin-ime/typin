@@ -47,7 +47,9 @@ use std::sync::Arc;
 
 use crate::annotate::{Piece, annotate, is_han};
 use crate::dates::{self, Date};
-use crate::decoder::{Lattice, MAX_WORD_SYLLABLES, Pin, Segment, Unit, Word, phrase_score};
+use crate::decoder::{
+    Hypothesis, Lattice, MAX_WORD_SYLLABLES, Pin, Segment, Unit, Word, phrase_score,
+};
 use crate::dict::Dictionary;
 use crate::emoji::EmojiTable;
 use crate::english::{self, End, Judge, Reading};
@@ -468,6 +470,9 @@ fn respells_rarely(text: &str, best: &str) -> bool {
         .zip(best.chars())
         .any(|pair| RARE_SPELLINGS.contains(&pair))
 }
+
+/// 排候選時，最多替幾個不在網格裡的長詞重算整句。
+const MAX_PINNED_TRIALS: usize = 10;
 
 /// 單獨打一個詞時，首選的分數（log10）比別的詞高出這麼多，模型就不能改掉它。
 const LONE_WORD_CLEAR_LEAD: f32 = 1.5;
@@ -1066,7 +1071,7 @@ impl<D: Dictionary> Composer<D> {
                 // 後面還有標點：游標放在詞的前面，候選才是這個詞。
                 self.cursor = word.start;
             }
-            let mut items = self.candidate_items();
+            let mut items = self.ranked_items();
             let shown = self.written(
                 &word.text,
                 &self.shown_reading()[word.start..word.start + word.syllables],
@@ -1756,7 +1761,7 @@ impl<D: Dictionary> Composer<D> {
         }
         self.refresh();
         if matches!(notice, Notice::Removed(_)) {
-            items = self.candidate_items();
+            items = self.ranked_items();
             self.offer_replacements(&mut items);
         }
         for item in &mut items {
@@ -1844,10 +1849,106 @@ impl<D: Dictionary> Composer<D> {
     fn open_candidates(&mut self) {
         let mut items = self.form_items();
         if items.is_empty() {
-            items = self.candidate_items();
+            items = self.ranked_items();
             self.offer_replacements(&mut items);
         }
         self.picker = words_picker(items, 0, Vec::new());
+    }
+
+    /// 游標處的候選，依使用者最可能要的先後：現在畫面上的詞、選過的詞，再來依整句的分數，不管
+    /// 長短。選了畫面不會變的（「市場」裡的「市」）放在第一頁的最後面：很少會選，但要找得到它的表情。
+    ///
+    /// 打開候選窗多半是因為畫面上的字不對，所以第二個起要是最合這句話的其他寫法。
+    fn ranked_items(&self) -> Vec<Candidate> {
+        let mut items = self.candidate_items();
+        let spelled = self.spelled_segments();
+        let on_screen = |c: &Candidate| {
+            slice_segments_text(&spelled, c.start, c.start + c.syllables)
+                .is_some_and(|text| text == self.shown_candidate(c))
+        };
+        // 畫面上的那一段；游標在一段中間時沒有整段的候選，取最長的。
+        let mut at = 0;
+        let spans: HashSet<(usize, usize)> = self
+            .segments
+            .iter()
+            .map(|s| {
+                at += s.syllables;
+                (at - s.syllables, s.syllables)
+            })
+            .collect();
+        let shown = items
+            .iter()
+            .position(|c| spans.contains(&(c.start, c.syllables)) && on_screen(c))
+            .or_else(|| items.iter().position(&on_screen));
+        let shown = shown.map(|at| items.remove(at));
+        let (same, others): (Vec<_>, Vec<_>) = items.into_iter().partition(&on_screen);
+        let mut others = self.by_sentence(others, shown.as_ref());
+        let room = (PAGE_SIZE - 1).saturating_sub(same.len()).min(others.len());
+        let next_page = others.split_off(room);
+        let first_page = shown.into_iter().chain(others).chain(same);
+        first_page.chain(next_page).collect()
+    }
+
+    /// 依經過每個候選的整句分數排，前幾名再請重排器排。選過的詞一律在前。
+    fn by_sentence(&self, items: Vec<Candidate>, shown: Option<&Candidate>) -> Vec<Candidate> {
+        let dict = LayeredDict::stacked(&self.dict, self.layers());
+        let mut lattice = Cow::Borrowed(&self.lattice);
+        if let Some(c) = shown {
+            // 畫面上的詞已經固定時（例如重新轉換），其他寫法不在網格裡。
+            if lattice.has_pin(c.start, c.start + c.syllables) {
+                let lattice = lattice.to_mut();
+                lattice.unpin_between(&dict, c.start, c.start + c.syllables);
+            }
+        }
+        let words: Vec<_> = items
+            .iter()
+            .map(|c| (c.start, c.start + c.syllables, c.text.as_str()))
+            .collect();
+        let mut trials = MAX_PINNED_TRIALS;
+        let mut ranked: Vec<(usize, Hypothesis)> = Vec::new();
+        for (i, through) in lattice.best_through(&dict, &words).into_iter().enumerate() {
+            let c = &items[i];
+            let through = through.or_else(|| {
+                // 長詞跨過另一個固定的詞時不在網格裡，固定住它再算。
+                if c.syllables < 2 || trials == 0 {
+                    return None;
+                }
+                trials -= 1;
+                let mut trial = lattice.clone().into_owned();
+                let pinned = trial.pin(&dict, c.start, c.syllables, &c.text);
+                pinned.then(|| trial.n_best(&dict, 1).pop()).flatten()
+            });
+            ranked.extend(through.map(|h| (i, h)));
+        }
+        ranked.sort_by(|(_, a), (_, b)| b.score.total_cmp(&a.score));
+
+        let n = self.reranker.n_best();
+        if n > 1 && ranked.len() > 1 {
+            let mut rest = ranked.split_off(n.min(ranked.len()));
+            let top: Vec<Hypothesis> = ranked.iter().map(|(_, h)| h.clone()).collect();
+            if let Some(order) = self.reranker.order(&self.surrounding, &top) {
+                let mut left: Vec<Option<_>> = ranked.into_iter().map(Some).collect();
+                let mut sorted: Vec<_> = order
+                    .into_iter()
+                    .filter_map(|i| left.get_mut(i)?.take())
+                    .collect();
+                sorted.extend(left.into_iter().flatten());
+                ranked = sorted;
+            }
+            ranked.append(&mut rest);
+        }
+
+        let mut place = vec![usize::MAX; items.len()];
+        for (rank, (i, _)) in ranked.iter().enumerate() {
+            place[*i] = rank;
+        }
+        let mut items: Vec<_> = items.into_iter().zip(place).collect();
+        // 穩定排序：沒有分數的罕用字維持原本的順序。
+        items.sort_by(|(a, x), (b, y)| {
+            let favor = |c: &Candidate| dict.favor(&c.reading, &c.text);
+            favor(b).total_cmp(&favor(a)).then(x.cmp(y))
+        });
+        items.into_iter().map(|(c, _)| c).collect()
     }
 
     /// 游標處是重新轉換的數字或日期時，它的各種寫法：現在的排第一個，再來是原樣。不是時是空的。
@@ -3135,8 +3236,8 @@ mod tests {
         press(&mut c, "g4t;3");
         c.key(Key::Home);
         c.key(Key::Down);
-        // 候選第一個是「是」。
-        assert_eq!(preedit(&c.key(Key::Char('1'))).text(), "是場");
+        // 候選第一個是畫面上的「市」，第二個是「是」。
+        assert_eq!(preedit(&c.key(Key::Char('2'))).text(), "是場");
     }
 
     #[test]
@@ -4157,6 +4258,71 @@ mod tests {
         assert!(list.items.iter().all(|x| x.start == 0));
     }
 
+    /// 「市場」的候選：畫面上的「市」，再來是接「場」時最合適的，不是單獨最常見的。
+    #[test]
+    fn candidates_after_the_shown_one_follow_the_sentence() {
+        let mut b = DictBuilder::new();
+        let p = Variant::Primary;
+        for (text, score) in [("是", -1.5), ("市", -3.5), ("試", -3.6), ("事", -2.0)] {
+            b.add_phrase(text, &syl("ㄕˋ"), score, p);
+        }
+        b.add_phrase("場", &syl("ㄔㄤˇ"), -3.0, p);
+        b.add_phrase("視場", &syl("ㄕˋ ㄔㄤˇ"), -6.0, p);
+        b.add_bigram("市", "場", -0.2);
+        b.add_bigram("試", "場", -0.6);
+        let bytes = b.build();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "g4t;3");
+        c.key(Key::Home);
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list), ["市", "試", "是", "視場", "事"]);
+        // 選了之後再打開，排第一的是剛選的，其他的照樣找得到。
+        c.key(Key::Char('2'));
+        c.key(Key::Home);
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(texts(&list), ["試", "市", "是", "視場", "事"]);
+    }
+
+    /// 長詞也照分數排，不一定在前；選了畫面不會變的排在第一頁最後。
+    #[test]
+    fn a_long_word_is_listed_by_how_well_it_fits() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        press(&mut c, "su3cl3");
+        c.key(Key::Home);
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(list.items[0].text, "你好");
+        assert_eq!(list.items.last().unwrap().text, "你");
+    }
+
+    #[test]
+    fn the_reranker_orders_the_candidates_after_the_shown_one() {
+        let bytes = dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap())
+            .with_reranker(Arc::new(OrderingReranker));
+        press(&mut c, "g4");
+        let list = candidates(&c.key(Key::Down)).unwrap().clone();
+        assert_eq!(&texts(&list)[..4], ["是", "世", "事", "市"]);
+    }
+
+    /// 只認得候選窗的重排器：前三名倒過來，其他不提。
+    #[derive(Debug)]
+    struct OrderingReranker;
+
+    impl Reranker for OrderingReranker {
+        fn n_best(&self) -> usize {
+            10
+        }
+
+        fn rerank(&self, _: &str, _: &[crate::decoder::Hypothesis]) -> Option<usize> {
+            None
+        }
+
+        fn order(&self, _: &str, _: &[crate::decoder::Hypothesis]) -> Option<Vec<usize>> {
+            Some(vec![2, 1, 0])
+        }
+    }
+
     #[test]
     fn same_length_candidates_are_ordered_by_score() {
         let bytes = dict_bytes();
@@ -4174,8 +4340,8 @@ mod tests {
         assert_eq!(preedit(&press(&mut c, "g4t;3")).text(), "市場");
         c.key(Key::Home);
         c.key(Key::Down);
-        // 數字鍵 1 選「是」：固定在第一段，即使「市場」的 bigram 較強也不會被改回去。
-        let effects = c.key(Key::Char('1'));
+        // 數字鍵 2 選「是」：固定在第一段，即使「市場」的 bigram 較強也不會被改回去。
+        let effects = c.key(Key::Char('2'));
         assert!(candidates(&effects).is_none());
         assert!(effects.contains(&Effect::HideCandidates));
         let p = preedit(&effects).clone();
@@ -4334,7 +4500,7 @@ mod tests {
         press(&mut c, "g4t;3");
         c.key(Key::Home);
         c.key(Key::Down);
-        c.key(Key::Char('1'));
+        c.key(Key::Char('2'));
         for _ in 0..5 {
             assert!(preedit(&c.key(Key::Tab)).text().starts_with('是'));
         }
@@ -5621,11 +5787,11 @@ mod tests {
         let user = Arc::new(crate::user_dict::MemoryUserDict::new());
         let mut c =
             omitted_tone_composer(&bytes).with_user_dict(Arc::clone(&user) as Arc<dyn UserDict>);
-        // 照打的 ㄆㄟˇ 沒有字：注音本身是最後一個候選，選了就固定。
+        // 照打的 ㄆㄟˇ 沒有字：注音本身也是候選，選了就固定。「北」已經在畫面上，排最後。
         press(&mut c, "w96qo3");
         let list = candidates(&c.key(Key::Down)).unwrap().clone();
-        assert_eq!(texts(&list), ["台北", "北", "ㄆㄟˇ"]);
-        let picked = c.key(Key::Char('3'));
+        assert_eq!(texts(&list), ["台北", "ㄆㄟˇ", "北"]);
+        let picked = c.key(Key::Char('2'));
         assert_eq!(preedit(&picked).text(), "台ㄆㄟˇ");
         c.reset();
         // 照打的 ㄅㄟ 有字：和換成鄰鍵的讀音一起列。
@@ -5906,7 +6072,7 @@ mod tests {
     fn a_chosen_character_is_only_preferred_where_it_was_chosen() {
         let bytes = user_dict_fixture_bytes();
         let (mut c, _) = learning_composer(&bytes);
-        // 「你」之後選「市」兩次；單獨打 ㄕˋ 或接在別的字之後仍是「是」，但候選窗把選過的字排前面。
+        // 「你」之後選「市」兩次；單獨打 ㄕˋ 或接在別的字之後仍是「是」，但候選窗把選過的字排在畫面上的字後面。
         pick(&mut c, "su3g4", '2');
         assert_eq!(c.key(Key::Enter)[0], Effect::Commit("你市".into()));
         assert_eq!(
@@ -5914,13 +6080,13 @@ mod tests {
             "你是",
             "once is not enough after 你"
         );
-        pick(&mut c, "su3g4", '1'); // 選過的已經排到候選第一個
+        pick(&mut c, "su3g4", '2');
         assert_eq!(c.key(Key::Enter)[0], Effect::Commit("你市".into()));
         assert_eq!(type_text(&mut c, "su3g4"), "你市");
         assert_eq!(type_text(&mut c, "cl3g4"), "好是");
         assert_eq!(preedit(&press(&mut c, "g4")).text(), "是");
         let list = candidates(&c.key(Key::Down)).unwrap().clone();
-        assert_eq!(texts(&list), ["市", "是"]);
+        assert_eq!(texts(&list), ["是", "市"]);
     }
 
     /// 「溫水佳樹」：詞庫裡沒有「佳樹」，單字的加分又贏不了「家數」。
@@ -5969,7 +6135,7 @@ mod tests {
         assert_eq!(preedit(&press(&mut c, "ji3ru8 gj4")).text(), "我家數");
         c.key(Key::Home);
         c.key(Key::Right);
-        assert_eq!(texts(candidates(&c.key(Key::Down)).unwrap())[0], "佳樹");
+        assert_eq!(texts(candidates(&c.key(Key::Down)).unwrap())[1], "佳樹");
         c.reset();
         // 不用之後就忘掉，詞也跟著消失。
         user.pass_days(365);
@@ -6049,7 +6215,7 @@ mod tests {
             // 選了又改選回來。
             |c| {
                 c.key(Key::Down);
-                c.key(Key::Char('1'));
+                c.key(Key::Char('2'));
                 c.key(Key::Enter);
             },
         ];
@@ -6073,7 +6239,7 @@ mod tests {
         assert!(user.learned().is_empty());
 
         // 在「你」之後選了三次「坂本」，別的地方也跟著優先。
-        for n in ['2', '1', '1'] {
+        for n in ['2', '2', '1'] {
             assert_eq!(type_text(&mut c, "1031p3"), "版本");
             pick(&mut c, "su31031p3", n);
             assert_eq!(c.key(Key::Enter)[0], Effect::Commit("你坂本".into()));
@@ -6118,7 +6284,7 @@ mod tests {
         let bytes = b.build();
         let (mut c, _) = learning_composer(&bytes);
         assert_eq!(type_text(&mut c, "m3gjo3"), "與水");
-        pick(&mut c, "m3gjo3", '1');
+        pick(&mut c, "m3gjo3", '2');
         assert_eq!(c.key(Key::Enter)[0], Effect::Commit("雨水".into()));
         assert_eq!(type_text(&mut c, "m3gjo3"), "雨水");
     }
@@ -6128,13 +6294,13 @@ mod tests {
         let bytes = user_dict_fixture_bytes();
         let (mut c, _) = learning_composer(&bytes);
         assert_eq!(type_text(&mut c, "vup dj4up "), "心庫因");
-        for n in ['2', '1'] {
+        for _ in 0..2 {
             for keys in ["vup ", "dj4", "up "] {
                 for ch in keys.chars() {
                     c.key(if ch == ' ' { Key::Space } else { Key::Char(ch) });
                 }
                 c.key(Key::Down);
-                c.key(Key::Char(n));
+                c.key(Key::Char('2'));
             }
             assert_eq!(c.key(Key::Enter)[0], Effect::Commit("欣酷音".into()));
         }
@@ -6323,7 +6489,6 @@ mod tests {
         pick(&mut c, "1031p3", '2');
         c.key(Key::Home);
         c.key(Key::Down);
-        c.key(Key::Right);
         let eff = c.key(shift_delete());
         assert_eq!(notice(&eff), Some(&Notice::RejectedHere("坂本".into())));
         assert_eq!(preedit(&eff).text(), "版本");
@@ -6460,8 +6625,8 @@ mod tests {
         let fake = FakeReranker::picking("");
         let (c, _) = learning_composer(&bytes);
         let mut c = c.with_reranker(fake.clone());
-        for n in ['2', '1'] {
-            pick(&mut c, "su3g4", n);
+        for _ in 0..2 {
+            pick(&mut c, "su3g4", '2');
             c.key(Key::Enter);
         }
         let calls = fake.seen.lock().unwrap().len();

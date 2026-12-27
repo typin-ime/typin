@@ -24,6 +24,12 @@ pub trait Reranker: fmt::Debug + Send + Sync {
     /// 按鍵暫時留在記憶體，不得寫入檔案或紀錄（GLOSSARY「周邊文字」、ADR 0007）。
     /// `candidates` 至少兩句，依 n-gram 分數由高到低，第一句就是 n-gram 首選。
     fn rerank(&self, surrounding: &str, candidates: &[Hypothesis]) -> Option<usize>;
+
+    /// 把 `candidates` 由最合適到最不合適排好，回傳它們的索引；給候選窗用，打開時才問一次。
+    /// `None` 表示維持原本的順序。
+    fn order(&self, _surrounding: &str, _candidates: &[Hypothesis]) -> Option<Vec<usize>> {
+        None
+    }
 }
 
 /// 不重排：首選永遠是 n-gram 首選。

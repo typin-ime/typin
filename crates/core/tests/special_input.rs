@@ -121,7 +121,7 @@ fn backtick_finds_emoji_and_kaomoji_for_the_word_and_replaces_it() {
     press(&mut c, &format!("{HAO}{HAO}{XIAO}"));
     let words = c.key(Key::Down);
     // 一般候選裡沒有表情（D11）。
-    assert_eq!(texts(list(&words)), ["好笑", "笑", "校", "效"]);
+    assert_eq!(texts(list(&words)), ["好笑", "校", "效", "笑"]);
 
     // 選「好笑」時找「好笑」；移到「笑」再按，找的是「笑」。
     let effects = c.key(Key::Char('`'));
@@ -132,7 +132,9 @@ fn backtick_finds_emoji_and_kaomoji_for_the_word_and_replaces_it() {
         }
     );
     c.key(Key::Esc);
-    c.key(Key::Right);
+    for _ in 0..3 {
+        c.key(Key::Right);
+    }
     let effects = c.key(Key::Char('`'));
     let found = list(&effects);
     assert_eq!(

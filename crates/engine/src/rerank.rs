@@ -29,6 +29,12 @@ enum Job {
         candidates: Vec<Candidate>,
         reply: SyncSender<Option<usize>>,
     },
+    Order {
+        id: u64,
+        surrounding: String,
+        candidates: Vec<Candidate>,
+        reply: SyncSender<Option<Vec<usize>>>,
+    },
 }
 
 #[derive(Default)]
@@ -98,12 +104,27 @@ impl BackgroundReranker {
             budget,
         }
     }
+
+    /// 排一件事進去，最多等它 [`BUDGET`]；沒等到就記下來，算完之前不再排新的。
+    fn ask<T>(&self, job: impl FnOnce(u64, SyncSender<Option<T>>) -> Job) -> Option<T> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.jobs.send(job(id, reply)).ok()?;
+        match answer.recv_timeout(self.budget) {
+            Ok(answer) => answer,
+            Err(_) => {
+                self.progress.given_up.fetch_max(id, Ordering::AcqRel);
+                None
+            }
+        }
+    }
 }
 
 /// 專用 thread 上做的事；測試換成假的。
 trait Rank: 'static {
     fn prepare(&mut self, surrounding: &str);
     fn pick(&mut self, surrounding: &str, candidates: &[Candidate]) -> Option<usize>;
+    fn order(&mut self, surrounding: &str, candidates: &[Candidate]) -> Option<Vec<usize>>;
     /// 回覆之後補算 `pick` 跳過的候選句。
     fn finish(&mut self);
     fn forget(&mut self);
@@ -116,6 +137,10 @@ impl Rank for Ranker {
 
     fn pick(&mut self, surrounding: &str, candidates: &[Candidate]) -> Option<usize> {
         Ranker::pick(self, surrounding, candidates)
+    }
+
+    fn order(&mut self, surrounding: &str, candidates: &[Candidate]) -> Option<Vec<usize>> {
+        Ranker::order(self, surrounding, candidates)
     }
 
     fn finish(&mut self) {
@@ -161,6 +186,16 @@ fn work(mut ranker: impl Rank, inbox: &Receiver<Job>, progress: &Progress) {
                 let _ = reply.try_send(choice);
                 ranker.finish();
             }
+            Job::Order {
+                id,
+                surrounding,
+                candidates,
+                reply,
+            } => {
+                let order = ranker.order(&surrounding, &candidates);
+                progress.done.fetch_max(id, Ordering::AcqRel);
+                let _ = reply.try_send(order);
+            }
         }
     }
 }
@@ -187,23 +222,21 @@ impl Reranker for BackgroundReranker {
     }
 
     fn rerank(&self, surrounding: &str, candidates: &[Hypothesis]) -> Option<usize> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (reply, answer) = mpsc::sync_channel(1);
-        self.jobs
-            .send(Job::Rank {
-                id,
-                surrounding: surrounding.to_owned(),
-                candidates: candidates.iter().map(Candidate::from).collect(),
-                reply,
-            })
-            .ok()?;
-        match answer.recv_timeout(self.budget) {
-            Ok(choice) => choice,
-            Err(_) => {
-                self.progress.given_up.fetch_max(id, Ordering::AcqRel);
-                None
-            }
-        }
+        self.ask(|id, reply| Job::Rank {
+            id,
+            surrounding: surrounding.to_owned(),
+            candidates: candidates.iter().map(Candidate::from).collect(),
+            reply,
+        })
+    }
+
+    fn order(&self, surrounding: &str, candidates: &[Hypothesis]) -> Option<Vec<usize>> {
+        self.ask(|id, reply| Job::Order {
+            id,
+            surrounding: surrounding.to_owned(),
+            candidates: candidates.iter().map(Candidate::from).collect(),
+            reply,
+        })
     }
 }
 
@@ -238,6 +271,10 @@ impl Reranker for Replaceable {
     fn rerank(&self, surrounding: &str, candidates: &[Hypothesis]) -> Option<usize> {
         self.now().rerank(surrounding, candidates)
     }
+
+    fn order(&self, surrounding: &str, candidates: &[Hypothesis]) -> Option<Vec<usize>> {
+        self.now().order(surrounding, candidates)
+    }
 }
 
 #[cfg(test)]
@@ -264,6 +301,15 @@ mod tests {
             self.gate.recv().expect("測試要它當掉");
             self.log.lock().unwrap().push(format!("pick {surrounding}"));
             Some(1)
+        }
+
+        fn order(&mut self, surrounding: &str, _: &[Candidate]) -> Option<Vec<usize>> {
+            self.gate.recv().expect("測試要它當掉");
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("order {surrounding}"));
+            Some(vec![1, 0])
         }
 
         fn finish(&mut self) {
@@ -307,6 +353,23 @@ mod tests {
             *log.lock().unwrap(),
             ["prepare 前文", "pick 前文", "finish"]
         );
+    }
+
+    #[test]
+    fn orders_the_candidates_of_the_window() {
+        let (r, open, _) = fake(LONG);
+        open.send(()).unwrap();
+        let r = Replaceable::new(Arc::new(r));
+        assert_eq!(r.order("前文", &[]), Some(vec![1, 0]));
+    }
+
+    #[test]
+    fn a_slow_order_falls_back_and_later_keys_do_not_wait() {
+        let (r, open, _) = fake(SHORT);
+        assert_eq!(r.order("", &[]), None);
+        assert_eq!(r.n_best(), 0);
+        open.send(()).unwrap();
+        wait_until(|| r.n_best() == N_BEST);
     }
 
     #[test]

@@ -66,9 +66,10 @@ fn candidates_travel_over_the_pipe() {
     let Some(Effect::Candidates(list)) = effects.last() else {
         panic!("{effects:?}")
     };
-    assert_eq!(list.items[0].text, "是");
+    assert_eq!(list.items[0].text, "市");
+    assert_eq!(list.items[1].text, "是");
     assert_eq!(list.page_size, 10);
-    let effects = key(&mut c, Key::Char('1'));
+    let effects = key(&mut c, Key::Char('2'));
     assert!(effects.contains(&Effect::HideCandidates));
     assert_eq!(type_sentence(&mut c, ""), "是場");
     drop(engine);

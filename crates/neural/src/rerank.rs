@@ -24,6 +24,10 @@ const TOLERANCE_WEIGHT: f64 = 1.2;
 /// 這個上限讓每次重排在 i5-13600KF 上不超過約 2 ms；超過的候選句在回覆之後再補算。
 pub const MAX_NEW_CHARS: usize = 20;
 
+/// 打開候選窗時排候選最多新算幾個字，約 3 ms：句子中間換一個字，後面的都要重算。
+/// 40 和 400 的結果幾乎一樣（docs/experiments/2026-12-27-candidate-order.md）。
+pub const MAX_ORDER_CHARS: usize = 40;
+
 /// 留給候選句的位置數；組字區最長 [`ime_core::composer::MAX_SYLLABLES`] 個音節，另留餘裕。
 const RESERVE: usize = 48;
 const _: () = assert!(RESERVE > ime_core::composer::MAX_SYLLABLES);
@@ -34,6 +38,16 @@ pub struct Candidate {
     pub text: String,
     pub ngram: f64,
     pub tolerance_penalty: f64,
+}
+
+impl Candidate {
+    /// 模型的對數機率 `logp` 加上 n-gram 之後的總分。
+    fn total(&self, logp: f32) -> f64 {
+        // ngram 已含 tolerance_penalty，補齊差額使容錯扣分總權重為 TOLERANCE_WEIGHT。
+        f64::from(logp)
+            + NGRAM_WEIGHT * std::f64::consts::LN_10 * self.ngram
+            + (TOLERANCE_WEIGHT - NGRAM_WEIGHT) * std::f64::consts::LN_10 * self.tolerance_penalty
+    }
 }
 
 impl From<&Hypothesis> for Candidate {
@@ -91,16 +105,37 @@ impl Ranker {
                 Scored::TooLong => return None,
                 Scored::Deferred => continue,
             };
-            // c.ngram 已含 c.tolerance_penalty，補齊差額使容錯扣分總權重為 TOLERANCE_WEIGHT。
-            let total = f64::from(logp)
-                + NGRAM_WEIGHT * std::f64::consts::LN_10 * c.ngram
-                + (TOLERANCE_WEIGHT - NGRAM_WEIGHT) * std::f64::consts::LN_10 * c.tolerance_penalty;
+            let total = c.total(logp);
             // 同分時留前面的，也就是 n-gram 分數較高的。
             if best.is_none_or(|(_, b)| total > b) {
                 best = Some((i, total));
             }
         }
         best.map(|(i, _)| i)
+    }
+
+    /// 把 `candidates` 由最合適到最不合適排好，回傳它們的索引；有任何一句太長時不表示意見。
+    ///
+    /// 打開候選窗才用，可以比每個按鍵都要做的 [`Ranker::pick`] 多算一點：最多新算
+    /// [`MAX_ORDER_CHARS`] 個字。沒算到的照原本的順序排在後面。
+    pub fn order(&mut self, surrounding: &str, candidates: &[Candidate]) -> Option<Vec<usize>> {
+        let texts: Vec<&str> = candidates.iter().map(|c| c.text.as_str()).collect();
+        let model = Arc::clone(&self.model);
+        let scores = self
+            .cache_for(surrounding)
+            .score_within(&model, &texts, MAX_ORDER_CHARS);
+        let mut scored = Vec::new();
+        let mut deferred = Vec::new();
+        for (i, (score, c)) in scores.iter().zip(candidates).enumerate() {
+            match *score {
+                Scored::Logp(logp) => scored.push((i, c.total(logp))),
+                Scored::Deferred => deferred.push(i),
+                Scored::TooLong => return None,
+            }
+        }
+        // 穩定排序：同分時維持 n-gram 的順序。
+        scored.sort_by(|(_, a), (_, b)| b.total_cmp(a));
+        Some(scored.into_iter().map(|(i, _)| i).chain(deferred).collect())
     }
 
     /// 補算上一次 [`Ranker::pick`] 跳過的候選句，下一次重排就吃得到。在回覆之後、
@@ -160,6 +195,11 @@ impl Reranker for BlockingReranker {
         let choice = ranker.pick(surrounding, &candidates);
         ranker.finish();
         choice
+    }
+
+    fn order(&self, surrounding: &str, candidates: &[Hypothesis]) -> Option<Vec<usize>> {
+        let candidates: Vec<Candidate> = candidates.iter().map(Candidate::from).collect();
+        self.0.lock().ok()?.order(surrounding, &candidates)
     }
 }
 

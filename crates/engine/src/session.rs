@@ -3,10 +3,11 @@
 //! 這裡不碰 pipe，只把 [`Request`] 變成 [`Response`]，讓協定邏輯可以直接測試。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use ime_core::{Composer, Dictionary, Reranker, SymbolTable, UserDict, UserDictData};
+use ime_core::{
+    Composer, Dictionary, EmojiTable, NoopReranker, Reranker, SymbolTable, UserDict, UserDictData,
+};
 use ime_learn::PackStore;
 use ime_protocol::{self as proto, ContextId, Request, Response, VERSION};
 
@@ -21,30 +22,33 @@ pub enum Flow {
     Close,
 }
 
-/// 基礎詞庫與跟著它的符號表。
+/// 一起更新的資料：基礎詞庫、符號表、表情與模型。同一句從頭到尾用同一份。
 #[derive(Clone)]
 pub struct Base<D> {
     pub dict: D,
     pub symbols: Arc<SymbolTable>,
+    pub emoji: Arc<EmojiTable>,
+    pub reranker: Arc<dyn Reranker>,
 }
 
-/// 更新程序有沒有下載新的基礎詞庫；沒有就是 `None`。
+/// 更新程序有沒有下載新的資料；沒有就是 `None`。
 type Newer<D> = Box<dyn Fn() -> Option<Base<D>> + Send + Sync>;
 
-/// 所有連線共用的基礎詞庫與主題詞庫。
+/// 所有連線共用的 [`Base`] 與主題詞庫。
 ///
-/// [`reload`](Self::reload) 在收到請求的那條連線上讀檔，打字的連線只比較一個編號，
+/// [`reload`](Self::reload) 在收到請求的那條連線上讀檔，讀完才上鎖換掉，
 /// 所以重新載入大的詞庫也不會卡住按鍵。
 pub struct Lexicon<D> {
     store: PackStore,
     newer: Newer<D>,
     /// 一次只重新載入一次，較舊的結果才不會蓋掉較新的。
     reloading: Mutex<()>,
-    generation: AtomicU64,
     loaded: RwLock<Loaded<D>>,
 }
 
 struct Loaded<D> {
+    /// 第幾次載入。
+    generation: u64,
     base: Base<D>,
     /// `base` 是第幾次載入時換的。
     base_since: u64,
@@ -57,8 +61,8 @@ impl<D: Dictionary + Copy> Lexicon<D> {
             store,
             newer,
             reloading: Mutex::default(),
-            generation: AtomicU64::new(0),
             loaded: RwLock::new(Loaded {
+                generation: 0,
                 base,
                 base_since: 0,
                 packs: Vec::new(),
@@ -72,30 +76,55 @@ impl<D: Dictionary + Copy> Lexicon<D> {
         let packs = self.store.enabled();
         // 檔案都讀完才上鎖：這時別的連線可能正要拿來打字。
         let mut loaded = self.loaded.write().expect("lexicon lock");
-        let generation = self.generation.load(Ordering::Acquire) + 1;
+        loaded.generation += 1;
         if let Some(base) = base {
             loaded.base = base;
-            loaded.base_since = generation;
+            loaded.base_since = loaded.generation;
         }
         loaded.packs = packs;
-        self.generation.store(generation, Ordering::Release);
-    }
-
-    fn base(&self) -> Base<D> {
-        self.loaded.read().expect("lexicon lock").base.clone()
     }
 }
 
 /// 一個輸入情境，以及它用的是第幾次載入的詞庫。
 struct Context<D> {
     composer: Composer<D>,
+    emoji: Arc<EmojiTable>,
     generation: u64,
 }
 
-impl<D: Dictionary> Context<D> {
+impl<D: Dictionary + Copy> Context<D> {
+    /// 處理可能開始組字的請求之前呼叫：還沒開始組字時，換上現在的資料與字形偏好。
+    fn before(&mut self, lexicon: &Lexicon<D>, special: &SpecialInput) {
+        if !self.composer.is_empty() {
+            return;
+        }
+        let loaded = lexicon.loaded.read().expect("lexicon lock");
+        if self.generation != loaded.generation {
+            if loaded.base_since > self.generation {
+                self.composer
+                    .set_base(loaded.base.dict, Arc::clone(&loaded.base.symbols));
+                self.emoji = Arc::clone(&loaded.base.emoji);
+            }
+            self.composer.set_phrase_packs(loaded.packs.clone());
+            self.generation = loaded.generation;
+        }
+        self.composer
+            .set_reranker(Arc::clone(&loaded.base.reranker));
+        drop(loaded);
+        special.apply_glyphs(&mut self.composer);
+    }
+
+    /// 處理完請求之後呼叫：這一句結束了就放掉模型。不然換了新模型之後，
+    /// 每個開著卻沒在打字的程式都會讓舊的留在記憶體。
+    fn after(&mut self) {
+        if self.composer.is_empty() {
+            self.composer.set_reranker(Arc::new(NoopReranker));
+        }
+    }
+
     /// 換上現在的特殊輸入。只在要打開候選窗時呼叫：要讀登錄檔，不必每個鍵都讀。
     fn refresh_special_input(&mut self, special: &SpecialInput) {
-        special.apply(&mut self.composer);
+        special.apply(&mut self.composer, &self.emoji);
     }
 }
 
@@ -103,7 +132,6 @@ pub struct Session<D> {
     /// 每個輸入情境建立時掛上當下的詞庫，重新載入後在下一次開始組字時換上。
     lexicon: Arc<Lexicon<D>>,
     user_dict: Arc<dyn UserDict>,
-    reranker: Arc<dyn Reranker>,
     special: Arc<SpecialInput>,
     greeted: bool,
     contexts: HashMap<ContextId, Context<D>>,
@@ -113,9 +141,8 @@ impl<D: Dictionary + Copy> Session<D> {
     #[cfg(test)]
     pub fn new(dict: D) -> Self {
         Self::with_resources(
-            only_base(dict),
+            only_base(dict, Arc::new(NoopReranker)),
             Arc::new(ime_core::NoopUserDict::default()),
-            Arc::new(ime_core::NoopReranker),
             no_special_input(),
         )
     }
@@ -123,13 +150,11 @@ impl<D: Dictionary + Copy> Session<D> {
     pub fn with_resources(
         lexicon: Arc<Lexicon<D>>,
         user_dict: Arc<dyn UserDict>,
-        reranker: Arc<dyn Reranker>,
         special: Arc<SpecialInput>,
     ) -> Self {
         Self {
             lexicon,
             user_dict,
-            reranker,
             special,
             greeted: false,
             contexts: HashMap::new(),
@@ -158,16 +183,18 @@ impl<D: Dictionary + Copy> Session<D> {
         let resp = match req {
             Request::Hello { .. } => Response::Error("already greeted".into()),
             Request::CreateContext { context } => {
-                let generation = self.lexicon.generation.load(Ordering::Acquire);
-                let Base { dict, symbols } = self.lexicon.base();
-                let mut composer =
-                    Composer::with_resources(dict, symbols, Arc::clone(&self.user_dict))
-                        .with_reranker(Arc::clone(&self.reranker));
+                let (generation, base) = {
+                    let loaded = self.lexicon.loaded.read().expect("lexicon lock");
+                    (loaded.generation, loaded.base.clone())
+                };
+                let user_dict = Arc::clone(&self.user_dict);
+                let mut composer = Composer::with_resources(base.dict, base.symbols, user_dict);
                 composer.set_phrase_packs(self.lexicon.store.enabled());
                 self.contexts.insert(
                     context,
                     Context {
                         composer,
+                        emoji: base.emoji,
                         generation,
                     },
                 );
@@ -180,6 +207,7 @@ impl<D: Dictionary + Copy> Session<D> {
             Request::Reset { context } => match self.contexts.get_mut(&context) {
                 Some(c) => {
                     c.composer.reset();
+                    c.after();
                     Response::Ok
                 }
                 None => unknown(context),
@@ -192,35 +220,22 @@ impl<D: Dictionary + Copy> Session<D> {
             },
             Request::Key { context, event } => match self.contexts.get_mut(&context) {
                 Some(c) => {
-                    let generation = self.lexicon.generation.load(Ordering::Acquire);
-                    if c.generation != generation && c.composer.is_empty() {
-                        let loaded = self.lexicon.loaded.read().expect("lexicon lock");
-                        if loaded.base_since > c.generation {
-                            let Base { dict, symbols } = loaded.base.clone();
-                            c.composer.set_base(dict, symbols);
-                        }
-                        c.composer.set_phrase_packs(loaded.packs.clone());
-                        c.generation = generation;
-                    }
-                    if c.composer.is_empty() {
-                        self.special.apply_glyphs(&mut c.composer);
-                    }
+                    c.before(&self.lexicon, &self.special);
                     if event.key == proto::Key::Down {
                         c.refresh_special_input(&self.special);
                     }
                     let effects = c.composer.key(core_event(event));
+                    c.after();
                     Response::Effects(effects.into_iter().map(wire_effect).collect())
                 }
                 None => unknown(context),
             },
             Request::ModeChanged { context } => match self.contexts.get_mut(&context) {
-                Some(c) => Response::Effects(
-                    c.composer
-                        .mode_changed()
-                        .into_iter()
-                        .map(wire_effect)
-                        .collect(),
-                ),
+                Some(c) => {
+                    let effects = c.composer.mode_changed();
+                    c.after();
+                    Response::Effects(effects.into_iter().map(wire_effect).collect())
+                }
                 None => unknown(context),
             },
             Request::SurroundingText { context, text } => match self.contexts.get_mut(&context) {
@@ -239,15 +254,14 @@ impl<D: Dictionary + Copy> Session<D> {
             } => match self.contexts.get_mut(&context) {
                 Some(c) => {
                     c.composer.set_reading_lookup(lookup);
+                    c.before(&self.lexicon, &self.special);
                     c.refresh_special_input(&self.special);
-                    if c.composer.is_empty() {
-                        self.special.apply_glyphs(&mut c.composer);
-                    }
                     let result = if selected.is_empty() {
                         Ok(c.composer.reconvert(&before))
                     } else {
                         c.composer.reconvert_selection(&before, &selected, &after)
                     };
+                    c.after();
                     match result {
                         Ok(effects) if effects.is_empty() => {
                             Response::CannotReconvert(proto::CannotReconvert::Nothing)
@@ -412,10 +426,12 @@ fn wire_effect(e: ime_core::Effect) -> proto::Effect {
 
 /// 沒有主題詞庫，也不會有更新。
 #[cfg(test)]
-fn only_base<D: Dictionary + Copy>(dict: D) -> Arc<Lexicon<D>> {
+fn only_base<D: Dictionary + Copy>(dict: D, reranker: Arc<dyn Reranker>) -> Arc<Lexicon<D>> {
     let base = Base {
         dict,
         symbols: Arc::default(),
+        emoji: Arc::default(),
+        reranker,
     };
     let no_packs = PackStore::open("no-packs-in-tests");
     Arc::new(Lexicon::new(base, no_packs, Box::new(|| None)))
@@ -425,7 +441,6 @@ fn only_base<D: Dictionary + Copy>(dict: D) -> Arc<Lexicon<D>> {
 #[cfg(test)]
 fn no_special_input() -> Arc<SpecialInput> {
     Arc::new(SpecialInput::new(
-        ime_core::EmojiTable::default(),
         ime_learn::QuickPhraseFile::open("no-quick-phrases-in-tests"),
         ime_learn::GlyphFile::open("no-glyphs-in-tests"),
         Default::default,
@@ -560,9 +575,8 @@ mod tests {
         let bytes = b.build();
         let reranker = Arc::new(RecordingReranker::default());
         let mut s = Session::with_resources(
-            only_base(BaseDict::from_bytes(&bytes).unwrap()),
+            only_base(BaseDict::from_bytes(&bytes).unwrap(), reranker.clone()),
             Arc::new(ime_core::NoopUserDict::default()),
-            reranker.clone(),
             no_special_input(),
         );
         s.handle(Request::Hello { version: VERSION });
@@ -623,5 +637,107 @@ mod tests {
             Response::Ok
         );
         assert!(matches!(s.handle(other).0, Response::Error(_)));
+    }
+
+    /// 永遠挑這個字。
+    #[derive(Debug)]
+    struct Picks(&'static str);
+
+    impl Reranker for Picks {
+        fn n_best(&self) -> usize {
+            5
+        }
+
+        fn rerank(
+            &self,
+            _surrounding: &str,
+            candidates: &[ime_core::decoder::Hypothesis],
+        ) -> Option<usize> {
+            candidates.iter().position(|h| h.text() == self.0)
+        }
+    }
+
+    #[test]
+    fn updated_data_waits_for_the_next_sentence_and_the_old_model_is_released() {
+        let mut b = DictBuilder::new();
+        for (text, score) in [("是", -1.5), ("市", -2.0), ("事", -2.5)] {
+            b.add_phrase(text, &["ㄕˋ".parse().unwrap()], score, Variant::Primary);
+        }
+        let bytes: &'static [u8] = b.build().leak();
+        let base = |model, emoji: &str| Base {
+            dict: BaseDict::from_bytes(bytes).unwrap(),
+            symbols: Arc::default(),
+            emoji: Arc::new(EmojiTable::parse(&format!("{emoji}\t圖\t市 事\n"), "").unwrap()),
+            reranker: Arc::new(Picks(model)),
+        };
+        let first = base("市", "😀");
+        let old_model = Arc::downgrade(&first.reranker);
+        let next = Mutex::new(Some(base("事", "😂")));
+        let special = SpecialInput::new(
+            ime_learn::QuickPhraseFile::open("no-quick-phrases-in-tests"),
+            ime_learn::GlyphFile::open("no-glyphs-in-tests"),
+            || crate::special_input::Switches {
+                emoji: true,
+                ..Default::default()
+            },
+        );
+        let mut s = Session::with_resources(
+            Arc::new(Lexicon::new(
+                first,
+                PackStore::open("no-packs-in-tests"),
+                Box::new(move || next.lock().unwrap().take()),
+            )),
+            Arc::new(ime_core::NoopUserDict::default()),
+            Arc::new(special),
+        );
+        s.handle(Request::Hello { version: VERSION });
+        for context in [1, 2] {
+            s.handle(Request::CreateContext { context });
+        }
+        let press = |s: &mut Session<_>, context, key| {
+            let event = KeyEvent::plain(key);
+            match s.handle(Request::Key { context, event }).0 {
+                Response::Effects(effects) => effects,
+                other => panic!("{other:?}"),
+            }
+        };
+        let type_one = |s: &mut Session<_>, context| {
+            for c in ['g', '4'] {
+                press(s, context, Key::Char(c));
+            }
+            press(s, context, Key::Enter)
+        };
+        // 情境 2 打過字之後閒著。
+        assert_eq!(type_one(&mut s, 2)[0], Effect::Commit("市".into()));
+
+        press(&mut s, 1, Key::Char('g'));
+        assert_eq!(s.handle(Request::Reload).0, Response::Ok);
+        press(&mut s, 1, Key::Char('4'));
+        let shown = |effects: &[Effect], emoji: &str| {
+            effects.iter().any(|e| {
+                matches!(e, Effect::Candidates(list) if list.items.iter().any(|c| c.text == emoji))
+            })
+        };
+        press(&mut s, 1, Key::Down);
+        let opened = press(&mut s, 1, Key::Char('`'));
+        assert!(shown(&opened, "😀") && !shown(&opened, "😂"), "{opened:?}");
+        // 先關表情，再關候選窗。
+        press(&mut s, 1, Key::Esc);
+        press(&mut s, 1, Key::Esc);
+        assert!(old_model.upgrade().is_some(), "這一句還在用");
+        assert_eq!(press(&mut s, 1, Key::Enter)[0], Effect::Commit("市".into()));
+        assert!(old_model.upgrade().is_none(), "閒著的情境不能留著舊模型");
+
+        for c in ['g', '4'] {
+            press(&mut s, 1, Key::Char(c));
+        }
+        press(&mut s, 1, Key::Down);
+        let opened = press(&mut s, 1, Key::Char('`'));
+        assert!(shown(&opened, "😂") && !shown(&opened, "😀"), "{opened:?}");
+        // 先關表情，再關候選窗。
+        press(&mut s, 1, Key::Esc);
+        press(&mut s, 1, Key::Esc);
+        assert_eq!(press(&mut s, 1, Key::Enter)[0], Effect::Commit("事".into()));
+        assert_eq!(type_one(&mut s, 2)[0], Effect::Commit("事".into()));
     }
 }

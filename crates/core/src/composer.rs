@@ -706,6 +706,12 @@ impl<D: Dictionary> Composer<D> {
         self
     }
 
+    /// 換掉重排器。組字區有字時不該呼叫：同一句會前後用不同的模型選字。
+    pub fn set_reranker(&mut self, reranker: Arc<dyn Reranker>) {
+        debug_assert!(self.is_empty());
+        self.reranker = reranker;
+    }
+
     /// 設定游標前已存在的文字，供重排使用。平台殼在開始組字的那個按鍵之前呼叫；
     /// 宿主不提供時給空字串或不呼叫。組字結束就清掉，下一次組字要重新設定。
     pub fn set_surrounding_text(&mut self, text: &str) {

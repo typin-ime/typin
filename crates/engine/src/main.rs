@@ -82,6 +82,8 @@ impl DataSource {
             symbols: Arc::new(load_symbols(
                 &symbols.unwrap_or_else(|| set.path("symbols.txt")),
             )),
+            emoji: Arc::new(special_input::load_emoji(set)),
+            reranker: self.reranker(set),
         })
     }
 
@@ -171,7 +173,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(ime_learn::UserLayer::open(&args.user_dict));
     let options = args.options;
     let special = Arc::new(SpecialInput::new(
-        special_input::load_emoji(&set),
         QuickPhraseFile::open(quick_phrases_path_beside(&args.user_dict)),
         GlyphFile::open(glyphs_path_beside(&args.user_dict)),
         move || Switches {
@@ -181,9 +182,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             today: options.dates().then(special_input::today).flatten(),
         },
     ));
-    let reranker = Arc::new(rerank::Replaceable::new(data.reranker(&set)));
     let lexicon = {
-        let (special, reranker) = (Arc::clone(&special), Arc::clone(&reranker));
         let loaded = Mutex::new(set);
         // 更新程序裝好新資料之後，和主題詞庫一樣用 `Reload` 通知。
         let newer = move || {
@@ -193,10 +192,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return None;
             }
             let base = data.base(&set);
-            if base.is_ok() {
-                special.set_emoji(special_input::load_emoji(&set));
-                reranker.replace(data.reranker(&set));
-            }
             // 讀不懂的也記著，不必每次通知都再讀一遍。
             *loaded = set;
             base.inspect_err(|e| eprintln!("ime-engine: {e}；繼續用原本的資料"))
@@ -215,7 +210,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let session = session::Session::with_resources(
                     Arc::clone(&lexicon),
                     Arc::clone(&user_dict),
-                    Arc::clone(&reranker) as Arc<dyn ime_core::Reranker>,
                     Arc::clone(&special),
                 );
                 std::thread::spawn(move || serve(conn, session, args.trace));

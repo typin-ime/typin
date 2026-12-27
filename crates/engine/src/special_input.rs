@@ -1,6 +1,6 @@
-//! 特殊輸入：所有連線共用的表情資料與快速片語、字形偏好、今天的日期，以及使用者有沒有打開它們。
+//! 特殊輸入：所有連線共用的快速片語、字形偏好、今天的日期，以及使用者有沒有打開它們。
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use ime_core::{Composer, Date, Dictionary, EmojiTable};
 use ime_learn::{DataSet, GlyphFile, QuickPhraseFile};
@@ -16,7 +16,6 @@ pub struct Switches {
 }
 
 pub struct SpecialInput {
-    emoji: RwLock<Arc<EmojiTable>>,
     quick_phrases: QuickPhraseFile,
     glyphs: GlyphFile,
     switches: Box<dyn Fn() -> Switches + Send + Sync>,
@@ -25,31 +24,21 @@ pub struct SpecialInput {
 impl SpecialInput {
     /// `switches` 在每次打開候選窗時讀一次，所以改了設定不必通知引擎。
     pub fn new(
-        emoji: EmojiTable,
         quick_phrases: QuickPhraseFile,
         glyphs: GlyphFile,
         switches: impl Fn() -> Switches + Send + Sync + 'static,
     ) -> Self {
         Self {
-            emoji: RwLock::new(Arc::new(emoji)),
             quick_phrases,
             glyphs,
             switches: Box::new(switches),
         }
     }
 
-    /// 換上更新下載的表情資料。
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn set_emoji(&self, emoji: EmojiTable) {
-        *self.emoji.write().expect("emoji lock") = Arc::new(emoji);
-    }
-
     /// 替 `composer` 換上現在要用的；關閉的換成空的。
-    pub fn apply<D: Dictionary>(&self, composer: &mut Composer<D>) {
+    pub fn apply<D: Dictionary>(&self, composer: &mut Composer<D>, emoji: &Arc<EmojiTable>) {
         let on = (self.switches)();
-        let emoji = on
-            .emoji
-            .then(|| Arc::clone(&self.emoji.read().expect("emoji lock")));
+        let emoji = on.emoji.then(|| Arc::clone(emoji));
         let phrases = on.quick_phrases.then(|| self.quick_phrases.snapshot());
         composer.set_emoji(emoji.unwrap_or_default());
         composer.set_quick_phrases(phrases.unwrap_or_default());

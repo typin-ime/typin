@@ -566,6 +566,17 @@ impl Learned {
         })
     }
 
+    /// 在同樣的前文之後，`word` 是不是比同音詞常選；不看門檻。
+    pub(crate) fn chosen_after(
+        &self,
+        before: Option<&str>,
+        reading: &[Syllable],
+        word: &str,
+    ) -> bool {
+        self.lead(reading, word, |c| c.matches(before))
+            .is_some_and(|(lead, _)| lead > 0.0)
+    }
+
     /// 選字用：`word` 是不是這段讀音最近比較常手動選的，是的話回傳領先多少。
     pub(crate) fn favor(&self, reading: &[Syllable], word: &str) -> f32 {
         let lead = self.lead(reading, word, |c| *c == Context::Anywhere);

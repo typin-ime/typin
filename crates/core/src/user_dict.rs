@@ -437,8 +437,27 @@ impl<'a, D> LayeredDict<'a, D> {
         if (user_layer..user_layer.saturating_add(LAYER_ID_SPAN)).contains(&word.0) {
             return true;
         }
+        self.taught_text(before, &segment.reading, &segment.text)
+    }
+
+    /// 使用者在同樣的前文之後選過這個詞，而且比同音詞常選；次數還不夠加分時也算。
+    pub(crate) fn chosen_after(
+        &self,
+        before: Option<&str>,
+        reading: &[Syllable],
+        text: &str,
+    ) -> bool {
+        self.layers.learned.chosen_after(before, reading, text)
+    }
+
+    /// 學到的偏好在這個前文下會不會替這段文字加分，不管它現在斷成幾個詞。
+    pub(crate) fn taught_text(
+        &self,
+        before: Option<&str>,
+        reading: &[Syllable],
+        text: &str,
+    ) -> bool {
         let learned = &self.layers.learned;
-        let (reading, text) = (segment.reading.as_slice(), segment.text.as_str());
         learned.strength_after(before, reading, text) > 0.0
             || (reading.len() > 1 && learned.strength_anywhere(reading, text) > 0.0)
     }

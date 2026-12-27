@@ -381,16 +381,29 @@ enum Picker {
     },
 }
 
-/// `segments` 中使用者教過的詞：(起始音節, 音節數, 文字)。
+/// `segments` 中使用者教過的詞：(起始音節, 音節數, 文字)。看字，不看斷詞：教過「怡君」時，由「怡」
+/// 「君」兩個單字拼出來的也算。在同樣的前文之後選過的詞也算，不看門檻：門檻管的是要不要加分去改掉
+/// 首選，這裡首選本來就是那個詞。
 fn taught_spans<D: Dictionary>(
     dict: &LayeredDict<'_, D>,
     segments: &[Segment],
 ) -> Vec<(usize, usize, String)> {
     let mut out = Vec::new();
     let (mut start, mut before) = (0, None::<&str>);
-    for s in segments {
-        if dict.taught(before, s) {
+    for (i, s) in segments.iter().enumerate() {
+        if dict.taught(before, s) || dict.chosen_after(before, &s.reading, &s.text) {
             out.push((start, s.syllables, s.text.clone()));
+        }
+        let (mut reading, mut text) = (s.reading.clone(), s.text.clone());
+        for next in &segments[i + 1..] {
+            reading.extend_from_slice(&next.reading);
+            text.push_str(&next.text);
+            if reading.len() > MAX_WORD_SYLLABLES || s.word.is_none() || next.word.is_none() {
+                break;
+            }
+            if dict.taught_text(before, &reading, &text) {
+                out.push((start, reading.len(), text.clone()));
+            }
         }
         start += s.syllables;
         // 和學習時一樣：原樣字元與查不到的注音不當前文。
@@ -5769,6 +5782,54 @@ mod tests {
         for (_, texts) in whole {
             assert!(texts.iter().all(|t| t == "坂本"), "{seen:?}");
         }
+    }
+
+    /// 教過的詞由單字拼出來時也要擋住：「君」常接「說」時，「怡君說」斷成三個單字。
+    #[test]
+    fn the_reranker_never_overrides_a_learned_word_spelled_by_single_characters() {
+        let mut b = DictBuilder::new();
+        let mut add = |text: &str, reading: &str, score: f32| {
+            b.add_phrase(text, &syl(reading), score, Variant::Primary);
+        };
+        add("怡", "ㄧˊ", -1.0);
+        add("宜", "ㄧˊ", -1.5);
+        add("君", "ㄐㄩㄣ", -1.0);
+        add("怡君", "ㄧˊ ㄐㄩㄣ", -6.0);
+        add("說", "ㄕㄨㄛ", -4.0);
+        b.add_bigram("君", "說", -0.1);
+        let bytes = b.build();
+        let (c, user) = learning_composer(&bytes);
+        let mut c = c.with_reranker(FakeReranker::picking("宜君說"));
+        assert_eq!(
+            type_text(&mut c, "u6rmp gji "),
+            "宜君說",
+            "nothing learned yet"
+        );
+        user.learn(&[Observation {
+            reading: syl("ㄧˊ ㄐㄩㄣ"),
+            word: "怡君".into(),
+            before: None,
+            picked: true,
+        }]);
+        press(&mut c, "u6rmp ");
+        let shown = preedit(&press(&mut c, "gji ")).clone();
+        assert_eq!(shown.text(), "怡君說");
+        assert_eq!(shown.segments.len(), 3, "still single characters");
+    }
+
+    #[test]
+    fn the_reranker_never_overrides_a_character_chosen_in_the_same_place() {
+        let bytes = dict_bytes();
+        let (c, user) = learning_composer(&bytes);
+        let mut c = c.with_reranker(FakeReranker::picking("市"));
+        assert_eq!(type_text(&mut c, "g4"), "市");
+        user.learn(&[Observation {
+            reading: syl("ㄕˋ"),
+            word: "是".into(),
+            before: None,
+            picked: true,
+        }]);
+        assert_eq!(type_text(&mut c, "g4"), "是");
     }
 
     #[test]

@@ -106,6 +106,17 @@ cargo run --manifest-path settings/Cargo.toml -p ime-installer -- --rehearse ins
 - 選好的功能與主題詞庫會真的存下來，所以要另外給 `--user-dict` 與 `--options-key`，才不會改到自己的設定。
 - 不給 `--rehearse` 時會說安裝檔不完整：直接用 `cargo` 編譯的裡面沒有包程式檔。
 
+移除的視窗也在這個套件裡：
+
+```powershell
+cargo run --manifest-path settings/Cargo.toml -p ime-installer --bin ime-uninstaller -- --rehearse remove --user-dict target/rehearsal/user_dict.txt --options-key Software\Typin-rehearsal
+```
+
+- `--rehearse remove` 或 `fail`，另外兩個參數一定要給：選「刪除」時，那個使用者詞庫旁邊的檔案與登錄機碼真的會刪掉。
+- 不給參數就是真的移除這台電腦上的 Typin。
+
+這兩個視窗用自己的字型，只有畫面上會出現的字。改了文字後測試會說缺哪些字，照它說的執行 `scripts/subset-installer-font.py`。
+
 要做出真的安裝檔，執行 `pwsh scripts/build-installer.ps1`，成品在 `target/installer`；裡面有什麼、怎麼簽章見[發布程式的新版本](releasing.md)。裝之前先用 `tsf-uninstall.ps1` 移除開發版：兩個註冊的是同一個輸入法，後裝的會蓋掉先裝的。
 
 ## 改畫面

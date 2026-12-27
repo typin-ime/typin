@@ -1,4 +1,4 @@
-//! 用 Windows Installer 安裝程式檔。這個視窗沒有系統管理員權限：需要權限時由 Windows 自己詢問，
+//! 用 Windows Installer 安裝與移除程式檔。這個視窗沒有系統管理員權限：需要權限時由 Windows 自己詢問，
 //! 之後仍然知道是誰在安裝，屬於使用者的那幾步才會寫到對的帳號。
 
 use std::ffi::c_void;
@@ -7,19 +7,36 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 
 use ime_setup::{UPGRADE_CODE, VERSION};
+use tauri::WebviewWindow;
 use windows_sys::Win32::Foundation::{
     ERROR_INSTALL_ALREADY_RUNNING, ERROR_INSTALL_PACKAGE_REJECTED, ERROR_INSTALL_USEREXIT,
-    ERROR_SUCCESS, ERROR_SUCCESS_REBOOT_INITIATED, ERROR_SUCCESS_REBOOT_REQUIRED,
+    ERROR_SUCCESS, ERROR_SUCCESS_REBOOT_INITIATED, ERROR_SUCCESS_REBOOT_REQUIRED, HWND,
 };
 use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
-    INSTALLLOGMODE_PROGRESS, INSTALLUILEVEL_BASIC, INSTALLUILEVEL_NONE, INSTALLUILEVEL_UACONLY,
+    INSTALLLEVEL_DEFAULT, INSTALLLOGMODE_PROGRESS, INSTALLSTATE_ABSENT, INSTALLUILEVEL_BASIC,
+    INSTALLUILEVEL_NOCHANGE, INSTALLUILEVEL_NONE, INSTALLUILEVEL_UACONLY, MsiConfigureProductExW,
     MsiEnumRelatedProductsW, MsiGetProductInfoW, MsiInstallProductW, MsiSetExternalUIW,
     MsiSetInternalUI,
 };
 use windows_sys::core::PCWSTR;
 
-use crate::package::{Package, Stopped};
+use crate::package::{Package, Program, Stopped};
 use crate::payload::Payload;
+
+/// 讓 Windows 詢問權限的視窗跟著 `window` 跳到最前面。沒有說的話，它不知道是使用者正在看的
+/// 視窗要問的，可能只在工作列閃，看起來像卡住了。
+pub fn ask_in_front_of(window: &WebviewWindow) {
+    if let Ok(window) = window.hwnd() {
+        set_owner(window.0);
+    }
+}
+
+/// 設定之後整個程式都有效；回傳原本的。
+fn set_owner(mut window: HWND) -> HWND {
+    // SAFETY: 指標在呼叫期間有效，Windows Installer 會把它換成原本的視窗。
+    unsafe { MsiSetInternalUI(INSTALLUILEVEL_NOCHANGE, &mut window) };
+    window
+}
 
 pub struct Msi {
     pub path: PathBuf,
@@ -36,19 +53,13 @@ impl Package for Msi {
                 "這台電腦已經有比較新的 Typin，不用再裝一次。".into(),
             ));
         }
-        let shared = Shared::default();
-        let code = std::thread::scope(|scope| {
-            // Windows Installer 會一直佔著呼叫它的執行緒，所以進度由這邊看。
-            let installing = scope.spawn(|| run(&self.path, &shared));
-            while !installing.is_finished() {
-                shared.stop.store(stop.load(Relaxed), Relaxed);
-                progress(f64::from(shared.permille.load(Relaxed)) / 1000.0);
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            installing.join().unwrap_or(u32::MAX)
+        let path = wide(&self.path.to_string_lossy());
+        // SAFETY: 字串都以 0 結尾。
+        let code = watch(progress, stop, || unsafe {
+            MsiInstallProductW(path.as_ptr(), wide("").as_ptr())
         });
         match code {
-            ERROR_SUCCESS | ERROR_SUCCESS_REBOOT_REQUIRED | ERROR_SUCCESS_REBOOT_INITIATED => {
+            code if succeeded(code) => {
                 // MSI 已經加過；從使用者自己的工作階段再加一次，正在執行的程式馬上就看得到。
                 let _ = ime_setup::user::add_to_list();
                 progress(1.0);
@@ -60,7 +71,59 @@ impl Package for Msi {
     }
 }
 
-/// 和安裝的執行緒共用的狀態。
+/// 裝在這台電腦上的那一份。
+pub struct Installed;
+
+impl Program for Installed {
+    fn remove(&self, progress: &dyn Fn(f64)) -> Result<(), Stopped> {
+        let Some(product) = product_code() else {
+            return Err(Stopped::Failed("這台電腦上找不到 Typin。".into()));
+        };
+        match watch(progress, &AtomicBool::new(false), || uninstall(&product)) {
+            code if succeeded(code) => {
+                progress(1.0);
+                Ok(())
+            }
+            code => Err(Stopped::Failed(explain(code))),
+        }
+    }
+}
+
+fn uninstall(product: &ProductCode) -> u32 {
+    // SAFETY: 字串都以 0 結尾。
+    unsafe {
+        MsiConfigureProductExW(
+            product.as_ptr(),
+            INSTALLLEVEL_DEFAULT,
+            INSTALLSTATE_ABSENT,
+            wide("REBOOT=ReallySuppress").as_ptr(),
+        )
+    }
+}
+
+fn succeeded(code: u32) -> bool {
+    matches!(
+        code,
+        ERROR_SUCCESS | ERROR_SUCCESS_REBOOT_REQUIRED | ERROR_SUCCESS_REBOOT_INITIATED
+    )
+}
+
+/// 在另一個執行緒執行 `work`，這邊一直回報進度；回傳 Windows Installer 的代碼。
+fn watch(progress: &dyn Fn(f64), stop: &AtomicBool, work: impl FnOnce() -> u32 + Send) -> u32 {
+    let shared = Shared::default();
+    std::thread::scope(|scope| {
+        // Windows Installer 會一直佔著呼叫它的執行緒，所以進度由這邊看。
+        let working = scope.spawn(|| run(work, &shared));
+        while !working.is_finished() {
+            shared.stop.store(stop.load(Relaxed), Relaxed);
+            progress(f64::from(shared.permille.load(Relaxed)) / 1000.0);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        working.join().unwrap_or(u32::MAX)
+    })
+}
+
+/// 和執行 Windows Installer 的執行緒共用的狀態。
 #[derive(Default)]
 struct Shared {
     permille: AtomicU32,
@@ -72,15 +135,14 @@ struct Watch<'a> {
     meter: Meter,
 }
 
-fn run(msi: &std::path::Path, shared: &Shared) -> u32 {
+fn run(work: impl FnOnce() -> u32, shared: &Shared) -> u32 {
     let mut watch = Watch {
         shared,
         meter: Meter::default(),
     };
-    let path = wide(&msi.to_string_lossy());
-    // SAFETY: `watch` 活到安裝結束、handler 拿掉之後；字串都以 0 結尾。
+    // SAFETY: `watch` 活到 `work` 結束、handler 拿掉之後。
     unsafe {
-        // 不要它的畫面，只留詢問權限的那一個。
+        // 不要它的畫面，只留詢問權限的那一個；不給視窗就是維持 `ask_in_front_of` 設定的。
         MsiSetInternalUI(
             INSTALLUILEVEL_NONE | INSTALLUILEVEL_UACONLY,
             std::ptr::null_mut(),
@@ -90,7 +152,7 @@ fn run(msi: &std::path::Path, shared: &Shared) -> u32 {
             INSTALLLOGMODE_PROGRESS as u32,
             (&raw mut watch).cast(),
         );
-        let code = MsiInstallProductW(path.as_ptr(), wide("").as_ptr());
+        let code = work();
         MsiSetExternalUIW(None, 0, std::ptr::null());
         code
     }
@@ -178,7 +240,7 @@ fn explain(code: u32) -> String {
         // 使用者沒有按我們的停止，那就是在 Windows 詢問權限時拒絕了。
         ERROR_INSTALL_USEREXIT => "Windows 詢問時沒有按「是」。".into(),
         ERROR_INSTALL_ALREADY_RUNNING => "另一個程式正在安裝，等它裝好再試一次。".into(),
-        ERROR_INSTALL_PACKAGE_REJECTED => "這台電腦的管理員不允許安裝。".into(),
+        ERROR_INSTALL_PACKAGE_REJECTED => "這台電腦的管理員不允許這麼做。".into(),
         code => format!("Windows 回報錯誤 {code}。"),
     }
 }
@@ -192,23 +254,41 @@ pub fn install_without_window(payload: &Payload) -> bool {
             MsiSetInternalUI(INSTALLUILEVEL_BASIC, std::ptr::null_mut());
             MsiInstallProductW(path.as_ptr(), wide("").as_ptr())
         };
-        matches!(code, ERROR_SUCCESS | ERROR_SUCCESS_REBOOT_REQUIRED)
+        succeeded(code)
     };
     payload.remove();
     done
 }
 
-fn installed_version() -> Option<String> {
+/// 同上，移除時用。
+pub fn remove_without_window() -> bool {
+    product_code().is_some_and(|product| {
+        // SAFETY: 沒有傳入指標指向的資料。
+        unsafe { MsiSetInternalUI(INSTALLUILEVEL_BASIC, std::ptr::null_mut()) };
+        succeeded(uninstall(&product))
+    })
+}
+
+/// 產品代碼固定是 38 個字，加上結尾的 0。
+type ProductCode = [u16; 39];
+
+/// 裝在這台電腦上的那一份；每個版本的代碼都不同。
+fn product_code() -> Option<ProductCode> {
     let mut product = [0u16; 39];
-    // SAFETY: 產品代碼固定是 38 個字加上結尾的 0；版本的緩衝區長度照實給。
+    let upgrade_code = wide(UPGRADE_CODE);
+    // SAFETY: 字串以 0 結尾，緩衝區是規定的長度。
+    let result =
+        unsafe { MsiEnumRelatedProductsW(upgrade_code.as_ptr(), 0, 0, product.as_mut_ptr()) };
+    (result == ERROR_SUCCESS).then_some(product)
+}
+
+fn installed_version() -> Option<String> {
+    let product = product_code()?;
+    let mut version = [0u16; 64];
+    let mut len = version.len() as u32;
+    let name = wide("VersionString");
+    // SAFETY: 字串以 0 結尾；版本的緩衝區長度照實給。
     unsafe {
-        let upgrade_code = wide(UPGRADE_CODE);
-        if MsiEnumRelatedProductsW(upgrade_code.as_ptr(), 0, 0, product.as_mut_ptr()) != 0 {
-            return None;
-        }
-        let mut version = [0u16; 64];
-        let mut len = version.len() as u32;
-        let name = wide("VersionString");
         MsiGetProductInfoW(
             product.as_ptr(),
             name.as_ptr(),
@@ -264,6 +344,22 @@ mod tests {
     }
 
     #[test]
+    fn the_question_keeps_its_owner_until_windows_asks() {
+        let window = 0x1234 as HWND;
+        set_owner(window);
+        let mut seen = std::ptr::null_mut();
+        run(
+            || {
+                seen = set_owner(window);
+                0
+            },
+            &Shared::default(),
+        );
+        set_owner(std::ptr::null_mut());
+        assert_eq!(seen, window);
+    }
+
+    #[test]
     fn versions_compare_by_number() {
         assert!(is_newer("0.10.0", "0.9.0"));
         assert!(!is_newer("0.1.0", "0.1.0"));
@@ -292,5 +388,22 @@ mod tests {
         assert!(moving, "看得到進度：{seen:?}");
         assert_eq!(msi.install(&|_| (), &go), Ok(()), "更新");
         assert!(msi.installed());
+    }
+
+    /// 真的移除，所以平常略過；由 `scripts/test-installer.ps1` 在 CI 執行。
+    #[test]
+    #[ignore = "removes the program"]
+    fn the_window_removes() {
+        assert!(std::env::var_os("CI").is_some(), "只能在 CI 執行");
+        assert!(product_code().is_some());
+        let seen = std::cell::RefCell::new(Vec::new());
+        assert_eq!(
+            Installed.remove(&|value| seen.borrow_mut().push(value)),
+            Ok(())
+        );
+        assert!(product_code().is_none());
+        let seen = seen.into_inner();
+        assert!(seen.is_sorted(), "{seen:?}");
+        assert!(Installed.remove(&|_| ()).is_err(), "已經沒有了");
     }
 }

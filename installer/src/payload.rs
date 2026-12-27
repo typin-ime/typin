@@ -4,7 +4,8 @@ use std::io;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+
+use crate::window::remove_folder;
 
 include!(concat!(env!("OUT_DIR"), "/payload.rs"));
 
@@ -38,7 +39,7 @@ impl Payload {
         self.dir.join("files")
     }
 
-    /// 視窗的 WebView2 放暫存檔的地方；預設在 `%LOCALAPPDATA%`，會一直留在那裡。
+    /// 視窗的 WebView2 放暫存檔的地方。
     pub fn webview(&self) -> PathBuf {
         self.dir.join("webview")
     }
@@ -55,14 +56,8 @@ impl Payload {
         std::fs::remove_file(cab)
     }
 
-    /// WebView2 的程序比視窗晚一點結束，檔案還開著時刪不掉，所以多試幾次。
     pub fn remove(&self) {
-        for _ in 0..30 {
-            if std::fs::remove_dir_all(&self.dir).is_ok() || !self.dir.exists() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        remove_folder(&self.dir);
     }
 }
 

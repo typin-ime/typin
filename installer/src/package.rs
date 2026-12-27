@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
-/// 沒有裝成的原因。不管是哪一種，電腦都已經恢復成安裝前的樣子。
+/// 沒有裝成或移除成的原因。不管是哪一種，電腦都已經恢復成原本的樣子。
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stopped {
     /// 使用者按了停止。
@@ -20,6 +20,12 @@ pub trait Package: Send + Sync {
     fn install(&self, progress: &dyn Fn(f64), stop: &AtomicBool) -> Result<(), Stopped>;
 }
 
+/// 裝在這台電腦上的程式。移除的視窗只認得這個介面。
+pub trait Program: Send + Sync {
+    /// 移除完才回傳；不動使用者的詞和設定。
+    fn remove(&self, progress: &dyn Fn(f64)) -> Result<(), Stopped>;
+}
+
 /// 安裝檔裡沒有程式檔。
 pub struct Missing;
 
@@ -33,7 +39,7 @@ impl Package for Missing {
     }
 }
 
-/// 演練：走過每一步，不裝任何程式檔。看畫面和測試用。
+/// 演練：走過每一步，不裝也不移除任何程式檔。看畫面和測試用。
 pub struct Rehearsal {
     pub installed: bool,
     /// 做到一半失敗。
@@ -59,5 +65,11 @@ impl Package for Rehearsal {
             progress(f64::from(step) / 20.0);
         }
         Ok(())
+    }
+}
+
+impl Program for Rehearsal {
+    fn remove(&self, progress: &dyn Fn(f64)) -> Result<(), Stopped> {
+        self.install(progress, &AtomicBool::new(false))
     }
 }

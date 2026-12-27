@@ -1,4 +1,6 @@
 /* 畫面依 docs/design/mockups/2026-12-installer.html 與 docs/design/brand.md。尺寸用 rem，文字放大時跟著放大。 */
+/* 圓體只在這兩個視窗用；只有畫面上會出現的字，其他的用系統字型（scripts/subset-installer-font.py）。 */
+@font-face { font-family: "Chiron GoRound TC"; src: url("fonts/chiron-goround-tc.woff2") format("woff2"); font-weight: 400 700; font-display: block; }
 :root {
   color-scheme: light dark;
   --ink: #2b2118;
@@ -11,7 +13,6 @@
   --edge: light-dark(#8a8178, #9c9187);
   --knob: light-dark(#6d645b, #c9beb3);
   --row: light-dark(#f6f2ec, #2e2823);
-  --pick: light-dark(#fff6df, #3a3020);
   --track: light-dark(#eee8df, #3a332d);
   --dot: light-dark(#ddd6cd, #544b44);
   /* 主要按鈕、打開的開關與它們上面的字或記號 */
@@ -21,8 +22,8 @@
   --key: light-dark(#ffffff, #332c27);
   --key-edge: light-dark(#cfc8bf, #6a6058);
   --bad: light-dark(#b3261e, #ffb4a9);
-  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", sans-serif;
-  --font-cjk: "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif;
+  --danger: light-dark(#b3261e, #c4372b);
+  --font: "Chiron GoRound TC", "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", sans-serif;
   --font-icon: "Segoe Fluent Icons", "Segoe MDL2 Assets";
   --out: cubic-bezier(.16, 1, .3, 1);
   --spring: cubic-bezier(.2, 1.5, .4, 1);
@@ -36,6 +37,7 @@ body {
 button, input { font: inherit; color: inherit; }
 h1, p { margin: 0; }
 i { font-style: normal; }
+b { font-weight: 500; }
 :focus-visible { outline: 2px solid var(--fill); outline-offset: 2px; }
 /* 換畫面時焦點放在標題上只是給報讀軟體用，不畫框。 */
 h1:focus-visible { outline: none; }
@@ -51,6 +53,9 @@ h1:focus-visible { outline: none; }
 .pup { position: absolute; left: 50%; top: 5.25rem; width: 10.75rem; translate: -50%; overflow: visible; }
 .pup path { fill: none; stroke: var(--ink); stroke-width: 20; stroke-linecap: round; stroke-linejoin: round; }
 .pup .mouth, .pup .eyes, .pup .face { transform-box: fill-box; transform-origin: center; }
+.pup .mouth { transition: d .35s var(--out); }
+.pup.sad .mouth { d: path("M100 166 128 146 156 166"); }
+#look { transition: transform .25s ease-out; }
 .pup .open { fill: var(--ink); stroke: none; opacity: 0; transform-box: fill-box; transform-origin: 50% 0; }
 .pup.eat .mouth { opacity: 0; }
 .pup.eat .open { opacity: 1; }
@@ -62,28 +67,48 @@ h1:focus-visible { outline: none; }
 .demo:empty { display: none; }
 .ks { display: flex; gap: 0.25rem; justify-content: center; }
 .ks i, .fly { display: grid; place-items: center; border: 1px solid var(--key-edge); border-bottom-width: 3px; background: var(--key); }
-.ks i { min-width: 1.8125rem; height: 2rem; padding: 0 0.375rem; border-radius: 6px; font: 500 1.0625rem/1 var(--font-cjk); }
+.ks i { min-width: 1.8125rem; height: 2rem; padding: 0 0.375rem; border-radius: 6px; font: 500 1.0625rem/1 var(--font); }
 .ks .bad { border-color: var(--bad); color: var(--bad); }
-.res { font: 500 1.4375rem/1.35 var(--font-cjk); }
+.res { font: 500 1.4375rem/1.35 var(--font); }
 .res.sm { font-size: 1.0625rem; }
-.fly { position: absolute; left: 0; top: 0; width: 2.25rem; height: 2.375rem; border-radius: 7px; font: 600 1.1875rem/1 var(--font-cjk); color: var(--text); opacity: 0; }
+.more { margin-top: -0.6875rem; font-size: 1rem; color: var(--sub); }
+.fly { position: absolute; left: 0; top: 0; width: 2.25rem; height: 2.375rem; border-radius: 7px; font: 500 1.1875rem/1 var(--font); color: var(--text); opacity: 0; }
+.fly.mine { opacity: 1; }
 
 /* ---------- 右邊 ---------- */
-main { display: flex; flex-direction: column; min-width: 0; padding: 2.875rem 1.75rem 1.25rem; overflow-y: auto; }
-main h1 { font: 700 1.5625rem/1.3 var(--font-cjk); }
+main { position: relative; display: flex; flex-direction: column; min-width: 0; padding: 2.875rem 1.75rem 1.25rem; overflow-y: auto; }
+main h1 { font: 700 1.5625rem/1.3 var(--font); }
 .in { flex: 1 0 auto; display: flex; flex-direction: column; }
 .body { flex: 1; display: flex; flex-direction: column; margin-top: 0.875rem; }
 .big { font-size: 1rem; line-height: 1.7; color: var(--soft); user-select: text; }
+.big { overflow-wrap: anywhere; }
 .problem { margin-top: 1rem; }
+.problem:empty { display: none; }
+/* 狗狗說的話：看不到狗狗時才顯示，報讀軟體一直讀得到。 */
+.aside { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-height: 2.375rem; padding-top: 0.75rem; }
 .gap { flex: 1; }
+.steps { display: grid; grid-template-columns: 1fr auto 1fr; }
+.steps .back { justify-self: start; }
+.steps .dots { grid-column: 2; }
+.steps .p { grid-column: 3; justify-self: end; }
 .dots { display: flex; gap: 0.375rem; }
 .dots i { width: 0.5rem; height: 0.5rem; border-radius: 1rem; background: var(--dot); }
 .dots .on { width: 1.5rem; background: var(--fill); }
 .b { min-width: 5.75rem; min-height: 2.375rem; padding: 0 1.125rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); transition: transform .18s var(--out); }
-.b.p { background: var(--fill); color: var(--on); border-color: var(--fill); font-weight: 600; }
+.b.p { background: var(--fill); color: var(--on); border-color: var(--fill); font-weight: 500; }
 .b:hover { transform: translateY(-1px); }
 .b:active { transform: scale(.96); }
+
+.b.danger { background: var(--danger); border-color: var(--danger); color: #ffffff; }
+
+/* 沒有要選的東西時放在正中間。步驟的圓點留在原位，換頁才不會跳。 */
+main.short { justify-content: safe center; align-items: center; padding-bottom: 2.875rem; text-align: center; }
+.short h1 { font-size: 1.75rem; }
+.short .in { flex: none; width: 100%; }
+.short .foot { display: flex; justify-content: center; margin-top: 1rem; }
+.short .gap { display: none; }
+.short .dots { position: absolute; left: 50%; bottom: 2.1875rem; translate: -50%; }
 
 /* 功能 */
 .opts { display: grid; }
@@ -101,43 +126,47 @@ main h1 { font: 700 1.5625rem/1.3 var(--font-cjk); }
 [aria-checked="true"] .sw { background: var(--fill); border-color: var(--fill); }
 [aria-checked="true"] .sw::after { transform: translateX(1.125rem); background: var(--mark); }
 
-/* 主題詞庫 */
-.packs { display: grid; gap: 0.625rem; }
+/* 主題詞庫，以及移除時要留著還是刪除 */
+.packs { display: grid; gap: 0.875rem; margin-top: 0.5rem; }
 .k {
-  display: flex; align-items: center; gap: 0.875rem; padding: 0.875rem 1rem; border: 1.5px solid var(--line); border-radius: 12px; background: var(--bg);
-  text-align: left; transition: border-color .2s, background .2s, transform .18s var(--out);
+  position: relative; display: flex; align-items: center; gap: 0.875rem; min-height: 4.875rem; padding: 0.75rem 1.375rem; border: 1.5px solid var(--line);
+  border-radius: 14px; background: var(--bg); text-align: left; transition: border-color .2s, box-shadow .2s, transform .18s var(--out);
 }
 .k:hover { transform: translateY(-2px); }
 .k:active { transform: scale(.985); }
-.k[aria-checked="true"] { border-color: var(--fill); background: var(--pick); }
-.k b { display: block; font-size: 1.0625rem; }
+.k:is([aria-checked="true"], :has(:checked)) { border-color: var(--fill); box-shadow: inset 0 0 0 0.5px var(--fill); }
+.k:has(:focus-visible) { outline: 2px solid var(--fill); outline-offset: 3px; }
+.k input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
+.k b { display: block; font-size: 1.1875rem; line-height: 1.4; }
+.warning { display: none; margin-top: 0.875rem; }
 .k span span { color: var(--sub); font-size: 0.875rem; }
 .ck { flex: none; display: grid; place-items: center; width: 1.625rem; height: 1.625rem; margin-left: auto; border: 1.5px solid var(--edge); border-radius: 50%; }
 .ck svg {
-  width: 0.875rem; stroke: var(--mark); fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
+  width: 0.875rem; stroke: var(--on); fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
   stroke-dasharray: 20; stroke-dashoffset: 20; transition: stroke-dashoffset .25s var(--out);
 }
-[aria-checked="true"] .ck { background: var(--fill); border-color: var(--fill); }
-[aria-checked="true"] .ck svg { stroke-dashoffset: 0; }
+.k:is([aria-checked="true"], :has(:checked)) .ck { background: var(--fill); border-color: var(--fill); }
+.k:is([aria-checked="true"], :has(:checked)) .ck svg { stroke-dashoffset: 0; }
 
 /* 進度 */
-.bar { height: 0.875rem; margin-top: auto; border-radius: 1rem; background: var(--track); overflow: hidden; }
+.bar { height: 0.875rem; margin-top: 0.5rem; border-radius: 1rem; background: var(--track); overflow: hidden; }
 .bar i { display: block; width: 0; height: 100%; border-radius: 1rem; background: var(--sun); transition: width .5s var(--out); }
-.now { margin: 0.75rem 0 auto; min-height: 1.6em; color: var(--soft); }
-
-/* 試打 */
-.combo { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; margin-top: 0.375rem; font-size: 1rem; }
-kbd {
-  display: inline-grid; place-items: center; min-width: 3.25rem; min-height: 2.5rem; padding: 0 0.8125rem; border: 1px solid var(--key-edge); border-bottom-width: 4px;
-  border-radius: 8px; background: var(--key); font: inherit; font-weight: 600;
-}
-.try { width: 100%; min-height: 4rem; margin-top: 1.25rem; padding: 0 1.125rem; border: 1.5px solid var(--edge); border-radius: 12px; background: var(--bg); font: 1.5rem var(--font-cjk); }
-.try::placeholder { color: var(--sub); opacity: 1; }
+.now { margin: 0.75rem 0 0; min-height: 1.6em; color: var(--soft); }
 
 /* 文字放大到螢幕放不下整個視窗時，先讓出狗狗的位置。 */
 @media (width < 40rem) {
   body { grid-template-columns: minmax(0, 1fr); }
   .stage { display: none; }
+  .warning:not([hidden]) { display: block; }
+  .aside { position: static; width: auto; height: auto; clip-path: none; color: var(--soft); }
+}
+
+/* 再窄就放不下一整列：圓點放在按鈕上面。 */
+@media (width < 23rem) {
+  main:not(.short) .steps { display: flex; }
+  main:not(.short) .dots { flex: 0 0 100%; order: -1; justify-content: center; }
+  .steps .p { margin-left: auto; }
+  .short .steps .p { margin-left: 0; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -150,8 +179,6 @@ kbd {
   .in > :nth-child(2) { animation-delay: .05s; }
   .o, .k { animation: rise .42s var(--out) backwards; animation-delay: calc(var(--i) * 32ms); }
   .demo i, .demo .res { animation: pop .36s var(--spring) both; animation-delay: calc(var(--i, 0) * 85ms); }
-  .combo kbd { animation: press 1.8s var(--out) infinite; }
-  .combo kbd + kbd { animation-delay: .09s; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
@@ -163,7 +190,6 @@ kbd {
 @keyframes chew { from { transform: scaleY(.45); } to { transform: scaleY(1.1); } }
 @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
 @keyframes pop { from { opacity: 0; transform: scale(.5) translateY(8px); } }
-@keyframes press { 0% { transform: translateY(4px); } 25%, 100% { transform: none; } }
 
 /* 高對比：形狀不能只靠底色 */
 @media (forced-colors: active) {
@@ -177,10 +203,10 @@ kbd {
   .dots .on, .bar i { background: Highlight; }
   .sw, .ck { border-color: ButtonText; background: ButtonFace; }
   .sw::after { background: ButtonText; }
-  [aria-checked="true"] .sw, [aria-checked="true"] .ck { background: Highlight; border-color: Highlight; }
+  [aria-checked="true"] .sw, .k:is([aria-checked="true"], :has(:checked)) .ck { background: Highlight; border-color: Highlight; }
   [aria-checked="true"] .sw::after { background: HighlightText; }
   .ck svg { stroke: HighlightText; }
   .o.cur { outline: 1px solid ButtonText; outline-offset: -1px; }
   .o:focus-visible { outline: 3px solid Highlight; outline-offset: -3px; }
-  .k[aria-checked="true"] { border-color: Highlight; }
+  .k:is([aria-checked="true"], :has(:checked)) { border-color: Highlight; }
 }

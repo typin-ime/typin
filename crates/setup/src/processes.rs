@@ -23,6 +23,10 @@ impl Drop for Handle {
     }
 }
 
+/// 移除的視窗也在安裝資料夾裡，但移除就是它叫的，要留著說結果。它的檔案還開著，
+/// Windows Installer 會先移到別的地方，重新開機時刪掉。
+const UNINSTALLER: &str = "ime-uninstaller.exe";
+
 /// 只比對路徑：開發用的同名程式在別的資料夾，不能一起關掉。
 pub fn stop_in(folder: &Path) {
     for id in process_ids() {
@@ -38,7 +42,7 @@ pub fn stop_in(folder: &Path) {
             continue;
         }
         let process = Handle(process);
-        if image_path(&process).is_some_and(|path| is_in(&path, folder)) {
+        if image_path(&process).is_some_and(|path| should_stop(&path, folder)) {
             // SAFETY: handle 有這兩個動作要的權限。
             unsafe {
                 TerminateProcess(process.0, 0);
@@ -48,11 +52,17 @@ pub fn stop_in(folder: &Path) {
     }
 }
 
-fn is_in(path: &Path, folder: &Path) -> bool {
+/// 是不是直接放在 `folder` 裡、該停下來的程式。
+fn should_stop(path: &Path, folder: &Path) -> bool {
     // MSI 給的資料夾結尾有 `\`；重新組過就沒有了。
     let folder: PathBuf = folder.components().collect();
-    path.parent()
-        .is_some_and(|parent| parent.as_os_str().eq_ignore_ascii_case(&folder))
+    let is_uninstaller = path
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(UNINSTALLER));
+    !is_uninstaller
+        && path
+            .parent()
+            .is_some_and(|parent| parent.as_os_str().eq_ignore_ascii_case(&folder))
 }
 
 fn process_ids() -> Vec<u32> {
@@ -91,11 +101,12 @@ mod tests {
     #[test]
     fn only_programs_directly_in_the_folder_match() {
         let folder = Path::new(r"C:\Program Files\Typin\");
-        let is = |path: &str| is_in(Path::new(path), folder);
+        let is = |path: &str| should_stop(Path::new(path), folder);
         assert!(is(r"C:\Program Files\Typin\ime-engine.exe"));
         assert!(is(r"c:\program files\TYPIN\ime-engine.exe"));
         assert!(!is(r"C:\Program Files\Typin2\ime-engine.exe"));
         assert!(!is(r"C:\dev\typin\ime-engine.exe"));
+        assert!(!is(r"C:\Program Files\Typin\IME-Uninstaller.exe"));
     }
 
     #[test]

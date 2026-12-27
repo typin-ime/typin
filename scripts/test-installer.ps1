@@ -51,7 +51,11 @@ function New-Package([string]$Name, [string]$Version, [string]$Fail = '') {
 
 function Get-Entry {
     Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
-        Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Typin' }
+        Where-Object {
+            # Windows 不會列出 SystemComponent 是 1 的，MSI 自己的那一項就是。
+            $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Typin' -and
+            -not ($_.PSObject.Properties['SystemComponent'] -and $_.SystemComponent -eq 1)
+        }
 }
 
 function Test-InList {
@@ -74,6 +78,8 @@ function Assert-Installed([string]$Version) {
     Assert '官方主題詞庫放好了' (@(Get-ChildItem (Join-Path $roaming 'packs') -Filter *.txt).Count -eq @(Get-ChildItem (Join-Path $files 'packs') -Recurse -Filter *.txt).Count)
     Assert '開始功能表有設定' (Test-Path $shortcut)
     Assert "「已安裝的應用程式」裡有一項，版本 $Version" (@(Get-Entry).Count -eq 1 -and (Get-Entry).DisplayVersion -eq $Version)
+    $uninstaller = Join-Path $installed 'ime-uninstaller.exe'
+    Assert '「解除安裝」會打開我們的視窗' ((Get-Entry).UninstallString -eq "`"$uninstaller`"" -and (Get-Entry).DisplayIcon -eq $uninstaller)
 }
 
 function Assert-Removed {
@@ -165,6 +171,31 @@ try {
     Assert '更新的排程工作不見了' ($LASTEXITCODE -ne 0)
     $holder | Stop-Process
 
+    Write-Host "`n移除視窗用的那條路，視窗開著"
+    Invoke-Msi '/i' $next
+    Assert-Installed '99.0.0'
+    $window = Start-Process (Join-Path $installed 'ime-uninstaller.exe') -PassThru
+    Start-Sleep 5
+    Assert '移除的視窗打得開' (-not $window.HasExited)
+    cargo test --release --locked --target $target --manifest-path settings/Cargo.toml -p ime-installer the_window_removes -- --ignored --nocapture | Out-Host
+    Assert '移除視窗的測試通過' ($LASTEXITCODE -eq 0)
+    Assert '移除的視窗沒有被關掉' (-not $window.HasExited)
+    $window | Stop-Process -ErrorAction SilentlyContinue
+    Assert-Removed
+    Assert-Kept
+
+    Write-Host "`n選了刪除：使用者的東西都不見，自選資料夾裡別的檔案還在"
+    Invoke-Msi '/i' $next
+    $folder = New-Item -ItemType Directory -Force (Join-Path $out '同步')
+    foreach ($name in 'user_dict.txt', 'user_dict.learned.txt', 'quick_phrases.txt', 'glyphs.txt', 'photo.jpg') { Set-Content (Join-Path $folder $name) 'x' }
+    Set-ItemProperty $optionsKey UserFolder $folder.FullName
+    cargo test --release --locked --target $target --manifest-path settings/Cargo.toml -p ime-installer the_window_erases -- --ignored --nocapture | Out-Host
+    Assert '刪除的測試通過' ($LASTEXITCODE -eq 0)
+    Assert-Removed
+    Assert '使用者的資料夾不見了' (-not (Test-Path $roaming))
+    Assert '選項不見了' (-not (Test-Path $optionsKey))
+    Assert '自選資料夾只剩別的檔案' (@(Get-ChildItem $folder).Name -join ',' -eq 'photo.jpg')
+
     Write-Host "`n一般帳號安裝，由系統管理員授權"
     # CI 不能按 UAC 的「是」，改用同樣效果的做法：系統管理員先核准這個 MSI，再由一般帳號安裝。
     $name = 'typin-test'
@@ -176,7 +207,7 @@ try {
         $sharedMsi = Join-Path $shared 'Typin.msi'
         icacls $shared /grant "${name}:(OI)(CI)M" /T | Out-Null
         Invoke-Msi '/jm' $sharedMsi
-        Remove-Item (Join-Path $roaming 'packs') -Recurse
+        if (Test-Path $roaming) { Remove-Item (Join-Path $roaming 'packs') -Recurse }
         $login = [pscredential]::new($name, $password)
         $userLog = Join-Path $shared 'user.log'
         $p = Start-Process msiexec -Credential $login -LoadUserProfile -WorkingDirectory $shared -Wait -PassThru -ArgumentList '/i', "`"$sharedMsi`"", '/qn', '/l*v', "`"$userLog`""

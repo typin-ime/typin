@@ -26,11 +26,17 @@ const SETTINGS_SHORTCUT: &str = "Typin 設定";
 const CODE_PAGE: i32 = 950;
 const LANGUAGE: i32 = 1028;
 
+/// 移除的視窗。Windows 的「解除安裝」會打開它，由它問要不要留著使用者的詞，再叫 Windows Installer 移除。
+const UNINSTALLER: &str = "ime-uninstaller.exe";
+/// 「已安裝的應用程式」裡的那一項。
+const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Typin";
+
 const CABINET: &str = "typin.cab";
 
 /// 少了任何一個，裝好的輸入法就不能用，或是沒有附上授權要求的說明。
-const REQUIRED: [&str; 17] = [
+const REQUIRED: [&str; 18] = [
     "ime_tsf.dll",
+    UNINSTALLER,
     "ime-engine.exe",
     "ime-settings.exe",
     "ime-updater.exe",
@@ -358,7 +364,7 @@ fn actions(fails: bool) -> Vec<(i32, &'static str, i32, &'static str, &'static s
 }
 
 /// Windows Installer 內建的動作與建議的順序。
-const EXECUTE: [(&str, i32); 21] = [
+const EXECUTE: [(&str, i32); 23] = [
     ("FindRelatedProducts", 25),
     ("LaunchConditions", 100),
     ("CostInitialize", 800),
@@ -370,12 +376,14 @@ const EXECUTE: [(&str, i32); 21] = [
     ("RemoveExistingProducts", 1501),
     ("ProcessComponents", 1600),
     ("UnpublishFeatures", 1800),
+    ("RemoveRegistryValues", 2600),
     ("RemoveShortcuts", 3200),
     ("RemoveFiles", 3500),
     ("RemoveFolders", 3600),
     ("CreateFolders", 3700),
     ("InstallFiles", 4000),
     ("CreateShortcuts", 4500),
+    ("WriteRegistryValues", 5000),
     ("RegisterUser", 6000),
     ("RegisterProduct", 6100),
     ("PublishFeatures", 6300),
@@ -404,7 +412,7 @@ const ADVERTISE: [(&str, i32); 7] = [
     ("InstallFinalize", 6600),
 ];
 
-const TABLES: [&str; 16] = [
+const TABLES: [&str; 17] = [
     "`Property` (`Property` CHAR(72) NOT NULL, `Value` LONGCHAR NOT NULL LOCALIZABLE PRIMARY KEY `Property`)",
     "`Directory` (`Directory` CHAR(72) NOT NULL, `Directory_Parent` CHAR(72), `DefaultDir` CHAR(255) NOT NULL LOCALIZABLE PRIMARY KEY `Directory`)",
     "`Component` (`Component` CHAR(72) NOT NULL, `ComponentId` CHAR(38), `Directory_` CHAR(72) NOT NULL, `Attributes` SHORT NOT NULL, `Condition` CHAR(255), `KeyPath` CHAR(72) PRIMARY KEY `Component`)",
@@ -413,6 +421,7 @@ const TABLES: [&str; 16] = [
     "`File` (`File` CHAR(72) NOT NULL, `Component_` CHAR(72) NOT NULL, `FileName` CHAR(255) NOT NULL LOCALIZABLE, `FileSize` LONG NOT NULL, `Version` CHAR(72), `Language` CHAR(20), `Attributes` SHORT, `Sequence` SHORT NOT NULL PRIMARY KEY `File`)",
     "`Media` (`DiskId` SHORT NOT NULL, `LastSequence` SHORT NOT NULL, `DiskPrompt` CHAR(64) LOCALIZABLE, `Cabinet` CHAR(255), `VolumeLabel` CHAR(32), `Source` CHAR(72) PRIMARY KEY `DiskId`)",
     "`Shortcut` (`Shortcut` CHAR(72) NOT NULL, `Directory_` CHAR(72) NOT NULL, `Name` CHAR(128) NOT NULL LOCALIZABLE, `Component_` CHAR(72) NOT NULL, `Target` CHAR(72) NOT NULL, `Arguments` CHAR(255), `Description` CHAR(255) LOCALIZABLE, `Hotkey` SHORT, `Icon_` CHAR(72), `IconIndex` SHORT, `ShowCmd` SHORT, `WkDir` CHAR(72) PRIMARY KEY `Shortcut`)",
+    "`Registry` (`Registry` CHAR(72) NOT NULL, `Root` SHORT NOT NULL, `Key` CHAR(255) NOT NULL LOCALIZABLE, `Name` CHAR(255) LOCALIZABLE, `Value` LONGCHAR LOCALIZABLE, `Component_` CHAR(72) NOT NULL PRIMARY KEY `Registry`)",
     "`Upgrade` (`UpgradeCode` CHAR(38) NOT NULL, `VersionMin` CHAR(20), `VersionMax` CHAR(20), `Language` CHAR(255), `Attributes` LONG NOT NULL, `Remove` CHAR(255), `ActionProperty` CHAR(72) NOT NULL PRIMARY KEY `UpgradeCode`, `VersionMin`, `VersionMax`, `Language`, `Attributes`)",
     "`LaunchCondition` (`Condition` CHAR(255) NOT NULL, `Description` CHAR(255) NOT NULL LOCALIZABLE PRIMARY KEY `Condition`)",
     "`CustomAction` (`Action` CHAR(72) NOT NULL, `Type` SHORT NOT NULL, `Source` CHAR(72), `Target` CHAR(255) PRIMARY KEY `Action`)",
@@ -451,10 +460,9 @@ fn fill(
         ("REBOOT", "ReallySuppress"),
         // 資料夾裡都是我們的檔案，一律換成這一版的。
         ("REINSTALLMODE", "amus"),
+        // MSI 自己的那一項只能直接移除，不能先問，所以藏起來，換成 `add_uninstall_entry` 的。
+        ("ARPSYSTEMCOMPONENT", "1"),
         ("ARPPRODUCTICON", "Typin.ico"),
-        ("ARPURLINFOABOUT", HOME),
-        ("ARPNOMODIFY", "1"),
-        ("ARPNOREPAIR", "1"),
     ] {
         db.insert(
             "Property",
@@ -497,8 +505,12 @@ fn fill(
     for (i, item) in items.iter().enumerate() {
         add_file(db, i as i32 + 1, item)?;
     }
-    let settings = items.iter().find(|item| item.path == "ime-settings.exe");
-    let settings = &settings.expect("checked by build").key;
+    let component = |path: &str| {
+        let item = items.iter().find(|item| item.path == path);
+        item.expect("checked by build").key.as_str()
+    };
+    let settings = component("ime-settings.exe");
+    add_uninstall_entry(db, sources.version, items, component(UNINSTALLER))?;
     db.insert(
         "Media",
         "`DiskId`, `LastSequence`, `Cabinet`",
@@ -613,6 +625,50 @@ fn fill(
             add(&set, kind::SET_PROPERTY, name, &data)?;
             step("InstallExecuteSequence", &set, when, 1010 + sequence % 100)?;
         }
+    }
+    Ok(())
+}
+
+/// 「已安裝的應用程式」裡的一項，見 <https://learn.microsoft.com/windows/win32/msi/uninstall-registry-key>。
+fn add_uninstall_entry(
+    db: &Database,
+    version: &str,
+    items: &[Item],
+    component: &str,
+) -> io::Result<()> {
+    const LOCAL_MACHINE: i32 = 2;
+    let uninstaller = format!("[{INSTALL_FOLDER}]{UNINSTALLER}");
+    let kilobytes = items.iter().map(|item| item.size).sum::<u64>() / 1024;
+    for (name, value) in [
+        ("DisplayName", PRODUCT),
+        ("DisplayVersion", version),
+        ("Publisher", MAKER),
+        ("DisplayIcon", &uninstaller),
+        ("URLInfoAbout", HOME),
+        ("InstallLocation", &format!("[{INSTALL_FOLDER}]")),
+        ("UninstallString", &format!("\"{uninstaller}\"")),
+        // 給不顯示畫面的工具用；和直接用 `msiexec` 移除一樣，會留著使用者的詞。
+        (
+            "QuietUninstallString",
+            "msiexec.exe /x [ProductCode] /qn /norestart",
+        ),
+        // `#` 開頭是數字。
+        ("EstimatedSize", &format!("#{kilobytes}")),
+        ("NoModify", "#1"),
+        ("NoRepair", "#1"),
+    ] {
+        db.insert(
+            "Registry",
+            "`Registry`, `Root`, `Key`, `Name`, `Value`, `Component_`",
+            &[
+                Text(name),
+                Number(LOCAL_MACHINE),
+                Text(UNINSTALL_KEY),
+                Text(name),
+                Text(value),
+                Text(component),
+            ],
+        )?;
     }
     Ok(())
 }
@@ -885,6 +941,11 @@ mod tests {
         assert!(names.iter().any(|name| name.ends_with("|slang.txt")));
         let product = "SELECT `Value` FROM `Property` WHERE `Property` = 'ProductName'";
         assert_eq!(read(&msi, product), [PRODUCT]);
+        let command = "SELECT `Value` FROM `Registry` WHERE `Name` = 'UninstallString'";
+        assert_eq!(
+            read(&msi, command),
+            ["\"[INSTALLFOLDER]ime-uninstaller.exe\""]
+        );
         let first = read(&msi, "SELECT `ComponentId` FROM `Component`");
         let code = "SELECT `Value` FROM `Property` WHERE `Property` = 'ProductCode'";
         let first_code = read(&msi, code);

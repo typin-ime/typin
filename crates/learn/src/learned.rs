@@ -41,7 +41,7 @@ pub fn today() -> u32 {
 }
 
 /// 天數轉成西元年月日（Howard Hinnant 的 `civil_from_days`）。
-fn format_day(day: u32) -> String {
+pub(crate) fn format_day(day: u32) -> String {
     let z = i64::from(day) + 719_468;
     let era = z / 146_097;
     let doe = z % 146_097;

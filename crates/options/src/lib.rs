@@ -131,6 +131,20 @@ impl Options {
         Ok(key.set_u32(TONE_GUESSING, on.into())?)
     }
 
+    /// 刪掉整個機碼；之後讀到的都是預設值。
+    pub fn remove(&self) -> std::io::Result<()> {
+        if !is_ours(&self.key) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        match CURRENT_USER
+            .remove_tree(&self.key)
+            .map_err(std::io::Error::from)
+        {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// 字串值 `UserFolder`：使用者層（自訂詞、學習紀錄、快速片語與字形偏好）放在哪個資料夾，例如同步資料夾。
     /// 必須是完整路徑；`None` 是預設位置。引擎啟動時讀取。
     pub fn user_folder(&self) -> Option<PathBuf> {
@@ -322,9 +336,30 @@ impl Options {
     }
 }
 
+/// 機碼可以從命令列指定；給錯時不能把別人的設定一起刪掉。
+fn is_ours(key: &str) -> bool {
+    key.strip_prefix(KEY)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_our_own_key_can_be_removed() {
+        assert!(is_ours(KEY));
+        assert!(is_ours(r"Software\Typin-rehearsal"));
+        for key in [
+            "",
+            "Software",
+            r"Software\",
+            r"Software\Typing",
+            r"Software\Other",
+        ] {
+            assert!(!is_ours(key), "{key}");
+        }
+    }
 
     struct TempKey(String);
 
@@ -467,5 +502,9 @@ mod tests {
         assert_eq!(shell.candidate_layout(), CandidateOrientation::Horizontal);
         assert!(!shell.halfwidth_punctuation());
         assert!(!shell.tone_guessing());
+
+        options.remove().unwrap();
+        assert!(CURRENT_USER.open(&key.0).is_err());
+        options.remove().unwrap();
     }
 }

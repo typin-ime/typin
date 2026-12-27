@@ -29,6 +29,15 @@ pub struct User {
 }
 
 impl User {
+    /// 執行這個程式的人。
+    pub fn current() -> Option<Self> {
+        let folder = |name| Some(PathBuf::from(std::env::var_os(name)?).join("Typin"));
+        Some(Self {
+            roaming: folder("APPDATA")?,
+            local: folder("LOCALAPPDATA")?,
+        })
+    }
+
     fn icon(&self) -> PathBuf {
         self.roaming.join("taskbar.ico")
     }

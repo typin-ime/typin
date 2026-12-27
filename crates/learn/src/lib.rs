@@ -18,6 +18,7 @@ mod glyphs;
 mod learned;
 mod pack;
 mod quick_phrases;
+mod removal;
 mod text_file;
 
 use std::fmt;

@@ -1,12 +1,25 @@
 [package]
 name = "ime-installer"
-description = "安裝視窗（Tauri，ADR 0011）：選擇功能與主題詞庫，執行安裝，試打。"
+description = "安裝與移除的視窗（Tauri，ADR 0011）。"
 version = "0.0.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.94"
 publish = false
 workspace = "../settings"
+default-run = "ime-installer"
+
+[lib]
+name = "installer"
+
+[[bin]]
+name = "ime-installer"
+path = "src/main.rs"
+
+# 裝在 `C:\Program Files\Typin`，由 Windows 的「解除安裝」打開。
+[[bin]]
+name = "ime-uninstaller"
+path = "src/uninstaller.rs"
 
 [build-dependencies]
 tauri-build = "2.8"

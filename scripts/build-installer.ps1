@@ -88,8 +88,10 @@ function Write-ThirdPartyLicenses([string]$To) {
         }
     }
     $rule = '=' * 78
-    $lines = @('Typin includes the following Rust packages.', '')
+    $lines = @('Typin includes the following Rust packages and font.', '')
     foreach ($entry in $licenses.GetEnumerator()) { $lines += $rule, ($entry.Value -join ', '), $rule, '', $entry.Key, '' }
+    # 安裝與移除視窗的字型。
+    $lines += $rule, 'Chiron GoRound TC (font)', $rule, '', ((Get-Content installer/web/fonts/OFL.txt -Raw) -replace "`r`n", "`n").Trim(), ''
     if ($missing) {
         $lines += $rule, 'These packages do not include a license file. Their declared licenses are:', $rule, ''
         $lines += $missing | Sort-Object -Unique
@@ -112,13 +114,14 @@ try {
     Invoke-Native npm ci --prefix settings
     Invoke-Native npm run build --prefix settings
     Invoke-Native cargo build --release --locked --target $target -p ime-engine -p ime-tsf -p ime-updater -p ime-setup
-    Invoke-Native cargo build --release --locked --target $target --manifest-path settings/Cargo.toml -p ime-settings
+    # 移除的視窗和安裝視窗是同一個套件；這時 TYPIN_PAYLOAD 是空的，裡面不會再包一份安裝檔。
+    Invoke-Native cargo build --release --locked --target $target --manifest-path settings/Cargo.toml -p ime-settings -p ime-installer --bin ime-settings --bin ime-uninstaller
     $built = "target/$target/release"
     $builtSettings = "settings/target/$target/release"
 
     if (Test-Path $out) { Remove-Item $out -Recurse -Force }
     New-Item -ItemType Directory $files, $payload | Out-Null
-    Copy-Item "$built/ime-engine.exe", "$built/ime_tsf.dll", "$built/ime-updater.exe", "$builtSettings/ime-settings.exe" $files
+    Copy-Item "$built/ime-engine.exe", "$built/ime_tsf.dll", "$built/ime-updater.exe", "$builtSettings/ime-settings.exe", "$builtSettings/ime-uninstaller.exe" $files
     foreach ($name in 'base.dict', 'base.dict.NOTICE.txt', 'reranker.bin', 'reranker.bin.NOTICE.txt', 'symbols.txt',
         'symbols.NOTICE.txt', 'emoji.txt', 'emoji-picks.txt', 'emoji.NOTICE.txt') {
         Copy-Item (Join-Path $Data $name) $files
@@ -142,7 +145,7 @@ try {
     Copy-Item $msi $payload
     Invoke-Native cargo run --release --locked --target $target -p ime-tools -- build-cab --files (Join-Path $files 'packs') --out (Join-Path $payload 'packs.cab')
     $env:TYPIN_PAYLOAD = $payload
-    Invoke-Native cargo build --release --locked --target $target --manifest-path settings/Cargo.toml -p ime-installer
+    Invoke-Native cargo build --release --locked --target $target --manifest-path settings/Cargo.toml -p ime-installer --bin ime-installer
     $version = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages.Where({ $_.name -eq 'ime-setup' }).version
     $setup = Join-Path $out "TypinSetup-$version.exe"
     Copy-Item "$builtSettings/ime-installer.exe" $setup

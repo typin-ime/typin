@@ -51,7 +51,7 @@ None of these files are encrypted. Programs that run under your Windows account 
 - WebView2 is made by Microsoft and updates its own components while the settings window is open. That window shows your words, but its page is not allowed to make network requests. Microsoft describes it in its [privacy statement](https://privacy.microsoft.com/privacystatement).
 - 「原始碼」, 「回報問題」 and 「前往下載」 open GitHub in your browser when you click them.
 
-**The setup window:** every file is inside the installer, so nothing is downloaded. It is also displayed by WebView2, as described for the settings window.
+**The windows for installing and removing:** every file is inside the installer, so nothing is downloaded. They are also displayed by WebView2, as described for the settings window.
 
 **Automatic updates:** off until you turn them on in 「Typin 設定」 › 「更新」. While they are off, nothing connects and nothing waits in the background.
 
@@ -61,7 +61,7 @@ When they are on, a separate program, `ime-updater.exe`, checks once a day and w
 
 - **Learned records**: 「Typin 設定」 › 「學習紀錄」, one at a time or all at once.
 - **Your words and phrase packs**: 「Typin 設定」 › 「詞庫」.
-- **Everything**: remove Typin, then delete `%APPDATA%\Typin` and the registry key above. Removing Typin alone deletes the downloaded data and the working files of the settings window, and keeps the rest, so that you can install it again without losing your words.
+- **Everything**: remove Typin in "Installed apps" of Windows and choose 「刪除我的詞和設定」 (delete my words and settings). This deletes the files and the registry key above, and they cannot be recovered. In a folder chosen with `UserFolder`, only the files of Typin are deleted. If you choose to keep them, only the downloaded data and the working files of the settings window are deleted, so that you can install Typin again without losing your words. Only your Windows account is affected.
 
 ## When you report a problem
 

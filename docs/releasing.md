@@ -9,6 +9,8 @@
 - `Typin.msi`：全部的程式與資料。它負責複製檔案、註冊、更新、移除，中途失敗會復原。由 `ime-tools build-msi` 直接用 Windows 內建的 MSI 介面產生，各步驟寫在 [`crates/tools/src/msi.rs`](../crates/tools/src/msi.rs)。
 - `TypinSetup-<版本>.exe`：使用者下載的那一個。它是[安裝視窗](development.md#安裝視窗)，裡面包著 MSI 與官方主題詞庫。
 
+MSI 裡還有 `ime-uninstaller.exe`，Windows 的「解除安裝」會打開它。
+
 為什麼這樣分工見 [ADR 0014](adr/0014-msi-behind-the-setup-window.md)。
 
 ## 步驟
@@ -32,4 +34,4 @@ Beta 沒有正式憑證，不加這兩個參數。CI 每次都用臨時的測試
 
 ## 測試
 
-CI 的 `installer` job 執行 [`scripts/test-installer.ps1`](../scripts/test-installer.ps1)，在用完就丟的機器上真的安裝：失敗時復原、更新時留著使用者的東西、移除後不留檔案、一般帳號由系統管理員授權。它會改動整台電腦，不要在自己的電腦執行。
+CI 的 `installer` job 執行 [`scripts/test-installer.ps1`](../scripts/test-installer.ps1)，在用完就丟的機器上真的安裝：失敗時復原、更新時留著使用者的東西、移除後不留檔案、選擇刪除時使用者的東西都不見、一般帳號由系統管理員授權。它會改動整台電腦，不要在自己的電腦執行。

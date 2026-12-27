@@ -5,7 +5,7 @@
 | 檔案 | 內容 |
 |---|---|
 | [typin.html](typin.html) | 候選窗、組字區、符號表、指示器、設定 |
-| [2026-12-installer.html](2026-12-installer.html) | 安裝與首次使用 |
+| [2026-12-installer.html](2026-12-installer.html) | 安裝、首次使用與移除 |
 | [2026-12-website.html](2026-12-website.html) | 官方網站首頁與更新日誌，電腦與手機 |
 
 為什麼這樣設計見[決定與理由](../decisions.md)，標誌、顏色與用語見[品牌規範](../brand.md)。
@@ -140,13 +140,20 @@ cargo run --release -p ime-tsf --example real_host -- show "rup wu0 103 1p3 e/4 
 | `install-1b` | 選擇功能 | 1a 按「開始」 |
 | `install-1c` | 選擇主題詞庫 | 1b 按「下一步」 |
 | `install-1d` | 安裝中 | 1c 按「安裝」 |
-| `install-1e` | 完成並試打 | 安裝完成 |
+| `install-1e` | 裝好了，重新啟動 | 安裝完成 |
 | `install-1f`–`1i` | 1b–1e 的深色 | Windows 設成深色 |
 | `install-1j` | 更新 | 已經裝過時打開安裝檔 |
 | `install-1k` | 更新完成 | 1j 按「更新」 |
 | `install-1l` | 安裝中按關閉 | 1d 按右上角的關閉 |
 | `install-1m` | 已取消 | 1l 按「停止」 |
 | `install-1n` | 沒有安裝成功 | 1c 按「安裝」後失敗 |
+| `remove-1a` | 移除：留著詞和設定 | Windows「已安裝的應用程式」按「解除安裝」 |
+| `remove-1b` | 移除：刪除詞和設定 | 1a 選第二張卡片 |
+| `remove-1c` | 移除中 | 1a 按「移除」 |
+| `remove-1d` | 移除好了，詞還在 | 1c 完成 |
+| `remove-1e` | 移除好了，詞也刪除 | 1b 按「移除並刪除」後完成 |
+| `remove-1f` | 沒有移除成功 | Windows 詢問權限時按「否」 |
+| `remove-1g` | 1b 的深色 | Windows 設成深色 |
 
 ## 對照表：2026-12-website.html
 

@@ -380,7 +380,6 @@ fn wire_effect(e: ime_core::Effect) -> proto::Effect {
                 .collect(),
             cursor: p.cursor as u32,
             pending: p.pending,
-            selected: p.selected,
         }),
         ime_core::Effect::Candidates(list) => proto::Effect::Candidates(proto::CandidateList {
             items: list

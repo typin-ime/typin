@@ -169,22 +169,3 @@ fn words_are_added_with_the_chosen_modifiers_only() {
     press(&mut c, Key::Char('2'), ALT);
     assert_eq!(words(), 1);
 }
-
-#[test]
-fn shortcuts_on_a_selected_composition() {
-    let bytes = dict_bytes();
-    let ctrl = Modifiers { ctrl: true, ..NONE };
-    // 符號表取代選取的字，和打別的字一樣。
-    let mut c = composer(&bytes);
-    type_keys(&mut c, "su3cl3");
-    press(&mut c, Key::Char('a'), ctrl);
-    let effects = press(&mut c, Key::F(8), NONE);
-    assert!(layout(&effects).is_some());
-    assert!(c.is_empty());
-    // 新增自訂詞不會把字刪掉。
-    let mut c = composer(&bytes);
-    type_keys(&mut c, "su3cl3");
-    press(&mut c, Key::Char('a'), ctrl);
-    press(&mut c, Key::Char('2'), ALT);
-    assert!(!c.is_empty());
-}

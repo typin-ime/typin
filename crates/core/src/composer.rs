@@ -14,10 +14,8 @@
 //!
 //! 中英模式由平台殼持有、隨按鍵帶進來；Caps Lock 開著等同英文模式。英文時組字區空著就把
 //! 按鍵交還宿主，組字區有字時把字元原樣插在游標處，按 Enter 和中文一起送出。
-//! Ctrl、Alt 組合鍵交還宿主，組字中也一樣；例外是組字中的 Ctrl+A（選取整個組字區）與
+//! Ctrl、Alt 組合鍵交還宿主，組字中也一樣；例外是組字中的 Ctrl+A（先送出組字區）與
 //! Ctrl+2–9（加入使用者詞）。
-//!
-//! 整個組字區選取著時，Backspace、Delete 全部刪掉，打字會取代它，左右鍵與 Esc 只取消選取。
 //!
 //! 游標以音節計，未完成的注音符號永遠在游標處。正在組注音時方向鍵不移動游標，
 //! 免得組到一半的符號跟著跑到別的位置。
@@ -290,8 +288,6 @@ pub struct Preedit {
     pub cursor: usize,
     /// 游標處尚未完成的注音符號，例如「ㄋㄧ」；中英混打時也可能是還沒打完的英文。
     pub pending: String,
-    /// 使用者按 Ctrl+A 選取了整個組字區。
-    pub selected: bool,
 }
 
 impl Preedit {
@@ -636,8 +632,6 @@ pub struct Composer<D> {
     cursor: usize,
     /// 開著的候選窗（一般選字或符號表）。
     picker: Option<Picker>,
-    /// 整個組字區選取著（Ctrl+A）；下一個處理的按鍵就會取消。
-    all_selected: bool,
     /// Tab 輪替到第幾個整句（0 = 首選）；網格一改變就歸零。
     alternative: usize,
     /// 這次組字按過退格或 Delete：沒選過的字不算「未退格即送出」，不從它們學習。
@@ -686,7 +680,6 @@ impl<D: Dictionary> Composer<D> {
             first_choice: Vec::new(),
             cursor: 0,
             picker: None,
-            all_selected: false,
             alternative: 0,
             erased: false,
             sent: None,
@@ -1213,71 +1206,18 @@ impl<D: Dictionary> Composer<D> {
     pub fn key(&mut self, event: impl Into<KeyEvent>) -> Vec<Effect> {
         let event = event.into();
         if is_select_all(event) && !self.is_empty() {
-            return self.select_all();
+            return self.commit_to_select();
         }
-        // 交還宿主的快捷鍵（例如 Ctrl+C）不影響選取。
-        if !self.all_selected || !self.accepts(event) {
-            return self.press(event);
-        }
-        self.all_selected = false;
-        self.key_on_selection(event)
+        self.press(event)
     }
 
-    /// 選取整個組字區。候選窗開著就關掉；正在組的注音也算在內，內容不變。
-    fn select_all(&mut self) -> Vec<Effect> {
+    /// Ctrl+A：和 Enter 一樣送出組字區，平台殼接著把這個鍵交給宿主，由它全選。
+    fn commit_to_select(&mut self) -> Vec<Effect> {
         let was_open = self.picker.take().is_some();
-        self.all_selected = true;
-        let mut effects = self.snapshot();
+        let mut effects = self.finish_pending();
+        effects.extend(self.commit_all());
         if was_open {
             effects.push(Effect::HideCandidates);
-        }
-        effects
-    }
-
-    /// 整個組字區選取著時的按鍵；選取已經取消。
-    fn key_on_selection(&mut self, event: KeyEvent) -> Vec<Effect> {
-        if event.is_symbols() {
-            return self.replace_all(event);
-        }
-        match event.key {
-            Key::Esc => self.snapshot(),
-            Key::Backspace | Key::Delete => {
-                self.clear();
-                self.snapshot()
-            }
-            Key::Left | Key::Right | Key::Home | Key::End => {
-                let mut effects = self.finish_pending();
-                // 還不成音節的注音符號永遠在游標處，不移動游標。
-                if self.editor.pending().is_empty() {
-                    self.cursor = match event.key {
-                        Key::Left | Key::Home => 0,
-                        _ => self.lattice.len(),
-                    };
-                }
-                effects.extend(self.snapshot());
-                effects
-            }
-            Key::Char(_) | Key::Space if !event.ctrl && !event.alt => self.replace_all(event),
-            _ => self.press(event),
-        }
-    }
-
-    /// 用這個鍵打的字取代整個組字區。
-    fn replace_all(&mut self, event: KeyEvent) -> Vec<Effect> {
-        // 前面的文字沒有變，新的組字仍然要對照它。
-        let surrounding = std::mem::take(&mut self.surrounding);
-        self.clear();
-        self.surrounding = surrounding;
-        let mut effects = self.press(event);
-        self.end_if_empty();
-        if effects == [Effect::PassThrough] {
-            // 已經向宿主要了這個鍵，不能再交還：直接送出它打的字。
-            effects = event
-                .typed()
-                .map(|c| Effect::Commit(c.into()))
-                .into_iter()
-                .collect();
-            effects.extend(self.snapshot());
         }
         effects
     }
@@ -1315,7 +1255,6 @@ impl<D: Dictionary> Composer<D> {
         let had_pending = !self.editor.pending().is_empty() || self.run.english;
         let mut effects = self.finish_pending();
         self.editor.clear();
-        self.all_selected &= !self.is_empty();
         let hid_candidates = self.picker.take().is_some();
         if !had_pending && !hid_candidates {
             return Vec::new();
@@ -2686,7 +2625,6 @@ impl<D: Dictionary> Composer<D> {
         self.rejected = Arc::default();
         self.cursor = 0;
         self.picker = None;
-        self.all_selected = false;
         self.alternative = 0;
     }
 
@@ -2862,7 +2800,6 @@ impl<D: Dictionary> Composer<D> {
             } else {
                 pending.to_string()
             },
-            selected: self.all_selected,
         })];
         if let Some(list) = self.picker_list() {
             effects.push(Effect::Candidates(list));
@@ -2932,7 +2869,7 @@ fn same_word(a: &Pin, b: &Pin) -> bool {
     (a.start, a.syllables, &a.text) == (b.start, b.syllables, &b.text)
 }
 
-/// Ctrl+A：選取整個組字區。
+/// Ctrl+A：先送出組字區，再由宿主全選。
 fn is_select_all(event: KeyEvent) -> bool {
     event.key == Key::Char('a') && event.ctrl && !event.alt && !event.shift
 }
@@ -3835,17 +3772,6 @@ mod tests {
         assert_eq!(preedit(&c.key(Key::Left)).text(), "你");
     }
 
-    /// 打好「你好」再按 Ctrl+A。
-    fn all_selected(bytes: &[u8]) -> Composer<BaseDict<'_>> {
-        let mut c = Composer::new(BaseDict::from_bytes(bytes).unwrap());
-        press(&mut c, "su3cl3");
-        assert!(c.accepts(ctrl('a')));
-        let p = preedit(&c.key(ctrl('a'))).clone();
-        assert!(p.selected);
-        assert_eq!(p.text(), "你好");
-        c
-    }
-
     #[test]
     fn ctrl_a_goes_to_the_host_when_nothing_is_composed() {
         let bytes = dict_bytes();
@@ -3862,90 +3788,26 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_selected_preedit_clears_it() {
+    fn ctrl_a_sends_the_preedit_for_the_host_to_select() {
         let bytes = dict_bytes();
-        for key in [Key::Backspace, Key::Delete] {
-            let mut c = all_selected(&bytes);
-            assert_eq!(c.key(key), [Effect::Preedit(Preedit::default())]);
-            assert!(c.is_empty());
-            assert_eq!(c.key(key), [Effect::PassThrough]);
-        }
-        // 還沒打完的注音也一起刪掉。
-        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
-        press(&mut c, "su3c");
-        assert_eq!(preedit(&c.key(ctrl('a'))).pending, "ㄏ");
-        c.key(Key::Backspace);
-        assert!(c.is_empty());
-    }
-
-    #[test]
-    fn typing_replaces_a_selected_preedit() {
-        let bytes = dict_bytes();
-        let mut c = all_selected(&bytes);
-        let p = preedit(&press(&mut c, "g")).clone();
-        assert_eq!((p.text().as_str(), p.pending.as_str()), ("", "ㄕ"));
-        assert!(!p.selected);
-        assert_eq!(preedit(&press(&mut c, "4")).text(), "是");
-
-        // 空的組字區會交還宿主的字：已經接手了這個鍵，直接送出來取代。
-        for (event, typed) in [
-            (KeyEvent::plain(Key::Space), " "),
-            (KeyEvent::plain(Key::Char('=')), "="),
-            (english(Key::Char('x')), "x"),
-        ] {
-            let mut c = all_selected(&bytes);
-            assert!(c.accepts(event));
+        // 還不成音節的注音和按 Enter 一樣不送出。
+        for keys in ["su3cl3", "su3cl3c"] {
+            let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+            press(&mut c, keys);
+            assert!(c.accepts(ctrl('a')));
             assert_eq!(
-                c.key(event),
+                c.key(ctrl('a')),
                 [
-                    Effect::Commit(typed.into()),
+                    Effect::Commit("你好".into()),
                     Effect::Preedit(Preedit::default())
                 ]
             );
             assert!(c.is_empty());
+            // 再來就是宿主的事了。
+            for event in [ctrl('a'), KeyEvent::plain(Key::Backspace)] {
+                assert_eq!(c.key(event), [Effect::PassThrough]);
+            }
         }
-    }
-
-    #[test]
-    fn replacing_a_selected_preedit_keeps_the_surrounding_text() {
-        let bytes = dict_bytes();
-        let reranker = FakeReranker::picking("");
-        let mut c =
-            Composer::new(BaseDict::from_bytes(&bytes).unwrap()).with_reranker(reranker.clone());
-        c.set_surrounding_text("他說");
-        press(&mut c, "su3");
-        c.key(ctrl('a'));
-        press(&mut c, "g4");
-        assert_eq!(reranker.last().0, "他說");
-    }
-
-    #[test]
-    fn arrows_and_esc_only_drop_the_selection() {
-        let bytes = dict_bytes();
-        for (key, cursor) in [
-            (Key::Esc, 2),
-            (Key::Left, 0),
-            (Key::Home, 0),
-            (Key::Right, 2),
-            (Key::End, 2),
-        ] {
-            let mut c = all_selected(&bytes);
-            let p = preedit(&c.key(key)).clone();
-            assert_eq!((p.text().as_str(), p.cursor), ("你好", cursor), "{key:?}");
-            assert!(!p.selected, "{key:?}");
-        }
-        // Enter 照常送出。
-        let mut c = all_selected(&bytes);
-        assert_eq!(c.key(Key::Enter)[0], Effect::Commit("你好".into()));
-    }
-
-    #[test]
-    fn host_shortcuts_keep_the_selection() {
-        let bytes = dict_bytes();
-        let mut c = all_selected(&bytes);
-        assert_eq!(c.key(ctrl('c')), [Effect::PassThrough]);
-        c.key(Key::Backspace);
-        assert!(c.is_empty());
     }
 
     #[test]
@@ -3955,7 +3817,7 @@ mod tests {
         press(&mut c, "g4");
         c.key(Key::Down);
         let effects = c.key(ctrl('a'));
-        assert!(preedit(&effects).selected);
+        assert_eq!(effects[0], Effect::Commit("是".into()));
         assert_eq!(effects.last(), Some(&Effect::HideCandidates));
         assert!(candidates(&effects).is_none());
     }

@@ -166,6 +166,9 @@ impl Line {
             VK_HOME => self.caret = 0,
             VK_END => self.caret = self.units.len(),
             _ if unit >= 0x20 && unit != 0x7F => {
+                if all {
+                    *self = Self::default();
+                }
                 self.units.insert(self.caret, unit);
                 self.caret += 1;
             }

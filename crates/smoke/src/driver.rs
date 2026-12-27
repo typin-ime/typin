@@ -260,11 +260,10 @@ impl<'a> Driver<'a> {
 
     /// 回到空白文件：關候選窗、清組字區、清空文字。
     pub fn reset(&self) -> Result<(), String> {
-        // 組字時全選只選組字區，兩輪才會連已經送出的一起清掉。
         self.keys(if self.host.traits().probe == Probe::Esc {
             "{esc}{esc}"
         } else {
-            "{selectall}{back}{selectall}{back}"
+            "{selectall}{back}"
         })?;
         self.clear()
     }

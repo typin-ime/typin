@@ -85,8 +85,6 @@ pub fn preedit_announcement(preedit: &Preedit) -> Option<String> {
     let display = preedit.display();
     if display.is_empty() {
         None
-    } else if preedit.selected {
-        Some(format!("{display}，已選取"))
     } else {
         Some(display)
     }
@@ -433,19 +431,9 @@ mod tests {
             ],
             cursor: 4,
             pending: "ㄍㄥ".into(),
-            selected: false,
         };
         assert_eq!(preedit_announcement(&p).as_deref(), Some("今天版本ㄍㄥ"));
         assert_eq!(preedit_announcement(&Preedit::default()), None);
-        let shown = preedit_announcement(&p).unwrap();
-        let selected = Preedit {
-            selected: true,
-            ..p
-        };
-        assert_eq!(
-            preedit_announcement(&selected),
-            Some(format!("{shown}，已選取"))
-        );
     }
 
     #[test]

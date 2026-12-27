@@ -20,7 +20,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CAPITAL, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetFocus, GetKeyState, VK_CAPITAL, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_PROP_ATTRIBUTE, IEnumTfDisplayAttributeInfo,
@@ -37,7 +37,9 @@ use windows::Win32::UI::TextServices::{
     TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
     TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GUITHREADINFO, GetGUIThreadInfo, PostMessageW, WM_KEYDOWN,
+};
 use windows_core::{
     BOOL, BSTR, ComObject, Error, GUID, IUnknown, IUnknownImpl, Interface, OutRef, Ref, Result,
     implement,
@@ -604,6 +606,23 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     }
 }
 
+/// 組字中的 Ctrl+A：引擎送出組字區，之後由宿主全選（D27）。
+fn is_select_all(event: ime_protocol::KeyEvent) -> bool {
+    event.key == ime_protocol::Key::Char('a') && event.ctrl && !event.alt && !event.shift
+}
+
+/// 把已經接手的鍵再交給有焦點的視窗。排在訊息佇列裡，宿主才會先收到剛送出的字，再處理這個鍵；
+/// 順序反過來的話，送出的字會蓋掉宿主全選的內容。
+fn send_key_again(wparam: WPARAM, lparam: LPARAM) {
+    // SAFETY: 只寄給這條執行緒自己的視窗，沒有傳指標。
+    unsafe {
+        let window = GetFocus();
+        if !window.is_invalid() {
+            let _ = PostMessageW(Some(window), WM_KEYDOWN, wparam, lparam);
+        }
+    }
+}
+
 fn key_down(vk: u16) -> bool {
     // SAFETY: GetKeyState 沒有前置條件。
     unsafe { GetKeyState(i32::from(vk)) < 0 }
@@ -653,7 +672,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         Ok(accepted.into())
     }
 
-    fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         let event = match self.prepare_key_down(wparam)? {
             KeyAction::PassThrough => return Ok(FALSE),
             KeyAction::ToggleFullwidth => {
@@ -694,6 +713,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 .RequestEditSession(client_id, &session, flags)?
                 .ok()?
         };
+        if is_select_all(event) {
+            send_key_again(wparam, lparam);
+        }
         Ok(TRUE)
     }
 
@@ -1853,12 +1875,7 @@ impl Inner {
             let marks = present::marks(preedit, candidates);
             // 有些宿主不支援文件屬性；底線失敗不影響打字。
             let _ = self.mark(ec, &range, Some(&marks));
-            if preedit.selected {
-                // 用宿主自己的選取反白（D27）。
-                self.select(ec, range.Clone()?)?;
-            } else {
-                self.place_caret(ec, &range, Some(caret))?;
-            }
+            self.place_caret(ec, &range, Some(caret))?;
             // 有螢幕報讀器監聽時，透過候選窗的 UIA provider 播報組字區變化。
             if windows::Win32::UI::Accessibility::UiaClientsAreListening().as_bool() {
                 self.service

@@ -544,7 +544,11 @@ impl ITfFnReconversion_Impl for TextService_Impl {
             if let Some(convertable) = convertable.as_mut() {
                 *convertable = (!blocked).into();
             }
-            new_range.write(range.as_ref().map(|r| r.Clone()).transpose()?)
+            let sent = (!blocked)
+                .then(|| range.as_ref().and_then(|r| self.sent_before(r)))
+                .flatten();
+            let given = || range.as_ref().map(|r| r.Clone()).transpose();
+            new_range.write(sent.map_or_else(given, |sent| Ok(Some(sent)))?)
         }
     }
 
@@ -966,6 +970,52 @@ impl TextService_Impl {
         }
     }
 
+    /// 傳統的欄位沒有選取時會轉換的範圍：`range` 前面剛送出的那一段。這種欄位只讓我們改一開始答應
+    /// 要轉的範圍，所以要先算出來。其他宿主、有選取、正在組字或沒有可以轉的字時是 `None`。
+    fn sent_before(&self, range: &ITfRange) -> Option<ITfRange> {
+        if !with(&self.composition, |c| c.is_none()).unwrap_or(false) {
+            return None;
+        }
+        // SAFETY: 介面指標有效。
+        let context = unsafe { range.GetContext() }.ok()?;
+        if !surrounding::is_transitory(&context) {
+            return None;
+        }
+        let client_id = with(&self.state, |s| s.client_id).ok()?;
+        let found = Rc::new(RefCell::new(None));
+        let read = TargetSession {
+            context: Sta(context.clone()),
+            given: Sta(Some(range.clone())),
+            found: Sta(Rc::clone(&found)),
+        };
+        if !run_now(&context, client_id, read, TF_ES_READ) {
+            return None;
+        }
+        let (target, None) = found.take()? else {
+            return None;
+        };
+        // 只問引擎會收回哪些字；問完清掉，剛送出的那一段它還記得。
+        let effects = with(&self.state, |s| {
+            let effects = s.link.reconvert(target, false, Instant::now());
+            s.link.reset(Instant::now());
+            effects
+        })
+        .ok()?
+        .ok()?;
+        let text = effects.into_iter().find_map(|e| match e {
+            Effect::Reclaim(text) => Some(text),
+            _ => None,
+        })?;
+        let sent = Rc::new(RefCell::new(None));
+        let find = SentSession {
+            context: Sta(context.clone()),
+            text,
+            sent: Sta(Rc::clone(&sent)),
+        };
+        run_now(&context, client_id, find, TF_ES_READ);
+        sent.take()
+    }
+
     /// `context` 的文字在哪裡、組字區要放在哪裡。
     fn locate(&self, context: ITfContext) -> Place {
         if let Some(parent) = surrounding::parent(&context) {
@@ -1385,6 +1435,21 @@ impl ITfEditSession_Impl for TargetSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
         let found = surrounding::target(ec, &self.context, self.given.as_ref());
         with(&self.found, |f| *f = found)
+    }
+}
+
+/// 唯讀編輯工作階段：找出插入點之前的 `text`，把它的範圍放進 `sent`。
+#[implement(ITfEditSession)]
+struct SentSession {
+    context: Sta<ITfContext>,
+    text: String,
+    sent: Sta<Rc<RefCell<Option<ITfRange>>>>,
+}
+
+impl ITfEditSession_Impl for SentSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let range = text_range(ec, &self.context, None, &self.text)?;
+        with(&self.sent, |s| *s = Some(range))
     }
 }
 

@@ -8,6 +8,7 @@ Changes that users will notice. The format follows [Keep a Changelog](https://ke
 
 - Automatic updates no longer download the same small files again and report an update at every check.
 - Ctrl+A while composing now also selects everything in the Start menu, Windows Settings, Windows Terminal and classic text fields.
+- Win+/ right after sending a sentence can change it again in classic text fields.
 - The ㄅ icon on the taskbar has thinner strokes, close to those of the 中 beside it.
 
 ## [0.1.0] - 2026-12-28

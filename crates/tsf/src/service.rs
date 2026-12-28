@@ -536,6 +536,12 @@ impl ITfFnReconversion_Impl for TextService_Impl {
         convertable: *mut BOOL,
     ) -> Result<()> {
         let blocked = with(&self.state, |s| s.password || s.keyboard_disabled)?;
+        // SAFETY: 介面指標有效。
+        let of = range.as_ref().and_then(|r| unsafe { r.GetContext() }.ok());
+        trace(&format!(
+            "QueryRange context={:?}",
+            of.as_ref().map(|c| c.as_raw())
+        ));
         // SAFETY: TSF 給的指標；`convertable` 可以是空的。
         unsafe {
             if let Some(convertable) = convertable.as_mut() {
@@ -552,6 +558,7 @@ impl ITfFnReconversion_Impl for TextService_Impl {
     /// Win+/，或宿主自己的「重新轉換」選單。使用者換了別的快捷鍵時不理 Win+/；TSF 不說是誰
     /// 要的，只能看 Windows 鍵是不是按著。
     fn Reconvert(&self, range: Ref<ITfRange>) -> Result<()> {
+        trace(&format!("Reconvert given={}", range.as_ref().is_some()));
         let chosen = with(&self.state, |s| s.shortcuts.reconvert)?;
         if chosen != ReconvertKey::WinSlash && win_held() {
             return Ok(());
@@ -661,6 +668,7 @@ fn is_select_all(event: ime_protocol::KeyEvent) -> bool {
 /// 替使用者再按一次 Ctrl+A。這時已經沒有組字，會照平常的路交給宿主。真的按鍵排在送出的字後面，
 /// 宿主才會先收到字再全選；順序反過來的話，送出的字會蓋掉全選的內容。開始選單、設定、終端機與
 /// 傳統的 `EDIT` 都不理會只寄給視窗的按鍵訊息，所以不能只寄訊息。
+#[allow(dead_code)]
 fn press_select_all_again(wparam: WPARAM, lparam: LPARAM) {
     if receives_input() && send_input(&select_all_keys(ctrl_is_held())) {
         return;
@@ -824,7 +832,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 .ok()?
         };
         if is_select_all(event) {
-            press_select_all_again(wparam, lparam);
+            trace("select all: hand the key back");
+            let _ = (wparam, lparam);
+            return Ok(FALSE);
         }
         Ok(TRUE)
     }
@@ -1057,6 +1067,12 @@ impl TextService_Impl {
             return Err(nothing);
         }
         let (target, range) = found.take().ok_or(nothing)?;
+        trace(&format!(
+            "target before={} selected={} after={}",
+            target.before.chars().count(),
+            target.selected.chars().count(),
+            target.after.chars().count()
+        ));
         let effects = with(&self.state, |s| {
             s.link.reconvert(target, s.reading_lookup, Instant::now())
         })
@@ -1607,7 +1623,11 @@ struct EditSession {
 
 impl ITfEditSession_Impl for EditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
-        self.inner.apply(ec)
+        let result = self.inner.apply(ec);
+        if let Err(e) = &result {
+            trace(&format!("apply {e:?}"));
+        }
+        result
     }
 }
 
@@ -1910,7 +1930,9 @@ impl Inner {
     /// 原文放回去。回傳改寫前這段文字的螢幕位置，讓非同步排版的宿主
     /// 在同一個編輯工作階段裡仍能定位候選窗。
     fn reclaim(&self, ec: u32, text: &str) -> Result<Option<Bounds>> {
-        let range = text_range(ec, &self.context, self.reclaim.as_ref(), text)?;
+        trace(&format!("reclaim range={}", self.reclaim.is_some()));
+        let range = text_range(ec, &self.context, self.reclaim.as_ref(), text)
+            .inspect_err(|e| trace(&format!("text_range {e:?}")))?;
         // SAFETY: 在 TSF 給的編輯工作階段 `ec` 之內。
         let before = unsafe {
             let mut rect = RECT::default();
@@ -1933,11 +1955,15 @@ impl Inner {
             };
             let composition = match start() {
                 Ok(composition) => composition,
-                Err(_) => {
-                    range.SetText(ec, 0, &[])?;
+                Err(e) => {
+                    trace(&format!("StartComposition {e:?}"));
+                    range
+                        .SetText(ec, 0, &[])
+                        .inspect_err(|e| trace(&format!("SetText {e:?}")))?;
                     match self.place_caret(ec, &range, None).and_then(|()| start()) {
                         Ok(composition) => composition,
                         Err(e) => {
+                            trace(&format!("second StartComposition {e:?}"));
                             range.SetText(ec, 0, &wide(text))?;
                             return Err(e);
                         }

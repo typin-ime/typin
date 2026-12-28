@@ -1,0 +1,42 @@
+# 只在這個分支：在用完就丟的電腦上安裝輸入法，用真的按鍵重現「重新轉換」的問題。
+name: Smoke diagnosis
+
+on:
+  push:
+    branches: [test/reconvert-in-classic-fields]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/base-dict
+      - name: 建置
+        run: cargo build --release -p ime-engine -p ime-tsf -p ime-smoke
+      - name: 安裝
+        shell: pwsh
+        run: |
+          # 設定介面用不到，放一個佔位檔，省下編譯時間。
+          New-Item -ItemType Directory -Force settings/target/release | Out-Null
+          Set-Content settings/target/release/ime-settings.exe ''
+          ./scripts/tsf-install.ps1 -NoBuild
+      - name: 測試
+        shell: pwsh
+        run: |
+          $trace = Join-Path ([IO.Path]::GetTempPath()) 'typin-trace.txt'
+          foreach ($name in 'edit', 'settings', 'start', 'edge') {
+              ./target/release/ime-smoke.exe run --host $name --engine "$env:ProgramFiles\Typin Dev\ime-engine.exe" --out "out/$name"
+              if (Test-Path $trace) { New-Item -ItemType Directory -Force out | Out-Null; Move-Item $trace "out/$name-trace.txt" }
+          }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke
+          path: out

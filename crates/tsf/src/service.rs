@@ -564,6 +564,7 @@ impl ITfFnReconversion_Impl for TextService_Impl {
 impl ITfThreadFocusSink_Impl for TextService_Impl {
     /// 宿主回到前景：離開期間 Caps Lock、模式或焦點欄位可能變了，重新同步狀態與指示器。
     fn OnSetThreadFocus(&self) -> Result<()> {
+        trace("OnSetThreadFocus");
         let _ = with(&self.state, |s| {
             if let Some(slot) = &s.compartment {
                 s.english = mode::read(&slot.compartment);
@@ -581,6 +582,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
 
     /// 切到別的程式：未送出的組字留在原文件並結束組字、重置引擎，關閉候選窗與小膠囊。
     fn OnKillThreadFocus(&self) -> Result<()> {
+        trace("OnKillThreadFocus");
         self.settle_focus_loss();
         Ok(())
     }
@@ -599,6 +601,18 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     fn OnSetFocus(&self, focus: Ref<ITfDocumentMgr>, _prev: Ref<ITfDocumentMgr>) -> Result<()> {
         // SAFETY: TSF 傳入的文件管理員指標有效。
         let context = focus.as_ref().and_then(|dm| unsafe { dm.GetTop().ok() });
+        trace(&format!(
+            "OnSetFocus context={:?} parent={:?} window={:?} composing={} in={} composing_window={:?}",
+            context.as_ref().map(|c| c.as_raw()),
+            context
+                .as_ref()
+                .and_then(surrounding::parent)
+                .map(|c| c.as_raw()),
+            owner::window_of(context.as_ref()),
+            with(&self.composition, |c| c.is_some()).unwrap_or(false),
+            context.as_ref().is_some_and(|c| self.is_composing_in(c)),
+            self.composing_window.get(),
+        ));
         if !context.as_ref().is_some_and(|c| self.is_composing_in(c)) {
             self.settle_focus_loss();
         }
@@ -614,6 +628,28 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     fn OnPopContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
         self.check_password(self.focused_context(), false);
         Ok(())
+    }
+}
+
+/// 只在這個分支：把事件的順序寫進檔案，查 Win+/ 之後組字為什麼結束。
+fn trace(what: &str) {
+    use std::io::Write;
+    let path = std::env::temp_dir().join("typin-trace.txt");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        // SAFETY: 只查詢。
+        let (thread, focus) = unsafe { (GetCurrentThreadId(), GetFocus()) };
+        let _ = writeln!(
+            f,
+            "{:?} pid={} tid={thread} focus={focus:?} {what}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default(),
+            std::process::id()
+        );
     }
 }
 
@@ -817,6 +853,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
         _ecwrite: u32,
         _composition: Ref<ITfComposition>,
     ) -> Result<()> {
+        trace("OnCompositionTerminated");
         with(&self.composition, |c| *c = None)?;
         self.hide_candidates();
         with(&self.state, |s| s.link.reset(Instant::now()))
@@ -939,10 +976,19 @@ impl TextService_Impl {
         let of_range = given.as_ref().and_then(|r| unsafe { r.GetContext() }.ok());
         let context = context.or(of_range).or_else(|| self.focused_context());
         let place = context.map(|c| self.locate(c));
+        trace(&format!(
+            "reconvert typing={:?} parent={:?}",
+            place.as_ref().map(|p| p.typing.as_raw()),
+            place
+                .as_ref()
+                .and_then(|p| p.parent.as_ref())
+                .map(|p| p.as_raw())
+        ));
         let result = place
             .as_ref()
             .ok_or(CannotReconvert::Nothing)
             .and_then(|place| self.restore(place, given, client_id));
+        trace(&format!("reconvert done ok={}", result.is_ok()));
         settle_dropped_link(self);
         self.refresh_indicator();
         if let Err(reason) = result {
@@ -1088,6 +1134,7 @@ impl TextService_Impl {
     /// 焦點離開（切換視窗、分頁、欄位或輸入法）：把未送出的組字保留在原文件並結束組字、
     /// 重置引擎、關掉候選窗與小膠囊，避免組字跑到別的視窗或消失。
     fn settle_focus_loss(&self) {
+        trace("settle_focus_loss");
         self.hide_candidates();
         self.hide_pill();
         let _ = keep_composition_async(self);

@@ -108,6 +108,8 @@ struct State {
     cookies: Vec<u32>,
     /// 單按 Shift 的偵測。
     tap: ShiftTap,
+    /// 宿主先問過（OnTestKeyDown）才交來這個按鍵。
+    tested: bool,
     /// 目前的中英模式（全域 compartment 的值，變動時由 OnChange 更新）。
     english: bool,
     /// 目前的全半形英數模式（全域 compartment 的值）。
@@ -206,6 +208,7 @@ impl TextService {
                 atoms: [0; 3],
                 cookies: Vec::new(),
                 tap: ShiftTap::default(),
+                tested: false,
                 english: false,
                 fullwidth: false,
                 halfwidth_punctuation: false,
@@ -547,7 +550,11 @@ impl ITfFnReconversion_Impl for TextService_Impl {
             if let Some(convertable) = convertable.as_mut() {
                 *convertable = (!blocked).into();
             }
-            new_range.write(range.as_ref().map(|r| r.Clone()).transpose()?)
+            let sent = (!blocked)
+                .then(|| range.as_ref().and_then(|r| self.sent_before(r)))
+                .flatten();
+            let given = || range.as_ref().map(|r| r.Clone()).transpose();
+            new_range.write(sent.map_or_else(given, |sent| Ok(Some(sent)))?)
         }
     }
 
@@ -665,12 +672,14 @@ fn is_select_all(event: ime_protocol::KeyEvent) -> bool {
     event.key == ime_protocol::Key::Char('a') && event.ctrl && !event.alt && !event.shift
 }
 
-/// 替使用者再按一次 Ctrl+A。這時已經沒有組字，會照平常的路交給宿主。真的按鍵排在送出的字後面，
-/// 宿主才會先收到字再全選；順序反過來的話，送出的字會蓋掉全選的內容。開始選單、設定、終端機與
-/// 傳統的 `EDIT` 都不理會只寄給視窗的按鍵訊息，所以不能只寄訊息。
-#[allow(dead_code)]
-fn press_select_all_again(wparam: WPARAM, lparam: LPARAM) {
-    if receives_input() && send_input(&select_all_keys(ctrl_is_held())) {
+/// 宿主問過我們要不要接手的 Ctrl+A 已經算我們的了，還給它沒有用，要再交一次。送出的字要先到，
+/// 順序反過來的話，全選時還沒有字。傳統的欄位等我們回來之後才收到字，所以替使用者再按一次：
+/// 真的按鍵排在所有訊息後面。其他宿主的字已經在文件裡，寄訊息就好，才不會排到使用者接著打的
+/// 按鍵後面。
+fn pass_select_all_on(context: &ITfContext, wparam: WPARAM, lparam: LPARAM) {
+    let classic = surrounding::parent(context).is_some();
+    trace(&format!("pass_select_all_on classic={classic}"));
+    if classic && receives_input() && send_input(&select_all_keys(ctrl_is_held())) {
         return;
     }
     // SAFETY: 只寄給這條執行緒自己的視窗，沒有傳指標。
@@ -784,7 +793,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             KeyAction::ToggleFullwidth | KeyAction::Reconvert => return Ok(TRUE),
             KeyAction::Forward(event) => event,
         };
-        let accepted = with(&self.state, |s| s.link.test_key(event, Instant::now()))?;
+        let accepted = with(&self.state, |s| {
+            s.tested = true;
+            s.link.test_key(event, Instant::now())
+        })?;
         settle_dropped_link(self);
         self.refresh_indicator();
         Ok(accepted.into())
@@ -807,7 +819,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         if !event.english && !event.caps_lock {
             self.send_surrounding_text(pic.as_ref());
         }
-        let effects = with(&self.state, |s| s.link.key(event, Instant::now()))?;
+        let (tested, effects) = with(&self.state, |s| {
+            let tested = std::mem::take(&mut s.tested);
+            (tested, s.link.key(event, Instant::now()))
+        })?;
         settle_dropped_link(self);
         self.refresh_indicator();
         let Some(effects) = effects else {
@@ -832,9 +847,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 .ok()?
         };
         if is_select_all(event) {
-            trace("select all: hand the key back");
-            let _ = (wparam, lparam);
-            return Ok(FALSE);
+            if !tested {
+                return Ok(FALSE);
+            }
+            pass_select_all_on(&context, wparam, lparam);
         }
         Ok(TRUE)
     }
@@ -1004,6 +1020,58 @@ impl TextService_Impl {
         if let Err(reason) = result {
             self.announce(place.map(|p| p.typing), why_not(reason), Vec::new());
         }
+    }
+
+    /// 沒有選取時會轉換的那一段：`range` 前面剛送出的文字。傳統的欄位只讓我們改一開始答應要轉的
+    /// 範圍，所以要先算出來。有選取、正在組字或沒有可以轉的字時是 `None`。
+    fn sent_before(&self, range: &ITfRange) -> Option<ITfRange> {
+        if !with(&self.composition, |c| c.is_none()).unwrap_or(false) {
+            return None;
+        }
+        // SAFETY: 介面指標有效。
+        let context = unsafe { range.GetContext() }.ok()?;
+        // SAFETY: 同上。
+        let status = unsafe { context.GetStatus() };
+        trace(&format!(
+            "sent_before status={:?} parent={}",
+            status.map(|s| (s.dwDynamicFlags, s.dwStaticFlags)),
+            surrounding::parent(&context).is_some()
+        ));
+        let client_id = with(&self.state, |s| s.client_id).ok()?;
+        let found = Rc::new(RefCell::new(None));
+        let read = TargetSession {
+            context: Sta(context.clone()),
+            given: Sta(Some(range.clone())),
+            found: Sta(Rc::clone(&found)),
+        };
+        if !run_now(&context, client_id, read, TF_ES_READ) {
+            trace("sent_before: no read session");
+            return None;
+        }
+        let (target, None) = found.take()? else {
+            return None;
+        };
+        // 只問引擎會收回哪些字；問完清掉，剛送出的那一段它還記得。
+        let effects = with(&self.state, |s| {
+            let effects = s.link.reconvert(target, false, Instant::now());
+            s.link.reset(Instant::now());
+            effects
+        })
+        .ok()?
+        .ok()?;
+        let text = effects.into_iter().find_map(|e| match e {
+            Effect::Reclaim(text) => Some(text),
+            _ => None,
+        })?;
+        let sent = Rc::new(RefCell::new(None));
+        let find = SentSession {
+            context: Sta(context.clone()),
+            text,
+            sent: Sta(Rc::clone(&sent)),
+        };
+        let ok = run_now(&context, client_id, find, TF_ES_READ);
+        trace(&format!("sent_before: found={ok}"));
+        sent.take()
     }
 
     /// `context` 的文字在哪裡、組字區要放在哪裡。
@@ -1432,6 +1500,21 @@ impl ITfEditSession_Impl for TargetSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
         let found = surrounding::target(ec, &self.context, self.given.as_ref());
         with(&self.found, |f| *f = found)
+    }
+}
+
+/// 唯讀編輯工作階段：找出插入點之前的 `text`，把它的範圍放進 `sent`。
+#[implement(ITfEditSession)]
+struct SentSession {
+    context: Sta<ITfContext>,
+    text: String,
+    sent: Sta<Rc<RefCell<Option<ITfRange>>>>,
+}
+
+impl ITfEditSession_Impl for SentSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let range = text_range(ec, &self.context, None, &self.text)?;
+        with(&self.sent, |s| *s = Some(range))
     }
 }
 

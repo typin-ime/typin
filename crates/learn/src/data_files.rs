@@ -52,13 +52,14 @@ impl DataFiles {
         self.updates.as_deref()
     }
 
-    /// 現在該用的。裝了比下載的還新的程式時，用程式附的。
+    /// 現在該用的。裝了比下載的還新的程式時，用程式附的。編號相同時用下載的：那是補上程式
+    /// 少了或壞了的檔案，不認的話每次檢查都會再補一次。
     pub fn current(&self) -> DataSet {
         let updated = self.updates.as_deref().and_then(|updates| {
             let name = std::fs::read_to_string(updates.join(CURRENT)).ok()?;
             let serial = serial_of(name.trim())?;
             let dir = updates.join(name.trim());
-            (serial > bundled_serial(&self.dict) && dir.is_dir()).then_some((dir, serial))
+            (serial >= bundled_serial(&self.dict) && dir.is_dir()).then_some((dir, serial))
         });
         DataSet {
             updated,

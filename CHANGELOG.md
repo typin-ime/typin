@@ -4,6 +4,10 @@ Changes that users will notice. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+### Fixed
+
+- Automatic updates no longer download the same small files again and report an update at every check.
+
 ## [0.1.0] - 2026-12-28
 
 The first public release, a Beta.

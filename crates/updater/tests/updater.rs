@@ -278,6 +278,20 @@ fn a_damaged_download_is_repaired_next_time() {
 }
 
 #[test]
+fn a_file_missing_from_the_program_is_downloaded_once() {
+    let env = Env::new("missing-beside-program");
+    std::fs::write(env.dir.join("program/data-version"), "1").unwrap();
+    let files = [("base.dict", "installed"), ("anime.NOTICE.txt", "出處")];
+    env.publish(1, &files, &[]);
+    assert_eq!(env.check(), Some(Outcome::Updated));
+    assert_eq!(env.data("anime.NOTICE.txt"), "出處");
+    env.server.take_requested();
+
+    assert_eq!(env.check(), Some(Outcome::UpToDate));
+    assert_eq!(env.server.take_requested(), [MANIFEST]);
+}
+
+#[test]
 fn requests_carry_nothing_but_the_file_name() {
     let env = Env::new("requests");
     let zelda = pack("薩爾達", "林克");

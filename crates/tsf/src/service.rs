@@ -13,14 +13,20 @@ use ime_options::Options;
 use ime_options::shortcuts::{ReconvertKey, UserShortcuts};
 use ime_protocol::{CandidateList, CannotReconvert, Effect, Notice, Preedit};
 use windows::Win32::Foundation::{
-    E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, FALSE, HWND, LPARAM, POINT, RECT, TRUE, WPARAM,
+    E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, FALSE, HANDLE, HWND, LPARAM, POINT, RECT, TRUE,
+    WPARAM,
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::StationsAndDesktops::{
+    GetThreadDesktop, GetUserObjectInformationW, UOI_IO,
+};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, VK_CAPITAL, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetFocus, GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+    KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_A,
+    VK_CAPITAL, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_PROP_ATTRIBUTE, IEnumTfDisplayAttributeInfo,
@@ -102,6 +108,8 @@ struct State {
     cookies: Vec<u32>,
     /// 單按 Shift 的偵測。
     tap: ShiftTap,
+    /// 宿主先問過要不要接手（OnTestKeyDown），才交來這個按鍵。
+    tested: bool,
     /// 目前的中英模式（全域 compartment 的值，變動時由 OnChange 更新）。
     english: bool,
     /// 目前的全半形英數模式（全域 compartment 的值）。
@@ -200,6 +208,7 @@ impl TextService {
                 atoms: [0; 3],
                 cookies: Vec::new(),
                 tap: ShiftTap::default(),
+                tested: false,
                 english: false,
                 fullwidth: false,
                 halfwidth_punctuation: false,
@@ -616,9 +625,17 @@ fn is_select_all(event: ime_protocol::KeyEvent) -> bool {
     event.key == ime_protocol::Key::Char('a') && event.ctrl && !event.alt && !event.shift
 }
 
-/// 把已經接手的鍵再交給有焦點的視窗。排在訊息佇列裡，宿主才會先收到剛送出的字，再處理這個鍵；
-/// 順序反過來的話，送出的字會蓋掉宿主全選的內容。
-fn send_key_again(wparam: WPARAM, lparam: LPARAM) {
+/// 把 Ctrl+A 再交給宿主一次。先問過才交來按鍵的宿主，已經當成這個鍵歸我們，交還沒有用；沒有先問
+/// 的（開始選單、設定、終端機、Chrome）交還就會自己處理，不必來這裡。
+///
+/// 送出的字要先到，順序反過來的話，全選時還沒有字。傳統的欄位等我們回來之後才收到字，所以替
+/// 使用者再按一次：真的按鍵排在所有訊息後面。其他宿主的字已經在文件裡，寄訊息就好，才不會排到
+/// 使用者接著按的鍵後面。
+fn pass_select_all_on(context: &ITfContext, wparam: WPARAM, lparam: LPARAM) {
+    let classic = surrounding::parent(context).is_some();
+    if classic && receives_input() && send_input(&select_all_keys(ctrl_is_held())) {
+        return;
+    }
     // SAFETY: 只寄給這條執行緒自己的視窗，沒有傳指標。
     unsafe {
         let window = GetFocus();
@@ -626,6 +643,65 @@ fn send_key_again(wparam: WPARAM, lparam: LPARAM) {
             let _ = PostMessageW(Some(window), WM_KEYDOWN, wparam, lparam);
         }
     }
+}
+
+/// 要按下（`true`）與放開的鍵。使用者還按著 Ctrl 時不能替他放開，否則接著按的 C 會變成打字。
+fn select_all_keys(ctrl_held: bool) -> Vec<(VIRTUAL_KEY, bool)> {
+    let a = [(VK_A, true), (VK_A, false)];
+    if ctrl_held {
+        a.to_vec()
+    } else {
+        [&[(VK_CONTROL, true)], &a[..], &[(VK_CONTROL, false)]].concat()
+    }
+}
+
+/// Ctrl 現在是不是真的按著。不看 `GetKeyState`：那是正在處理的按鍵當時的狀態，可能已經放開了。
+fn ctrl_is_held() -> bool {
+    // SAFETY: 沒有前置條件。
+    unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0 }
+}
+
+/// 這條執行緒的桌面就是使用者正在用的那一個。在別的桌面上送出的按鍵不能跑到使用者的畫面。
+fn receives_input() -> bool {
+    let mut receives = BOOL(0);
+    // SAFETY: 桌面代碼不必關閉；緩衝區是一個 BOOL，大小正確。
+    unsafe {
+        GetThreadDesktop(GetCurrentThreadId()).is_ok_and(|desktop| {
+            GetUserObjectInformationW(
+                HANDLE(desktop.0),
+                UOI_IO,
+                Some((&raw mut receives).cast()),
+                size_of::<BOOL>() as u32,
+                None,
+            )
+            .is_ok()
+        }) && receives.as_bool()
+    }
+}
+
+/// 送出按鍵；系統不收時回傳 `false`。
+fn send_input(keys: &[(VIRTUAL_KEY, bool)]) -> bool {
+    let inputs: Vec<INPUT> = keys
+        .iter()
+        .map(|&(key, down)| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: key,
+                    // SAFETY: 沒有前置條件。
+                    wScan: unsafe { MapVirtualKeyW(key.0.into(), MAPVK_VK_TO_VSC) } as u16,
+                    dwFlags: if down {
+                        KEYBD_EVENT_FLAGS(0)
+                    } else {
+                        KEYEVENTF_KEYUP
+                    },
+                    ..Default::default()
+                },
+            },
+        })
+        .collect();
+    // SAFETY: 陣列有效，大小正確。
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) as usize == inputs.len() }
 }
 
 fn key_down(vk: u16) -> bool {
@@ -671,7 +747,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             KeyAction::ToggleFullwidth | KeyAction::Reconvert => return Ok(TRUE),
             KeyAction::Forward(event) => event,
         };
-        let accepted = with(&self.state, |s| s.link.test_key(event, Instant::now()))?;
+        let accepted = with(&self.state, |s| {
+            s.tested = true;
+            s.link.test_key(event, Instant::now())
+        })?;
         settle_dropped_link(self);
         self.refresh_indicator();
         Ok(accepted.into())
@@ -694,7 +773,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         if !event.english && !event.caps_lock {
             self.send_surrounding_text(pic.as_ref());
         }
-        let effects = with(&self.state, |s| s.link.key(event, Instant::now()))?;
+        let (tested, effects) = with(&self.state, |s| {
+            let tested = std::mem::take(&mut s.tested);
+            (tested, s.link.key(event, Instant::now()))
+        })?;
         settle_dropped_link(self);
         self.refresh_indicator();
         let Some(effects) = effects else {
@@ -719,7 +801,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 .ok()?
         };
         if is_select_all(event) {
-            send_key_again(wparam, lparam);
+            if !tested {
+                return Ok(FALSE);
+            }
+            pass_select_all_on(&context, wparam, lparam);
         }
         Ok(TRUE)
     }
@@ -1944,5 +2029,47 @@ impl Inner {
         };
         drop(ManuallyDrop::into_inner(selection.range));
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Foundation::GENERIC_ALL;
+    use windows::Win32::System::StationsAndDesktops::{
+        CreateDesktopW, DESKTOP_CONTROL_FLAGS, SetThreadDesktop,
+    };
+    use windows_core::w;
+
+    use super::*;
+
+    #[test]
+    fn a_held_ctrl_is_not_released_for_the_user() {
+        let a = [(VK_A, true), (VK_A, false)];
+        assert_eq!(select_all_keys(true), a);
+        assert_eq!(
+            select_all_keys(false),
+            [(VK_CONTROL, true), a[0], a[1], (VK_CONTROL, false)]
+        );
+    }
+
+    #[test]
+    fn no_keys_are_sent_from_a_desktop_nobody_sees() {
+        let receives = std::thread::spawn(|| {
+            // SAFETY: 這條執行緒還沒有任何視窗；桌面在程序結束前都開著。
+            unsafe {
+                let desktop = CreateDesktopW(
+                    w!("typin-no-input"),
+                    None,
+                    None,
+                    DESKTOP_CONTROL_FLAGS(0),
+                    GENERIC_ALL.0,
+                    None,
+                )
+                .unwrap();
+                SetThreadDesktop(desktop).unwrap();
+            }
+            receives_input()
+        });
+        assert!(!receives.join().unwrap());
     }
 }

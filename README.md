@@ -4,7 +4,7 @@
 <p align="center"><a href="https://typin-ime.github.io/">官網</a> · <a href="https://typin-ime.github.io/guide/">使用說明</a> · <a href="docs/README.md">文件</a> · <a href="README.en.md">English</a></p>
 
 > [!NOTE]
-> 第一個 Beta 還沒發布，目前要[從原始碼建置](#建置)。支援 64 位元的 Windows 11 與大千鍵盤，還不能在 32 位元的程式裡使用。
+> 目前是 Beta，從 [Releases](https://github.com/typin-ime/typin/releases/latest) 下載。支援 64 位元的 Windows 11 與大千鍵盤，還不能在 32 位元的程式裡使用。
 
 ## 效能
 

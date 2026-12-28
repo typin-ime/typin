@@ -2,7 +2,9 @@
 //! 少一個圖示或一包主題詞庫，不值得讓整個安裝失敗。
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use ime_options::installing;
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
     INSTALLMESSAGE_INFO, MSIHANDLE, MsiCloseHandle, MsiCreateRecord, MsiGetPropertyW,
@@ -76,12 +78,25 @@ fn run(install: MSIHANDLE, what: &str, action: impl FnOnce(&Path, &User) -> Vec<
     ERROR_SUCCESS
 }
 
-/// 停掉從安裝資料夾啟動的引擎、設定介面與更新程序，才換得掉檔案。需要系統管理員權限。
+/// 停掉從安裝資料夾啟動的引擎、設定介面與更新程序，才換得掉檔案；在 `AllowEngine` 之前，正在用的程式
+/// 不會再把引擎叫起來。需要系統管理員權限。
 #[unsafe(no_mangle)]
 extern "system" fn StopRunning(install: MSIHANDLE) -> u32 {
     run(install, "StopRunning", |program, _| {
+        let marked = installing::begin().map_err(Into::into);
         processes::stop_in(program);
-        Vec::new()
+        // 剛好在寫記號的那一刻被叫起來的。
+        std::thread::sleep(Duration::from_millis(200));
+        processes::stop_in(program);
+        problems([marked])
+    })
+}
+
+/// 檔案都換好、刪好或復原了，正在用的程式可以再把引擎叫起來。需要系統管理員權限。
+#[unsafe(no_mangle)]
+extern "system" fn AllowEngine(install: MSIHANDLE) -> u32 {
+    run(install, "AllowEngine", |_, _| {
+        problems([installing::end().map_err(Into::into)])
     })
 }
 

@@ -64,7 +64,11 @@ function Test-InList {
     @($all | ForEach-Object InputMethodTips) -contains $tip
 }
 
+# 安裝時不讓別的程式把引擎叫起來的記號；留著的話，會有幾分鐘不能打字。
+function Assert-NoMark { Assert '安裝中的記號拿掉了' (-not (Test-Path 'HKLM:\SOFTWARE\Typin Installing')) }
+
 function Assert-Installed([string]$Version) {
+    Assert-NoMark
     $same = Get-ChildItem $files -Recurse -File | Where-Object {
         $there = Join-Path $installed ([IO.Path]::GetRelativePath($files, $_.FullName))
         -not (Test-Path $there) -or (Get-FileHash $there).Hash -ne (Get-FileHash $_).Hash
@@ -92,6 +96,8 @@ function Assert-Removed {
     Assert '沒有下載的資料' (-not (Test-Path $local))
     Assert '開始功能表沒有設定' (-not (Test-Path $shortcut))
     Assert '「已安裝的應用程式」裡沒有' (@(Get-Entry).Count -eq 0)
+    Assert-NoMark
+    if (Test-Path $installed) { Get-ChildItem $installed -Recurse | ForEach-Object { Write-Host "       留下 $($_.FullName)" } }
 }
 
 function Assert-Types {

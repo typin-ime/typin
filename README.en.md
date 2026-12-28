@@ -4,7 +4,7 @@
 <p align="center"><a href="https://typin-ime.github.io/">Website</a> · <a href="https://typin-ime.github.io/guide/">User guide</a> · <a href="docs/README.md">Documentation</a> · <a href="README.md">繁體中文</a></p>
 
 > [!NOTE]
-> The first Beta is not out yet. For now, Typin has to be [built from source](#build). It supports 64-bit Windows 11 and the Daqian (大千) keyboard layout, and does not work in 32-bit programs yet. The website and most of the documentation are in Traditional Chinese.
+> Typin is in Beta. Download it from [Releases](https://github.com/typin-ime/typin/releases/latest). It supports 64-bit Windows 11 and the Daqian (大千) keyboard layout, and does not work in 32-bit programs yet. The website and most of the documentation are in Traditional Chinese.
 
 ## Performance
 

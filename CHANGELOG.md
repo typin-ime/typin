@@ -4,7 +4,9 @@ Changes that users will notice. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
-These will be in 0.1.0 Beta, the first public release.
+## [0.1.0] - 2026-12-28
+
+The first public release, a Beta.
 
 ### Added
 
@@ -27,4 +29,5 @@ These will be in 0.1.0 Beta, the first public release.
 - Automatic updates of dictionaries, phrase packs and the model. They are off until you turn them on, only download, and use only files signed by this project.
 - A choice of keys for each shortcut, and a choice of taskbar icons.
 
-[Unreleased]: https://github.com/typin-ime/typin/commits/main
+[Unreleased]: https://github.com/typin-ime/typin/compare/v0.1.0...main
+[0.1.0]: https://github.com/typin-ime/typin/releases/tag/v0.1.0

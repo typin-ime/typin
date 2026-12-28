@@ -149,17 +149,17 @@ body{padding:32px;width:1304px}.grid[id]{display:grid;gap:40px;justify-items:sta
 </div>
 <script>
 const logo=s=>`<svg width="${s}" height="${s}" viewBox="0 0 256 256" aria-hidden="true"><path fill="#ffc53d" d="M84 0H172C232 0 256 24 256 84V172C256 232 232 256 172 256H84C24 256 0 232 0 172V84C0 24 24 0 84 0Z"/><path fill="none" stroke="#2b2118" stroke-width="${s<30?32:22}" stroke-linecap="round" stroke-linejoin="round" d="${s<30?'M40 120 76 84M180 84 216 120M92 144 128 180 164 144':'M48 124 80 96M176 96 208 124M98 142 128 170 158 142'}"/></svg>`;
-const winmark=`<svg width="17" height="17" viewBox="0 0 17 17" fill="currentColor" aria-hidden="true"><path d="M0 0h8v8H0zM9 0h8v8H9zM0 9h8v8H0zM9 9h8v8H9z"/></svg>`;
+const arrow=`<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2v9M5 7.5l4 4 4-4M2.5 15.5h13"/></svg>`;
 const caps=`<div class="cap" aria-hidden="true"><i>&#xE921;</i><i>&#xE922;</i><i>&#xE8BB;</i></div>`;
 const head=`<header class="w top"><b>${logo(28)}Typin</b><nav><a href="#">使用說明</a><a href="#">常見問題</a><a href="#">更新日誌</a><a href="#" style="display:inline-flex;align-items:center;gap:7px"><svg width="20" height="20" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a></nav></header>`;
-const get=`<div class="get"><a class="dl" href="#">${winmark}下載 Windows 版</a><small>免費，適用 Windows 11</small></div><span class="ver">0.1.0 Beta<a href="#">更新日誌</a></span>`;
+const get=`<div class="get"><a class="dl" href="#">${arrow}下載 Windows 版</a><small>免費，適用 Windows 11</small></div><span class="ver">0.1.0 Beta<a href="#">更新日誌</a></span>`;
 const cand=(a,on=0,arrows='')=>`<div class="cand" role="img" aria-label="候選窗">${a.map((c,i)=>`<span class="${i===on?'on':''}"><small>${(i+1)%10}</small>${c}</span>`).join('')}${arrows}</div>`;
 const faq=`<div class="w sec"><h2>大家會問的</h2><div class="faq">
 <details open><summary>下載時 Windows 說「不常下載」或「已保護您的電腦」，正常嗎？</summary><p>正常，因為我們還沒買程式碼簽章。按「其他資訊」再按「仍要執行」就能安裝。</p></details>
 <details><summary>要錢嗎？</summary><p>不用，也沒有付費版。</p></details>
 <details><summary>我打的字會被傳出去嗎？</summary><p>不會，全部留在你的電腦裡。</p></details>
 <details><summary>可以和微軟注音一起用嗎？</summary><p>可以，按 <kbd>Win</kbd> <kbd>空白鍵</kbd> 切換。</p></details></div></div>`;
-const end=t=>`<div class="w end"><h2>${t}</h2><a class="dl" href="#">${winmark}下載 Windows 版</a></div><footer class="w foot"><span>Typin</span><a href="#">原始碼</a><a href="#">更新日誌</a><a href="#">回報問題</a></footer>`;
+const end=t=>`<div class="w end"><h2>${t}</h2><a class="dl" href="#">${arrow}下載 Windows 版</a></div><footer class="w foot"><span>Typin</span><a href="#">原始碼</a><a href="#">更新日誌</a><a href="#">回報問題</a></footer>`;
 
 
 const av={'阿哲':['#5b7f95','哲'],'小夏':['#b0654f','夏'],'阿明':['#6f7a4f','明']};

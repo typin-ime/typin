@@ -31,7 +31,7 @@ jobs:
         run: |
           $trace = Join-Path ([IO.Path]::GetTempPath()) 'typin-trace.txt'
           $i = 0
-          foreach ($name in 'edit', 'start', 'settings', 'start', 'firefox', 'edge', 'firefox', 'chrome') {
+          foreach ($name in 'edit', 'settings', 'start', 'start', 'firefox', 'firefox', 'edge', 'chrome', 'edit') {
               ./target/release/ime-smoke.exe run --host $name --engine "$env:ProgramFiles\Typin Dev\ime-engine.exe" --out "out/$((++$i))-$name"
               if (Test-Path $trace) { New-Item -ItemType Directory -Force out | Out-Null; Move-Item $trace "out/$i-$name-trace.txt" }
           }

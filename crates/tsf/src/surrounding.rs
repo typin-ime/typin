@@ -6,7 +6,7 @@
 use windows::Win32::System::Variant::VT_UNKNOWN;
 use windows::Win32::UI::TextServices::{
     GUID_COMPARTMENT_TRANSITORYEXTENSION_PARENT, ITfCompartmentMgr, ITfContext, ITfDocumentMgr,
-    ITfRange, ITfThreadMgr, TF_ANCHOR_END, TF_ANCHOR_START,
+    ITfRange, ITfThreadMgr, TF_ANCHOR_END, TF_ANCHOR_START, TS_SS_TRANSITORY,
 };
 use windows_core::Interface;
 
@@ -163,6 +163,13 @@ pub fn parent(context: &ITfContext) -> Option<ITfContext> {
         let parent: ITfDocumentMgr = inner.Anonymous.punkVal.as_ref()?.cast().ok()?;
         parent.GetTop().ok()
     }
+}
+
+/// `context` 是 Windows 替不支援 TSF 的控制項開的暫時文件。重新轉換時它的父文件會暫時拿掉，
+/// 這時 [`parent`] 看不出來。
+pub fn is_transitory(context: &ITfContext) -> bool {
+    // SAFETY: 介面指標有效。
+    unsafe { context.GetStatus() }.is_ok_and(|s| s.dwStaticFlags & TS_SS_TRANSITORY != 0)
 }
 
 /// [`parent`] 反過來：`context` 是父文件時，回傳按鍵用的那份暫時文件的情境。

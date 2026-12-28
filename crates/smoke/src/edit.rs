@@ -3,6 +3,7 @@
 //! 視窗由另一個 `ime-smoke edit-host` 程序開，輸入法才會像在別人的程式裡一樣被載入。文字透過
 //! 視窗標題交回來：組字中的文字不一定在 `EDIT` 裡，只有開視窗的那條執行緒問得到。
 
+use std::ops::Range;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -228,26 +229,26 @@ extern "system" fn window_proc(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     LRESULT(0)
 }
 
-/// 欄位的文字；組字中的文字還沒寫進欄位時，補在插入點。
+/// 欄位的文字。組字中的文字還沒寫進欄位，補在插入點；有選取時，送出後會取代選取的字。
 fn current_text() -> String {
     let field = field();
     let text = title(field);
     let composition = composition(field);
-    // SAFETY: 只查詢自己的欄位；回傳值的低 16 位元是選取的開頭。
-    let caret = unsafe { SendMessageW(field, EM_GETSEL, None, None) }.0 as usize & 0xFFFF;
-    with_composition(&text, &composition, caret)
+    // SAFETY: 只查詢自己的欄位；回傳值的低、高 16 位元是選取的頭尾。
+    let selection = unsafe { SendMessageW(field, EM_GETSEL, None, None) }.0 as usize;
+    with_composition(&text, &composition, selection & 0xFFFF..selection >> 16)
 }
 
-/// `caret` 是第幾個 UTF-16 單位。
-fn with_composition(text: &str, composition: &str, caret: usize) -> String {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let composition: Vec<u16> = composition.encode_utf16().collect();
-    let (before, after) = units.split_at(caret.min(units.len()));
-    // `EDIT` 自己把組字區畫在欄位裡時，文字已經有了：插入點在它的開頭或結尾。
-    if composition.is_empty() || before.ends_with(&composition) || after.starts_with(&composition) {
+/// `selection` 以 UTF-16 單位計。
+fn with_composition(text: &str, composition: &str, selection: Range<usize>) -> String {
+    if composition.is_empty() {
         return text.to_owned();
     }
-    String::from_utf16_lossy(&[before, &composition, after].concat())
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let composition: Vec<u16> = composition.encode_utf16().collect();
+    let end = selection.end.min(units.len());
+    let start = selection.start.min(end);
+    String::from_utf16_lossy(&[&units[..start], &composition, &units[end..]].concat())
 }
 
 fn composition(field: HWND) -> String {
@@ -272,15 +273,16 @@ mod tests {
     use super::with_composition;
 
     #[test]
-    fn a_composition_outside_the_field_is_shown_at_the_caret() {
-        assert_eq!(with_composition("銀帳戶", "行", 1), "銀行帳戶");
-        assert_eq!(with_composition("", "你好", 0), "你好");
-        assert_eq!(with_composition("銀行", "", 1), "銀行");
+    fn a_composition_is_shown_at_the_caret() {
+        assert_eq!(with_composition("銀帳戶", "行", 1..1), "銀行帳戶");
+        assert_eq!(with_composition("", "你好", 0..0), "你好");
+        assert_eq!(with_composition("很好", "好", 2..2), "很好好");
+        assert_eq!(with_composition("銀行", "", 0..2), "銀行");
     }
 
     #[test]
-    fn a_composition_already_in_the_field_is_not_repeated() {
-        assert_eq!(with_composition("銀行帳戶", "行", 2), "銀行帳戶");
-        assert_eq!(with_composition("銀行帳戶", "行", 1), "銀行帳戶");
+    fn a_composition_replaces_the_selection() {
+        assert_eq!(with_composition("銀行帳戶", "行", 1..2), "銀行帳戶");
+        assert_eq!(with_composition("你好 你好", "好", 0..5), "好");
     }
 }

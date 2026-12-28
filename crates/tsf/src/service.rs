@@ -108,7 +108,7 @@ struct State {
     cookies: Vec<u32>,
     /// 單按 Shift 的偵測。
     tap: ShiftTap,
-    /// 宿主先問過（OnTestKeyDown）才交來這個按鍵。
+    /// 宿主先問過要不要接手（OnTestKeyDown），才交來這個按鍵。
     tested: bool,
     /// 目前的中英模式（全域 compartment 的值，變動時由 OnChange 更新）。
     english: bool,
@@ -539,12 +539,6 @@ impl ITfFnReconversion_Impl for TextService_Impl {
         convertable: *mut BOOL,
     ) -> Result<()> {
         let blocked = with(&self.state, |s| s.password || s.keyboard_disabled)?;
-        // SAFETY: 介面指標有效。
-        let of = range.as_ref().and_then(|r| unsafe { r.GetContext() }.ok());
-        trace(&format!(
-            "QueryRange context={:?}",
-            of.as_ref().map(|c| c.as_raw())
-        ));
         // SAFETY: TSF 給的指標；`convertable` 可以是空的。
         unsafe {
             if let Some(convertable) = convertable.as_mut() {
@@ -565,7 +559,6 @@ impl ITfFnReconversion_Impl for TextService_Impl {
     /// Win+/，或宿主自己的「重新轉換」選單。使用者換了別的快捷鍵時不理 Win+/；TSF 不說是誰
     /// 要的，只能看 Windows 鍵是不是按著。
     fn Reconvert(&self, range: Ref<ITfRange>) -> Result<()> {
-        trace(&format!("Reconvert given={}", range.as_ref().is_some()));
         let chosen = with(&self.state, |s| s.shortcuts.reconvert)?;
         if chosen != ReconvertKey::WinSlash && win_held() {
             return Ok(());
@@ -578,7 +571,6 @@ impl ITfFnReconversion_Impl for TextService_Impl {
 impl ITfThreadFocusSink_Impl for TextService_Impl {
     /// 宿主回到前景：離開期間 Caps Lock、模式或焦點欄位可能變了，重新同步狀態與指示器。
     fn OnSetThreadFocus(&self) -> Result<()> {
-        trace("OnSetThreadFocus");
         let _ = with(&self.state, |s| {
             if let Some(slot) = &s.compartment {
                 s.english = mode::read(&slot.compartment);
@@ -596,7 +588,6 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
 
     /// 切到別的程式：未送出的組字留在原文件並結束組字、重置引擎，關閉候選窗與小膠囊。
     fn OnKillThreadFocus(&self) -> Result<()> {
-        trace("OnKillThreadFocus");
         self.settle_focus_loss();
         Ok(())
     }
@@ -615,18 +606,6 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     fn OnSetFocus(&self, focus: Ref<ITfDocumentMgr>, _prev: Ref<ITfDocumentMgr>) -> Result<()> {
         // SAFETY: TSF 傳入的文件管理員指標有效。
         let context = focus.as_ref().and_then(|dm| unsafe { dm.GetTop().ok() });
-        trace(&format!(
-            "OnSetFocus context={:?} parent={:?} window={:?} composing={} in={} composing_window={:?}",
-            context.as_ref().map(|c| c.as_raw()),
-            context
-                .as_ref()
-                .and_then(surrounding::parent)
-                .map(|c| c.as_raw()),
-            owner::window_of(context.as_ref()),
-            with(&self.composition, |c| c.is_some()).unwrap_or(false),
-            context.as_ref().is_some_and(|c| self.is_composing_in(c)),
-            self.composing_window.get(),
-        ));
         if !context.as_ref().is_some_and(|c| self.is_composing_in(c)) {
             self.settle_focus_loss();
         }
@@ -645,40 +624,19 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     }
 }
 
-/// 只在這個分支：把事件的順序寫進檔案，查 Win+/ 之後組字為什麼結束。
-fn trace(what: &str) {
-    use std::io::Write;
-    let path = std::env::temp_dir().join("typin-trace.txt");
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        // SAFETY: 只查詢。
-        let (thread, focus) = unsafe { (GetCurrentThreadId(), GetFocus()) };
-        let _ = writeln!(
-            f,
-            "{:?} pid={} tid={thread} focus={focus:?} {what}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default(),
-            std::process::id()
-        );
-    }
-}
-
 /// 組字中的 Ctrl+A：引擎送出組字區，之後由宿主全選（D27）。
 fn is_select_all(event: ime_protocol::KeyEvent) -> bool {
     event.key == ime_protocol::Key::Char('a') && event.ctrl && !event.alt && !event.shift
 }
 
-/// 宿主問過我們要不要接手的 Ctrl+A 已經算我們的了，還給它沒有用，要再交一次。送出的字要先到，
-/// 順序反過來的話，全選時還沒有字。傳統的欄位等我們回來之後才收到字，所以替使用者再按一次：
-/// 真的按鍵排在所有訊息後面。其他宿主的字已經在文件裡，寄訊息就好，才不會排到使用者接著打的
-/// 按鍵後面。
+/// 把 Ctrl+A 再交給宿主一次。先問過才交來按鍵的宿主，已經當成這個鍵歸我們，交還沒有用；沒有先問
+/// 的（開始選單、設定、終端機、Chrome）交還就會自己處理，不必來這裡。
+///
+/// 送出的字要先到，順序反過來的話，全選時還沒有字。傳統的欄位等我們回來之後才收到字，所以替
+/// 使用者再按一次：真的按鍵排在所有訊息後面。其他宿主的字已經在文件裡，寄訊息就好，才不會排到
+/// 使用者接著按的鍵後面。
 fn pass_select_all_on(context: &ITfContext, wparam: WPARAM, lparam: LPARAM) {
     let classic = surrounding::parent(context).is_some();
-    trace(&format!("pass_select_all_on classic={classic}"));
     if classic && receives_input() && send_input(&select_all_keys(ctrl_is_held())) {
         return;
     }
@@ -879,7 +837,6 @@ impl ITfCompositionSink_Impl for TextService_Impl {
         _ecwrite: u32,
         _composition: Ref<ITfComposition>,
     ) -> Result<()> {
-        trace("OnCompositionTerminated");
         with(&self.composition, |c| *c = None)?;
         self.hide_candidates();
         with(&self.state, |s| s.link.reset(Instant::now()))
@@ -1002,19 +959,10 @@ impl TextService_Impl {
         let of_range = given.as_ref().and_then(|r| unsafe { r.GetContext() }.ok());
         let context = context.or(of_range).or_else(|| self.focused_context());
         let place = context.map(|c| self.locate(c));
-        trace(&format!(
-            "reconvert typing={:?} parent={:?}",
-            place.as_ref().map(|p| p.typing.as_raw()),
-            place
-                .as_ref()
-                .and_then(|p| p.parent.as_ref())
-                .map(|p| p.as_raw())
-        ));
         let result = place
             .as_ref()
             .ok_or(CannotReconvert::Nothing)
             .and_then(|place| self.restore(place, given, client_id));
-        trace(&format!("reconvert done ok={}", result.is_ok()));
         settle_dropped_link(self);
         self.refresh_indicator();
         if let Err(reason) = result {
@@ -1022,21 +970,17 @@ impl TextService_Impl {
         }
     }
 
-    /// 沒有選取時會轉換的那一段：`range` 前面剛送出的文字。傳統的欄位只讓我們改一開始答應要轉的
-    /// 範圍，所以要先算出來。有選取、正在組字或沒有可以轉的字時是 `None`。
+    /// 傳統的欄位沒有選取時會轉換的範圍：`range` 前面剛送出的那一段。這種欄位只讓我們改一開始答應
+    /// 要轉的範圍，所以要先算出來。其他宿主、有選取、正在組字或沒有可以轉的字時是 `None`。
     fn sent_before(&self, range: &ITfRange) -> Option<ITfRange> {
         if !with(&self.composition, |c| c.is_none()).unwrap_or(false) {
             return None;
         }
         // SAFETY: 介面指標有效。
         let context = unsafe { range.GetContext() }.ok()?;
-        // SAFETY: 同上。
-        let status = unsafe { context.GetStatus() };
-        trace(&format!(
-            "sent_before status={:?} parent={}",
-            status.map(|s| (s.dwDynamicFlags, s.dwStaticFlags)),
-            surrounding::parent(&context).is_some()
-        ));
+        if !surrounding::is_transitory(&context) {
+            return None;
+        }
         let client_id = with(&self.state, |s| s.client_id).ok()?;
         let found = Rc::new(RefCell::new(None));
         let read = TargetSession {
@@ -1045,7 +989,6 @@ impl TextService_Impl {
             found: Sta(Rc::clone(&found)),
         };
         if !run_now(&context, client_id, read, TF_ES_READ) {
-            trace("sent_before: no read session");
             return None;
         }
         let (target, None) = found.take()? else {
@@ -1069,8 +1012,7 @@ impl TextService_Impl {
             text,
             sent: Sta(Rc::clone(&sent)),
         };
-        let ok = run_now(&context, client_id, find, TF_ES_READ);
-        trace(&format!("sent_before: found={ok}"));
+        run_now(&context, client_id, find, TF_ES_READ);
         sent.take()
     }
 
@@ -1135,12 +1077,6 @@ impl TextService_Impl {
             return Err(nothing);
         }
         let (target, range) = found.take().ok_or(nothing)?;
-        trace(&format!(
-            "target before={} selected={} after={}",
-            target.before.chars().count(),
-            target.selected.chars().count(),
-            target.after.chars().count()
-        ));
         let effects = with(&self.state, |s| {
             s.link.reconvert(target, s.reading_lookup, Instant::now())
         })
@@ -1218,7 +1154,6 @@ impl TextService_Impl {
     /// 焦點離開（切換視窗、分頁、欄位或輸入法）：把未送出的組字保留在原文件並結束組字、
     /// 重置引擎、關掉候選窗與小膠囊，避免組字跑到別的視窗或消失。
     fn settle_focus_loss(&self) {
-        trace("settle_focus_loss");
         self.hide_candidates();
         self.hide_pill();
         let _ = keep_composition_async(self);
@@ -1706,11 +1641,7 @@ struct EditSession {
 
 impl ITfEditSession_Impl for EditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
-        let result = self.inner.apply(ec);
-        if let Err(e) = &result {
-            trace(&format!("apply {e:?}"));
-        }
-        result
+        self.inner.apply(ec)
     }
 }
 
@@ -2013,9 +1944,7 @@ impl Inner {
     /// 原文放回去。回傳改寫前這段文字的螢幕位置，讓非同步排版的宿主
     /// 在同一個編輯工作階段裡仍能定位候選窗。
     fn reclaim(&self, ec: u32, text: &str) -> Result<Option<Bounds>> {
-        trace(&format!("reclaim range={}", self.reclaim.is_some()));
-        let range = text_range(ec, &self.context, self.reclaim.as_ref(), text)
-            .inspect_err(|e| trace(&format!("text_range {e:?}")))?;
+        let range = text_range(ec, &self.context, self.reclaim.as_ref(), text)?;
         // SAFETY: 在 TSF 給的編輯工作階段 `ec` 之內。
         let before = unsafe {
             let mut rect = RECT::default();
@@ -2038,15 +1967,11 @@ impl Inner {
             };
             let composition = match start() {
                 Ok(composition) => composition,
-                Err(e) => {
-                    trace(&format!("StartComposition {e:?}"));
-                    range
-                        .SetText(ec, 0, &[])
-                        .inspect_err(|e| trace(&format!("SetText {e:?}")))?;
+                Err(_) => {
+                    range.SetText(ec, 0, &[])?;
                     match self.place_caret(ec, &range, None).and_then(|()| start()) {
                         Ok(composition) => composition,
                         Err(e) => {
-                            trace(&format!("second StartComposition {e:?}"));
                             range.SetText(ec, 0, &wide(text))?;
                             return Err(e);
                         }

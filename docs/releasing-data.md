@@ -4,7 +4,7 @@
 
 ## 運作方式
 
-- 資料放在 [typin-data 的 Releases](https://github.com/typin-ime/typin-data/releases)，更新程序只看標成 Latest 的那一次。所以那個 repo 的每一次 release 都必須是資料更新。
+- 資料放在 [typin-data 的 Releases](https://github.com/typin-ime/typin-data/releases)，更新程序只看標成 Latest 的那一次。所以那個 repo 的正式 release 都必須是資料更新；基礎詞庫的原始資料也放在那裡，但標成 pre-release，更新程序看不到。
 - `manifest.txt` 列出每個檔案的大小與 SHA-256，用專案自己的金鑰簽章（ECDSA P-256）。更新程序先驗簽章，再下載和電腦上不一樣的檔案；全部對得上才安裝，少一個或錯一個就全部不裝。
 - 下載的資料放在 `%LOCALAPPDATA%\Typin\updates`，主題詞庫放進使用者的主題詞庫資料夾。已經有的主題詞庫維持原本的開關，新的群組是關著的。
 - 裝好後通知引擎，正在打的字送出之後就換成新的，不必重新登入。新的詞庫讀不懂時，引擎繼續用原本的。

@@ -76,8 +76,9 @@ Every issue has one label for its type: `bug`, `enhancement` or `documentation`.
 
 | Where | Language |
 |---|---|
-| Commits, branches, pull requests, reviews, release notes | English |
+| Commits, branches, pull requests, reviews | English |
 | Issues | Chinese or English |
+| Release titles and notes | Traditional Chinese, as used in Taiwan |
 | `docs/`, `GLOSSARY.md`, code comments | Traditional Chinese, as used in Taiwan |
 | Text shown in the program | Traditional Chinese, as used in Taiwan |
 

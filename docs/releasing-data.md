@@ -39,7 +39,7 @@ cargo run --release -p ime-tools -- update-key --out <repo 以外的位置>\typi
 4. 上傳全部檔案，標籤用編號：
 
    ```powershell
-   gh release create 2026122601 --repo typin-ime/typin-data --title "Data 2026122601" --notes-file <說明檔> (Get-Item target\update\*)
+   gh release create 2026122601 --repo typin-ime/typin-data --title "資料更新 2026122601" --notes-file <說明檔> (Get-Item target\update\*)
    ```
 
 5. 打開「自動更新」檢查一次，確認裝得起來。

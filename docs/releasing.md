@@ -25,7 +25,7 @@ MSI 裡還有 `ime-uninstaller.exe`，Windows 的「解除安裝」會打開它�
 
 4. 在自己的電腦安裝、更新一次，打幾句話，再跑[冒煙測試](smoke-tests.md)。
 5. 把基礎詞庫的原始資料包成 `libchewing-data-<commit 前七碼>.zip`：LGPL-2.1 要求在同一個地方提供。用 [typin-data 的那一份](https://github.com/typin-ime/typin-data/releases/tag/libchewing-data-6edeee8)就好。換 commit 時才重新包 `dict/chewing_v4` 與授權檔，以 pre-release 放上 typin-data，再改 `scripts/fetch-libchewing-data.ps1` 裡的 SHA-256。
-6. 把安裝檔、MSI 與上面的壓縮檔放上 Releases，說明裡列出它們的 SHA-256。
+6. 把安裝檔、MSI 與上面的壓縮檔放上 Releases，說明用中文寫，列出它們的 SHA-256。
 
 ## 簽章
 

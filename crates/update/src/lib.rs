@@ -16,7 +16,9 @@ pub use status::{Outcome, Status};
 /// 能替官方資料簽章的公鑰，十六進位。私鑰由維護者保管，不在 repo 裡（`docs/releasing-data.md`）。
 ///
 /// 換金鑰時，先發布同時列出新舊兩把的程式，再改用新的簽。一把都沒有時，任何更新都會被拒絕。
-pub const RELEASE_KEYS: &[&str] = &[];
+pub const RELEASE_KEYS: &[&str] = &[
+    "7ad43f74296cf62b4bfde9389a7d36d00525d22a1749717bbc0a2a600419c9124e5ba3c619c4219db9ac69b6aab3ca8c2070187eb28dccef683953a3f35ff299",
+];
 
 fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()

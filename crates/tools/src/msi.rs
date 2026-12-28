@@ -260,6 +260,8 @@ mod kind {
     pub const DEFERRED: i32 = 1024;
     /// 後面失敗時才執行。
     pub const ROLLBACK: i32 = 256 + DEFERRED;
+    /// 全部成功、不會再復原時才執行。
+    pub const COMMIT: i32 = 512 + DEFERRED;
     /// 用系統的身分；沒有這個就是用使用者本人的身分。
     pub const AS_SYSTEM: i32 = 2048;
 }
@@ -278,7 +280,18 @@ fn actions(fails: bool) -> Vec<(i32, &'static str, i32, &'static str, &'static s
     const UNREGISTER: &str =
         "\"[System64Folder]regsvr32.exe\" /s /u \"[INSTALLFOLDER]ime_tsf.dll\"";
     const REMOVE_TASK: &str = "\"[System64Folder]schtasks.exe\" /Delete /F /TN \"Typin Updater\"";
+    // 更新時，移除舊版本是另一次安裝，包在新版本的裡面。最先開始、最後復原的是它，
+    // 最後成功的是新版本。
+    const LAST_UNDO: &str = "UPGRADINGPRODUCTCODE OR NOT OLDERFOUND";
+    const LAST_DONE: &str = "NOT UPGRADINGPRODUCTCODE";
     let mut actions = vec![
+        (
+            1809,
+            "UndoStopRunning",
+            DLL + ROLLBACK + AS_SYSTEM,
+            "AllowEngine",
+            LAST_UNDO,
+        ),
         (
             1810,
             "StopRunning",
@@ -350,6 +363,13 @@ fn actions(fails: bool) -> Vec<(i32, &'static str, i32, &'static str, &'static s
             INSTALLING,
         ),
         (6500, "AddForUser", DLL + DEFERRED, "AddForUser", INSTALLING),
+        (
+            6550,
+            "AllowEngine",
+            DLL + COMMIT + AS_SYSTEM,
+            "AllowEngine",
+            LAST_DONE,
+        ),
     ];
     if fails {
         const FAIL: &str = "\"[System64Folder]cmd.exe\" /c exit 1";
@@ -976,6 +996,7 @@ mod tests {
         let mut names: Vec<_> = actions(true).into_iter().map(|a| (a.0, a.1)).collect();
         names.sort_unstable();
         let at = |name: &str| names.iter().position(|(_, n)| *n == name).unwrap();
+        assert!(at("UndoStopRunning") < at("StopRunning"));
         assert!(at("UndoRegister") < at("Register"));
         assert!(at("UndoAddForUser") < at("WriteUserIcon"));
         assert!(at("UndoRemoveForUser") < at("RemoveForUser"));

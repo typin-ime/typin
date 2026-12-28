@@ -313,6 +313,9 @@ fn open(name: &str, dir: &Path, wait: Duration) -> io::Result<Option<Client>> {
         Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND) => {}
         Err(e) => return Err(e),
     }
+    if ime_options::installing::in_progress() {
+        return Err(io::Error::other("安裝程式正在換檔案"));
+    }
     spawn(&dir.join(ENGINE_EXE))?;
     let ready_by = Instant::now() + wait;
     let client = Client::connect(name, wait)?;

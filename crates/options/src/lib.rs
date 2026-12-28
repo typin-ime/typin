@@ -4,6 +4,7 @@
 //! 薄殼在宿主回到前景時重讀，所以改了之後切回正在打字的程式就生效。
 #![cfg(windows)]
 
+pub mod installing;
 pub mod shortcuts;
 pub mod taskbar_icon;
 

@@ -4,10 +4,12 @@ Changes that users will notice. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-29
+
 ### Fixed
 
 - Automatic updates no longer download the same small files again and report an update at every check.
-- Ctrl+A while composing now also selects everything in the Start menu, Windows Settings, Windows Terminal and classic text fields.
+- Ctrl+A while composing now also selects everything in the Start menu, Windows Settings and classic text fields.
 - Win+/ right after sending a sentence can change it again in classic text fields.
 - The ㄅ icon on the taskbar has thinner strokes, close to those of the 中 beside it.
 
@@ -36,5 +38,6 @@ The first public release, a Beta.
 - Automatic updates of dictionaries, phrase packs and the model. They are off until you turn them on, only download, and use only files signed by this project.
 - A choice of keys for each shortcut, and a choice of taskbar icons.
 
-[Unreleased]: https://github.com/typin-ime/typin/compare/v0.1.0...main
+[Unreleased]: https://github.com/typin-ime/typin/compare/v0.1.1...main
+[0.1.1]: https://github.com/typin-ime/typin/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/typin-ime/typin/releases/tag/v0.1.0

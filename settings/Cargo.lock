@@ -1558,11 +1558,11 @@ dependencies = [
 
 [[package]]
 name = "ime-core"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "ime-installer"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-learn",
  "ime-options",
@@ -1578,14 +1578,14 @@ dependencies = [
 
 [[package]]
 name = "ime-learn"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-core",
 ]
 
 [[package]]
 name = "ime-options"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-protocol",
  "windows-registry",
@@ -1594,14 +1594,14 @@ dependencies = [
 
 [[package]]
 name = "ime-protocol"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "ime-settings"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-core",
  "ime-learn",
@@ -1621,7 +1621,7 @@ dependencies = [
 
 [[package]]
 name = "ime-setup"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-learn",
  "ime-options",
@@ -1632,7 +1632,7 @@ dependencies = [
 
 [[package]]
 name = "ime-tools"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-core",
  "ime-learn",
@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "ime-update"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "windows-sys 0.101.0",
 ]

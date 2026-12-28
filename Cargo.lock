@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "ime-bench"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-core",
  "ime-learn",
@@ -63,11 +63,11 @@ dependencies = [
 
 [[package]]
 name = "ime-core"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "ime-engine"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-core",
  "ime-learn",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "ime-fuzz"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-core",
  "ime-protocol",
@@ -92,14 +92,14 @@ dependencies = [
 
 [[package]]
 name = "ime-learn"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-core",
 ]
 
 [[package]]
 name = "ime-neural"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-core",
  "windows-sys",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "ime-options"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-protocol",
  "windows-registry",
@@ -116,14 +116,14 @@ dependencies = [
 
 [[package]]
 name = "ime-protocol"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "ime-setup"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-learn",
  "ime-options",
@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "ime-smoke"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-protocol",
  "ime-tsf",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "ime-tools"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-core",
  "ime-learn",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "ime-tsf"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-core",
  "ime-options",
@@ -169,14 +169,14 @@ dependencies = [
 
 [[package]]
 name = "ime-update"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "ime-updater"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ime-learn",
  "ime-options",

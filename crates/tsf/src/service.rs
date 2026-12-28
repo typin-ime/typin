@@ -108,6 +108,8 @@ struct State {
     cookies: Vec<u32>,
     /// 單按 Shift 的偵測。
     tap: ShiftTap,
+    /// 宿主先問過要不要接手（OnTestKeyDown），才交來這個按鍵。
+    tested: bool,
     /// 目前的中英模式（全域 compartment 的值，變動時由 OnChange 更新）。
     english: bool,
     /// 目前的全半形英數模式（全域 compartment 的值）。
@@ -206,6 +208,7 @@ impl TextService {
                 atoms: [0; 3],
                 cookies: Vec::new(),
                 tap: ShiftTap::default(),
+                tested: false,
                 english: false,
                 fullwidth: false,
                 halfwidth_punctuation: false,
@@ -622,11 +625,15 @@ fn is_select_all(event: ime_protocol::KeyEvent) -> bool {
     event.key == ime_protocol::Key::Char('a') && event.ctrl && !event.alt && !event.shift
 }
 
-/// 替使用者再按一次 Ctrl+A。這時已經沒有組字，會照平常的路交給宿主。真的按鍵排在送出的字後面，
-/// 宿主才會先收到字再全選；順序反過來的話，送出的字會蓋掉全選的內容。開始選單、設定、終端機與
-/// 傳統的 `EDIT` 都不理會只寄給視窗的按鍵訊息，所以不能只寄訊息。
-fn press_select_all_again(wparam: WPARAM, lparam: LPARAM) {
-    if receives_input() && send_input(&select_all_keys(ctrl_is_held())) {
+/// 把 Ctrl+A 再交給宿主一次。先問過才交來按鍵的宿主，已經當成這個鍵歸我們，交還沒有用；沒有先問
+/// 的（開始選單、設定、終端機、Chrome）交還就會自己處理，不必來這裡。
+///
+/// 送出的字要先到，順序反過來的話，全選時還沒有字。傳統的欄位等我們回來之後才收到字，所以替
+/// 使用者再按一次：真的按鍵排在所有訊息後面。其他宿主的字已經在文件裡，寄訊息就好，才不會排到
+/// 使用者接著按的鍵後面。
+fn pass_select_all_on(context: &ITfContext, wparam: WPARAM, lparam: LPARAM) {
+    let classic = surrounding::parent(context).is_some();
+    if classic && receives_input() && send_input(&select_all_keys(ctrl_is_held())) {
         return;
     }
     // SAFETY: 只寄給這條執行緒自己的視窗，沒有傳指標。
@@ -740,7 +747,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             KeyAction::ToggleFullwidth | KeyAction::Reconvert => return Ok(TRUE),
             KeyAction::Forward(event) => event,
         };
-        let accepted = with(&self.state, |s| s.link.test_key(event, Instant::now()))?;
+        let accepted = with(&self.state, |s| {
+            s.tested = true;
+            s.link.test_key(event, Instant::now())
+        })?;
         settle_dropped_link(self);
         self.refresh_indicator();
         Ok(accepted.into())
@@ -763,7 +773,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         if !event.english && !event.caps_lock {
             self.send_surrounding_text(pic.as_ref());
         }
-        let effects = with(&self.state, |s| s.link.key(event, Instant::now()))?;
+        let (tested, effects) = with(&self.state, |s| {
+            let tested = std::mem::take(&mut s.tested);
+            (tested, s.link.key(event, Instant::now()))
+        })?;
         settle_dropped_link(self);
         self.refresh_indicator();
         let Some(effects) = effects else {
@@ -788,7 +801,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 .ok()?
         };
         if is_select_all(event) {
-            press_select_all_again(wparam, lparam);
+            if !tested {
+                return Ok(FALSE);
+            }
+            pass_select_all_on(&context, wparam, lparam);
         }
         Ok(TRUE)
     }

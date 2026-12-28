@@ -28,9 +28,7 @@ flowchart TB
   dll <-->|"named pipe"| engine
 
   classDef box fill:none,stroke:#8b949e
-  classDef main fill:#ffc53d,stroke:#ffc53d,color:#1f2328
-  class engine,dll,key,lattice,best,data,before box
-  class model main
+  class engine,dll,key,lattice,best,model,data,before box
 ```
 
 1. **Thin shell**: Windows loads `ime_tsf.dll` into each program through TSF. It only handles keys and drawing. The engine is a separate process, so a crash there does not take down the program you are typing in.

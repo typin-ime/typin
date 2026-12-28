@@ -109,8 +109,8 @@ The program is licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
 
 | Item | License |
 |---|---|
-| Base dictionary, derived from [libchewing](https://codeberg.org/chewing/libchewing-data) | LGPL-2.1 |
-| Word-pair frequencies, derived from libchewing | CC BY 4.0 |
+| Base dictionary, derived from [libchewing](https://codeberg.org/chewing/libchewing-data) | [LGPL-2.1](crates/tools/lexicon/LGPL-2.1.txt) |
+| Word-pair frequencies, derived from libchewing | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | Reranking model | [Apache-2.0](data/reranker.bin.NOTICE.txt) |
 | Emoji names and keywords, derived from Unicode CLDR | [Unicode-3.0](data/emoji.NOTICE.txt) |
 | Official phrase packs, in [typin-data](https://github.com/typin-ime/typin-data) | Stated at the top of each file |

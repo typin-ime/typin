@@ -234,6 +234,8 @@ pub fn read_entries(dir: &Path, report: &mut Report) -> io::Result<Vec<RawEntry>
 }
 
 /// 隨詞庫檔散佈的授權與出處說明。
+const LGPL: &str = include_str!("../lexicon/LGPL-2.1.txt");
+
 pub fn notice(report: &Report, source_rev: &str) -> String {
     format!(
         "這個詞庫檔由 Typin 的 ime-tools 從新酷音詞庫資料轉換而來。\n\
@@ -250,9 +252,19 @@ pub fn notice(report: &Report, source_rev: &str) -> String {
            修改：只保留前後兩詞都在詞庫中的 bigram；unigram 優先取此模型，此模型沒收錄的詞改用 tsi_unigram；\n\
            「羣、牀、竈、糉」的分數改記在「群、床、灶、粽」；\n\
            另補上來源詞庫沒有的現代常用詞（lexicon/additions.tsv，自編，CC0）。\n\
-           並轉為本專案的二進位格式。\n",
+           並轉為本專案的二進位格式。\n\
+         \n\
+         原始資料、補充詞與轉換程式都可以取得，能改了之後重新產生這個檔案：\n\
+         The source data, the added words and the converter are available, so you can change and rebuild this file:\n\
+         - https://codeberg.org/chewing/libchewing-data @ {source_rev}（程式的每個 Release 也附上一份 / also attached to every release of the program）\n\
+         - https://github.com/typin-ime/typin（crates/tools，做法見 docs/development.md）\n\
+         \n\
+         以下是 LGPL-2.1 的全文 / Full text of the LGPL-2.1:\n\
+         \n\
+         {lgpl}",
         version = report.lexicon_version,
         license = report.lexicon_license,
+        lgpl = LGPL.replace("\r\n", "\n"),
     )
 }
 

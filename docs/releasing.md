@@ -24,7 +24,8 @@ MSI 裡還有 `ime-uninstaller.exe`，Windows 的「解除安裝」會打開它�
    ```
 
 4. 在自己的電腦安裝、更新一次，打幾句話，再跑[冒煙測試](smoke-tests.md)。
-5. 把兩個檔案放上 Releases，說明裡列出指令最後印出的 SHA-256。
+5. 把基礎詞庫的原始資料包成 `libchewing-data-<commit 前七碼>.zip`：LGPL-2.1 要求在同一個地方提供。包 `data/libchewing-data` 的 `dict/chewing_v4` 與授權檔。
+6. 把安裝檔、MSI 與上面的壓縮檔放上 Releases，說明裡列出它們的 SHA-256。
 
 ## 簽章
 

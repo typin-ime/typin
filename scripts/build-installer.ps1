@@ -56,7 +56,7 @@ function Add-Signature([string[]]$Paths) {
 # 執行檔裡用到的每個 Rust 套件與它的授權全文；大多數授權要求散佈時附上。
 function Write-ThirdPartyLicenses([string]$To) {
     $licenses = [ordered]@{}
-    $missing = @()
+    $missing, $mpl = @(), @()
     $groups = @(
         @('Cargo.toml', @('ime-engine', 'ime-tsf', 'ime-updater', 'ime-setup')),
         @('settings/Cargo.toml', @('ime-settings', 'ime-installer'))
@@ -79,6 +79,14 @@ function Write-ThirdPartyLicenses([string]$To) {
             $texts = Get-ChildItem (Split-Path $p.manifest_path) -File |
                 Where-Object Name -Match '^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE)' |
                 ForEach-Object { (Get-Content $_ -Raw) -replace "`r`n", "`n" }
+            # 有些套件沒附授權全文，從它們的 repo 抄在 scripts/licenses。
+            $extra = switch -Regex ($p.name) {
+                '^webview2-com' { 'webview2-com.txt' }
+                '^alloc-stdlib$' { 'alloc-stdlib.txt' }
+            }
+            if ($extra) { $texts = @((Get-Content "scripts/licenses/$extra" -Raw) -replace "`r`n", "`n") }
+            # MPL-2.0 的全文已經隨同一群套件（cssparser）附上，這裡只補名字。
+            if (-not $texts -and $p.license -eq 'MPL-2.0') { $mpl += $name; continue }
             if (-not $texts) { $missing += "$name ($($p.license)) $($p.repository)" }
             foreach ($text in $texts) {
                 $text = $text.Trim()
@@ -87,15 +95,24 @@ function Write-ThirdPartyLicenses([string]$To) {
             }
         }
     }
+    if ($missing) { throw "這些套件沒有授權全文，請放進 scripts/licenses：$($missing -join '、')" }
+    foreach ($name in $mpl) {
+        $text = @($licenses.Keys | Where-Object { $_ -match '^Mozilla Public License Version 2\.0' })[0]
+        if (-not $text) { throw '找不到 MPL-2.0 的全文' }
+        [void]$licenses[$text].Add($name)
+    }
     $rule = '=' * 78
-    $lines = @('Typin includes the following Rust packages and font.', '')
+    $lines = @(
+        'Typin includes the following Rust packages, the Microsoft WebView2 loader and a font.'
+        'The unmodified source code of every Rust package is at https://crates.io/crates/<name>/<version>.'
+        'The licenses of the Rust standard library are in RUST-LIBRARY-LICENSES.html.'
+        ''
+    )
     foreach ($entry in $licenses.GetEnumerator()) { $lines += $rule, ($entry.Value -join ', '), $rule, '', $entry.Key, '' }
     # 安裝與移除視窗的字型。
     $lines += $rule, 'Chiron GoRound TC (font)', $rule, '', ((Get-Content installer/web/fonts/OFL.txt -Raw) -replace "`r`n", "`n").Trim(), ''
-    if ($missing) {
-        $lines += $rule, 'These packages do not include a license file. Their declared licenses are:', $rule, ''
-        $lines += $missing | Sort-Object -Unique
-    }
+    # webview2-com-sys 把它連結進執行檔。
+    $lines += $rule, 'Microsoft WebView2 SDK (loader)', $rule, '', ((Get-Content scripts/licenses/webview2-sdk.txt -Raw) -replace "`r`n", "`n").Trim(), ''
     Set-Content $To ($lines -join "`n") -Encoding utf8NoBOM
 }
 
@@ -129,6 +146,7 @@ try {
     Set-Content (Join-Path $files 'data-version') $DataVersion
     Copy-Item LICENSE-MIT, LICENSE-APACHE $files
     Write-ThirdPartyLicenses (Join-Path $files 'THIRD-PARTY-LICENSES.txt')
+    Copy-Item (Join-Path (rustc --print sysroot) 'share/doc/rust/COPYRIGHT-library.html') (Join-Path $files 'RUST-LIBRARY-LICENSES.html')
     foreach ($pack in Get-ChildItem $Packs -Directory) {
         $to = New-Item -ItemType Directory (Join-Path $files 'packs' $pack.Name)
         Copy-Item (Join-Path $pack.FullName '*.txt') $to

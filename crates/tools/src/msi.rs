@@ -34,7 +34,7 @@ const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstal
 const CABINET: &str = "typin.cab";
 
 /// 少了任何一個，裝好的輸入法就不能用，或是沒有附上授權要求的說明。
-const REQUIRED: [&str; 18] = [
+const REQUIRED: [&str; 19] = [
     "ime_tsf.dll",
     UNINSTALLER,
     "ime-engine.exe",
@@ -53,6 +53,7 @@ const REQUIRED: [&str; 18] = [
     "LICENSE-MIT",
     "LICENSE-APACHE",
     "THIRD-PARTY-LICENSES.txt",
+    "RUST-LIBRARY-LICENSES.html",
 ];
 
 pub struct Sources<'a> {

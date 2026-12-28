@@ -109,8 +109,8 @@ cargo run --release -p ime-bench -- type "su3cl3"
 
 | 項目 | 授權 |
 |---|---|
-| 基礎詞庫，由[新酷音](https://codeberg.org/chewing/libchewing-data)衍生 | LGPL-2.1 |
-| 雙詞頻，由新酷音衍生 | CC BY 4.0 |
+| 基礎詞庫，由[新酷音](https://codeberg.org/chewing/libchewing-data)衍生 | [LGPL-2.1](crates/tools/lexicon/LGPL-2.1.txt) |
+| 雙詞頻，由新酷音衍生 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | 重排模型 | [Apache-2.0](data/reranker.bin.NOTICE.txt) |
 | 表情的名稱與關鍵字，由 Unicode CLDR 衍生 | [Unicode-3.0](data/emoji.NOTICE.txt) |
 | 官方主題詞庫，放在 [typin-data](https://github.com/typin-ime/typin-data) | 寫在每個詞庫檔的開頭 |

@@ -150,9 +150,9 @@ fn esc_discards(d: &Driver) -> Result<(), String> {
 /// 組字中的空白鍵插入空格；Ctrl+A 送出後由宿主全選，打字取代、Backspace 全部刪掉。
 fn spaces_and_select_all(d: &Driver) -> Result<(), String> {
     d.keys("su3cl3 su3cl3")?;
-    d.expect_composition("你好 你好")?;
+    d.expect_composition("你好 你好", "")?;
     d.keys("{selectall}cl3")?;
-    d.expect_composition("好")?;
+    d.expect_composition("好", "你好 你好")?;
     d.commit("好")?;
     d.keys("su3cl3{selectall}{back}")?;
     d.expect_text("")

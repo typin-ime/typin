@@ -163,12 +163,13 @@ impl<'a> Driver<'a> {
         }
     }
 
-    /// 組字區要是 `composition`，它前面沒有別的字。
-    pub fn expect_composition(&self, composition: &str) -> Result<(), String> {
+    /// 組字區要是 `composition`，取代了選取的 `replaced`。讀不到組字區的宿主要等送出才會取代，
+    /// 這時讀到的還是 `replaced`。
+    pub fn expect_composition(&self, composition: &str, replaced: &str) -> Result<(), String> {
         self.expect_text(if self.host.traits().shows_composition {
             composition
         } else {
-            ""
+            replaced
         })
     }
 

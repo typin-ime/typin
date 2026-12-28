@@ -1,6 +1,6 @@
 # 文件目錄
 
-這裡的文件以繁體中文撰寫。An English introduction is in the [README](../README.md), and the rules for contributing are in [CONTRIBUTING.md](../CONTRIBUTING.md).
+這裡的文件以繁體中文撰寫。An English introduction is in [README.en.md](../README.en.md), and the rules for contributing are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## 從這裡開始
 

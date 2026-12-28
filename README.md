@@ -1,73 +1,117 @@
-<p align="center"><img src="settings/web/logo.svg" width="96" alt=""></p>
+<p align="center"><img src="settings/web/logo.svg" width="72" alt=""></p>
 <h1 align="center">Typin</h1>
-<p align="center">打字，不該這麼累。</p>
-<p align="center">English · <a href="README.zh-TW.md">繁體中文</a></p>
-
-Typin is a free, open-source Zhuyin (Bopomofo) input method for Windows, made for Traditional Chinese as written in Taiwan. You type whole sentences, and it picks the characters by looking at the sentence and at the text before it. Everything runs on your computer: the input method never connects to the internet.
+<p align="center">離線、輕量的 Windows 注音輸入法，以 Rust 寫成。</p>
+<p align="center"><a href="https://typin-ime.github.io/">官網</a> · <a href="https://typin-ime.github.io/guide/">使用說明</a> · <a href="docs/README.md">文件</a> · <a href="README.en.md">English</a></p>
 
 > [!NOTE]
-> The first Beta is not out yet. For now, Typin has to be [built from source](docs/development.md).
+> 第一個 Beta 還沒發布，目前要[從原始碼建置](#建置)。支援 64 位元的 Windows 11 與大千鍵盤，還不能在 32 位元的程式裡使用。
 
-![Typing 寄到地址 in Typin. The second candidate is the full address saved as a quick phrase](docs/images/quick-phrase.webp)
+## 效能
 
-## Features
+| 項目 | 實測 | [上限](docs/resource-gates.md) |
+|---|---|---|
+| 每鍵延遲（p99） | 1.85 ms | 3 ms |
+| 引擎記憶體 | 90 MB | 150 MB |
+| 啟動到選出第一個字 | 0.08 秒 | 0.5 秒 |
 
-- **Phrase packs**: names from anime, games and other topics, one pack each. Turn off the ones you do not need, or import your own word list.
-- **Emoji and kaomoji**: type 笑, press `` ` ``, and pick 😂 or (≧▽≦).
-- **Quick phrases**: type a short word to insert a long text, such as your address.
-- **Numbers and dates**: select 1234 and turn it into 壹仟貳佰參拾肆, type 今天 to get the date, and convert between Western and Minguo years.
-- **Learning you can inspect**: Typin remembers the characters you choose. You can see everything it learned, and delete any of it.
-- **Preferred character forms**: choose 臺 or 台 once, and Typin writes it that way every time.
-- **Neighbouring keys**: a slip onto the key next door is corrected when the sentence makes no sense otherwise.
-- **Reconversion**: select text you already sent, press <kbd>Win</kbd>+<kbd>/</kbd>, and choose again.
-- **Optional extras**, off by default: English without switching modes, tone marks you left out, similar sounds such as ㄣ and ㄥ, and a list of a character's readings.
+## 運作方式
 
-![Emoji and kaomoji for 笑](docs/images/emoji.webp)
+```mermaid
+flowchart TB
+  dll["ime_tsf.dll<br/>載入每個打字的程式<br/>接收按鍵、畫候選窗"]
+  subgraph engine["ime-engine.exe（常駐，所有程式共用）"]
+    direction LR
+    key["按鍵<br/>→ 注音音節"] --> lattice["詞網格<br/>+ n-gram"] --> best["前 10 個<br/>整句"] --> model["重排模型"]
+    data[("基礎詞庫<br/>主題詞庫<br/>學習紀錄")] --> lattice
+    before["游標前的文字"] --> model
+  end
+  dll <-->|"named pipe"| engine
 
-![Typin settings](docs/images/settings.webp)
+  classDef box fill:none,stroke:#8b949e
+  classDef main fill:#ffc53d,stroke:#ffc53d,color:#1f2328
+  class engine,dll,key,lattice,best,data,before box
+  class model main
+```
 
-## Install
+1. **薄殼**：`ime_tsf.dll` 透過 Windows 的 TSF 載入每個程式，只處理按鍵與畫面。引擎在另一個程序，當掉時不會拖垮正在打字的程式。
+2. **找出候選句**：音節展開成詞網格，用 unigram 與 bigram 分數找出最好的 10 個整句。
+3. **重排**：小型 Transformer 讀游標前的文字與這 10 句，算出每句有多通順，再加上 n-gram 分數，選總分最高的。16 ms 內沒算完，就先用 n-gram 的結果。
 
-**Requirements:** Windows 11, 64-bit. Only the Daqian (大千) keyboard layout is supported, and 32-bit programs are not supported yet.
+設計理由：[引擎為什麼是獨立程序](docs/adr/0003-out-of-process-engine.md)、[為什麼用 n-gram 加小模型](docs/adr/0004-hybrid-ngram-neural-offline.md)。
 
-When the Beta is released, the installer will be on the [Releases](https://github.com/typin-ime/typin/releases) page. Until then, follow the [development guide](docs/development.md) to build and install it.
+## 重排模型
 
-The Beta will not have a code signature, so Windows will warn you when you open the installer, and Smart App Control will block it. The [installation guide](docs/install.md) explains each warning. Download the installer only from the Releases page.
-
-After installing, press <kbd>Win</kbd>+<kbd>Space</kbd> until 「Typin」 is selected.
-
-| Key | What it does |
+| 項目 | 內容 |
 |---|---|
-| <kbd>Enter</kbd> | Send the sentence |
-| <kbd>←</kbd> <kbd>→</kbd> | Move to the word you want to change |
-| <kbd>↓</kbd> | Open the candidates; <kbd>1</kbd>–<kbd>0</kbd> choose one |
-| <kbd>Tab</kbd> | Try another choice of characters for the whole sentence |
-| <kbd>Shift</kbd> | Switch between Chinese and English |
-| <kbd>`</kbd> | Symbols, or emoji while the candidates are open |
-| <kbd>Win</kbd>+<kbd>/</kbd> | Choose again for text you already sent |
-| <kbd>Ctrl</kbd>+<kbd>2</kbd>–<kbd>9</kbd> | Save the last 2–9 characters as a word |
-| <kbd>Shift</kbd>+<kbd>Delete</kbd> | Stop preferring the selected candidate |
+| 架構 | 字級因果 Transformer，5 層、256 維、4 個 attention head |
+| 大小 | 532 萬個參數；檔案 21 MB，載入後量化成 int8，權重約 11 MB |
+| 訓練 | CC-100 繁體中文語料，再從 [Breeze-7B](https://huggingface.co/MediaTek-Research/Breeze-7B-Base-v1_0) 蒸餾 |
+| 推論 | 純 Rust 手寫，AVX2 與 AVX-VNNI，只用 CPU，不依賴其他推論框架 |
+| 快取 | 前文與候選句開頭的 KV cache 跨按鍵保留，每次只算新的字 |
 
-Options are in 「Typin」 in the Start menu.
+推論在 [`crates/neural`](crates/neural)，訓練在 [`scripts/train-reranker`](scripts/train-reranker)，過程與結果見[實驗紀錄](docs/experiments/2026-12-24-reranker-v1.md)。
 
-## Privacy
+## 隱私
 
-No account, no telemetry, no network access in the input method. What Typin remembers is kept in text files that you can read, edit and delete. [PRIVACY.md](PRIVACY.md) lists every file.
+- **輸入法與引擎不連網**：CI 會檢查依賴，出現網路套件或 Windows 網路 API 就失敗。
+- **只有 `ime-updater` 會連網**：預設關閉，只下載詞庫與模型，並驗證 ECDSA P-256 簽章與 SHA-256。
+- **學習紀錄只留在你的電腦**：存成可以打開、修改、刪除的文字檔。游標前的文字只在記憶體裡用，不會存下來。
 
-## Help and contributing
+每個檔案的位置與內容見[隱私說明](PRIVACY.zh-TW.md)。
 
-- Wrong characters, crashes and ideas: [open an issue](https://github.com/typin-ime/typin/issues/new/choose), in Chinese or English.
-- Security problems: see [SECURITY.md](SECURITY.md).
-- Code, data and documentation: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [documentation index](docs/README.md).
+## 建置
 
-## License
+需要 Rust、Visual Studio Build Tools、Node.js 與 PowerShell 7。
 
-The program is licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The data files have their own licenses:
+```powershell
+git clone https://github.com/typin-ime/typin
+cd typin
+cargo test --workspace
 
-| Data | License |
+# 建立基礎詞庫
+./scripts/fetch-libchewing-data.ps1
+cargo run --release -p ime-tools -- build-dict --rev 6edeee888a5f555e5f3a8dd68ecfbd299d6b8591
+
+# 不安裝，直接在終端機試打：印出「你好」
+cargo run --release -p ime-bench -- type "su3cl3"
+
+# 安裝到 Windows；移除用 tsf-uninstall.ps1
+./scripts/tsf-install.ps1
+```
+
+重排模型還沒開放下載。少了它也能打字，但只用 n-gram 選字。細節見[開發說明](docs/development.md)。
+
+## 程式結構
+
+| 位置 | 內容 |
 |---|---|
-| Base dictionary, derived from [libchewing](https://codeberg.org/chewing/libchewing-data) | LGPL-2.1 |
-| Word-pair frequencies, derived from libchewing | CC BY 4.0 |
-| Reranking model | [Apache-2.0](data/reranker.bin.NOTICE.txt) |
-| Emoji names and keywords, derived from Unicode CLDR | [Unicode-3.0](data/emoji.NOTICE.txt) |
-| Official phrase packs, in [typin-data](https://github.com/typin-ime/typin-data) | CC BY-SA 4.0 |
+| [`crates/core`](crates/core) | 音節、鍵盤、詞網格、解碼；不碰平台與 I/O |
+| [`crates/neural`](crates/neural) | 重排模型的推論 |
+| [`crates/learn`](crates/learn) | 從使用者選過的字學習；影響有上限，會隨時間變小 |
+| [`crates/engine`](crates/engine) | 常駐引擎：載入詞庫與模型，回應每次按鍵 |
+| [`crates/tsf`](crates/tsf) | TSF 薄殼，候選窗用 Direct2D 與 DirectWrite 繪製 |
+| [`crates/updater`](crates/updater) | 更新程式，唯一會連網的部分 |
+| [`crates/bench`](crates/bench) | 選字評測工具 |
+| [`settings`](settings)、[`installer`](installer) | 設定與安裝視窗，用 Tauri 2 製作 |
+
+完整清單見[開發說明](docs/development.md#結構)。主題詞庫在另一個 repo：[typin-data](https://github.com/typin-ime/typin-data)。
+
+## 參與
+
+- **回報選錯字、當掉或許願**：[開 issue](https://github.com/typin-ime/typin/issues/new/choose)。
+- **改程式**：先看 [CONTRIBUTING.md](CONTRIBUTING.md)。影響選字的變更要附[評測分數](docs/development.md#評測)，分數下降就不合併。
+- **加詞**：到 [typin-data](https://github.com/typin-ime/typin-data) 開 PR。
+- **安全性問題**：見 [SECURITY.md](SECURITY.md)。
+
+## 授權
+
+程式以 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 授權，任選其一。資料與字體另行授權：
+
+| 項目 | 授權 |
+|---|---|
+| 基礎詞庫，由[新酷音](https://codeberg.org/chewing/libchewing-data)衍生 | LGPL-2.1 |
+| 雙詞頻，由新酷音衍生 | CC BY 4.0 |
+| 重排模型 | [Apache-2.0](data/reranker.bin.NOTICE.txt) |
+| 表情的名稱與關鍵字，由 Unicode CLDR 衍生 | [Unicode-3.0](data/emoji.NOTICE.txt) |
+| 官方主題詞庫，放在 [typin-data](https://github.com/typin-ime/typin-data) | 寫在每個詞庫檔的開頭 |
+| 安裝視窗的字體 Chiron GoRound TC | [OFL-1.1](installer/web/fonts/OFL.txt) |

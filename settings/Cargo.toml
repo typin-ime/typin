@@ -1,7 +1,7 @@
 [package]
 name = "ime-settings"
 description = "設定介面（Tauri，ADR 0011）：使用者選項、主題詞庫與個人匯入。"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.94"

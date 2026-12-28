@@ -45,11 +45,11 @@ dependencies = [
 
 [[package]]
 name = "ime-core"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "ime-fuzz"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ime-core",
  "ime-protocol",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "ime-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows-sys",
 ]

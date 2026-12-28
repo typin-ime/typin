@@ -28,9 +28,7 @@ flowchart TB
   dll <-->|"named pipe"| engine
 
   classDef box fill:none,stroke:#8b949e
-  classDef main fill:#ffc53d,stroke:#ffc53d,color:#1f2328
-  class engine,dll,key,lattice,best,data,before box
-  class model main
+  class engine,dll,key,lattice,best,model,data,before box
 ```
 
 1. **薄殼**：`ime_tsf.dll` 透過 Windows 的 TSF 載入每個程式，只處理按鍵與畫面。引擎在另一個程序，當掉時不會拖垮正在打字的程式。

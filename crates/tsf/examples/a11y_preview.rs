@@ -17,12 +17,17 @@ fn main() -> windows_core::Result<()> {
 fn main() {}
 
 #[cfg(windows)]
+#[path = "support/png.rs"]
+mod png;
+
+#[cfg(windows)]
 mod preview {
     use std::path::Path;
 
+    use super::png::write_png;
+    use ime_options::look::Look;
     use ime_protocol::{Candidate, CandidateLayout, CandidateList};
     use ime_tsf::candidate::{self, Style};
-    use ime_tsf::canvas::Canvas;
     use ime_tsf::present::{Bounds, Orientation};
     use ime_tsf::theme::{Color, Palette};
     use windows_core::Result;
@@ -47,7 +52,7 @@ mod preview {
                     palette: Palette::light(None),
                     text_scale: 2.0,
                     orientation: Orientation::Horizontal,
-                    word_size: candidate::WORD_SIZE,
+                    look: Look::default(),
                 },
                 2.0,
                 Bounds {
@@ -64,7 +69,7 @@ mod preview {
                     palette: Palette::light(None),
                     text_scale: 2.25,
                     orientation: Orientation::Horizontal,
-                    word_size: candidate::WORD_SIZE,
+                    look: Look::default(),
                 },
                 1.5 * 2.25,
                 Bounds {
@@ -87,7 +92,7 @@ mod preview {
                     ),
                     text_scale: 1.0,
                     orientation: Orientation::Horizontal,
-                    word_size: candidate::WORD_SIZE,
+                    look: Look::default(),
                 },
                 2.0,
                 Bounds {
@@ -110,7 +115,7 @@ mod preview {
                     ),
                     text_scale: 1.0,
                     orientation: Orientation::Horizontal,
-                    word_size: candidate::WORD_SIZE,
+                    look: Look::default(),
                 },
                 2.0,
                 Bounds {
@@ -127,7 +132,7 @@ mod preview {
                     palette: Palette::light(None),
                     text_scale: 2.25,
                     orientation: Orientation::Horizontal,
-                    word_size: candidate::WORD_SIZE,
+                    look: Look::default(),
                 },
                 2.0 * 2.25,
                 Bounds {
@@ -140,7 +145,7 @@ mod preview {
         ];
 
         for (name, list, style, scale, work) in cases {
-            let canvas = candidate::render_offscreen(list, style, scale, work, false)?;
+            let canvas = candidate::render_offscreen(list, style, scale, work, false)?.canvas;
             let path = out_dir.join(name);
             write_png(&path, &canvas)
                 .map_err(|e| windows_core::Error::new(windows_core::HRESULT(-1), e.to_string()))?;
@@ -194,59 +199,5 @@ mod preview {
             },
             lookup: None,
         }
-    }
-
-    fn write_png(path: &Path, canvas: &Canvas) -> std::io::Result<()> {
-        let w = canvas.width as u32;
-        let h = canvas.height as u32;
-        let mut raw = Vec::with_capacity((w * h * 4 + h) as usize);
-        for row in canvas.pixels().chunks_exact((w * 4) as usize) {
-            raw.push(0);
-            for bgra in row.chunks_exact(4) {
-                raw.extend_from_slice(&[bgra[2], bgra[1], bgra[0], bgra[3]]);
-            }
-        }
-        let mut out = Vec::from(*b"\x89PNG\r\n\x1a\n");
-        let mut ihdr = Vec::with_capacity(13);
-        ihdr.extend_from_slice(&w.to_be_bytes());
-        ihdr.extend_from_slice(&h.to_be_bytes());
-        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-        chunk(&mut out, b"IHDR", &ihdr);
-        chunk(&mut out, b"IDAT", &zlib_stored(&raw));
-        chunk(&mut out, b"IEND", &[]);
-        std::fs::write(path, out)
-    }
-
-    fn zlib_stored(data: &[u8]) -> Vec<u8> {
-        let mut out = vec![0x78, 0x01];
-        let mut chunks = data.chunks(65535).peekable();
-        while let Some(c) = chunks.next() {
-            out.push(u8::from(chunks.peek().is_none()));
-            let len = c.len() as u16;
-            out.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(&(!len).to_le_bytes());
-            out.extend_from_slice(c);
-        }
-        let (mut a, mut b) = (1u32, 0u32);
-        for &byte in data {
-            a = (a + u32::from(byte)) % 65521;
-            b = (b + a) % 65521;
-        }
-        out.extend_from_slice(&((b << 16) | a).to_be_bytes());
-        out
-    }
-
-    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        out.extend_from_slice(kind);
-        out.extend_from_slice(data);
-        let mut crc = !0u32;
-        for &b in kind.iter().chain(data) {
-            crc ^= u32::from(b);
-            for _ in 0..8 {
-                crc = (crc >> 1) ^ (0xedb8_8320 & (0u32.wrapping_sub(crc & 1)));
-            }
-        }
-        out.extend_from_slice(&(!crc).to_be_bytes());
     }
 }

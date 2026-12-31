@@ -15,15 +15,23 @@ pub mod candidate;
 #[cfg(windows)]
 pub mod canvas;
 #[cfg(windows)]
+pub mod fonts;
+#[cfg(windows)]
 pub mod indicator;
 #[cfg(windows)]
 mod link;
+#[cfg(windows)]
+pub mod look;
 #[cfg(windows)]
 pub mod mode;
 #[cfg(windows)]
 mod owner;
 #[cfg(windows)]
 mod password;
+#[cfg(windows)]
+mod pattern;
+#[cfg(windows)]
+pub mod picture;
 #[cfg(windows)]
 pub mod pill;
 #[cfg(windows)]

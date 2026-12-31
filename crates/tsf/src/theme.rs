@@ -42,8 +42,64 @@ impl Color {
         }
     }
 
+    pub const fn with_alpha(self, a: f32) -> Self {
+        Self { a, ..self }
+    }
+
+    /// 從 `self` 往 `other` 走 `t`（0–1）。
+    pub fn mix(self, other: Color, t: f32) -> Color {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Color {
+            r: mix(self.r, other.r),
+            g: mix(self.g, other.g),
+            b: mix(self.b, other.b),
+            a: mix(self.a, other.a),
+        }
+    }
+
+    /// 螢幕上真的有的顏色：每個色版取 0–255 的整數。
+    pub fn rounded(self) -> Color {
+        let round = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+        Color {
+            r: round(self.r),
+            g: round(self.g),
+            b: round(self.b),
+            a: self.a,
+        }
+    }
+
+    /// 0xRRGGBB，不含透明度。
+    pub fn hex(self) -> u32 {
+        [self.r, self.g, self.b].into_iter().fold(0, |hex, v| {
+            (hex << 8) | (v.clamp(0.0, 1.0) * 255.0).round() as u32
+        })
+    }
+
+    /// 線性光的紅、綠、藍。
+    pub(crate) fn linear(self) -> [f32; 3] {
+        [self.r, self.g, self.b].map(|c| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    }
+
+    pub(crate) fn from_linear(rgb: [f32; 3]) -> Self {
+        let [r, g, b] = rgb.map(|c| {
+            let c = c.max(0.0);
+            if c <= 0.003_130_8 {
+                12.92 * c
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            }
+        });
+        Self { r, g, b, a: 1.0 }
+    }
+
     /// 把半透明的 `self` 疊在不透明的 `below` 上。
-    fn over(self, below: Color) -> Color {
+    pub(crate) fn over(self, below: Color) -> Color {
         let mix = |a: f32, b: f32| a * self.a + b * (1.0 - self.a);
         Color {
             r: mix(self.r, below.r),
@@ -54,15 +110,9 @@ impl Color {
     }
 
     /// WCAG 相對亮度。
-    fn luminance(self) -> f32 {
-        let lin = |c: f32| {
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
+    pub(crate) fn luminance(self) -> f32 {
+        let [r, g, b] = self.linear();
+        0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
     /// GDI 的 COLORREF（0x00BBGGRR）。
@@ -147,8 +197,12 @@ impl Palette {
         }
     }
 
+    pub fn is_dark(&self) -> bool {
+        self.text.luminance() > self.surface.luminance()
+    }
+
     /// 選取條對相鄰底色（面板、疊上選取底色的面板）中較低的對比。
-    fn bar_contrast(&self, bar: Color) -> f32 {
+    pub(crate) fn bar_contrast(&self, bar: Color) -> f32 {
         let selected = self.selected_fill.over(self.surface);
         contrast(bar, self.surface).min(contrast(bar, selected))
     }
@@ -200,8 +254,13 @@ impl Palette {
         if high_contrast() {
             return Self::high_contrast();
         }
+        Self::for_mode(apps_use_dark())
+    }
+
+    /// 淺色或深色模式的顏色，配上系統的強調色；不管高對比。
+    pub fn for_mode(dark: bool) -> Self {
         let palette = accent_palette();
-        if apps_use_dark() {
+        if dark {
             Self::dark(palette.map(|p| p[1]))
         } else {
             Self::light(palette.map(|p| p[4]))
@@ -210,7 +269,7 @@ impl Palette {
 }
 
 /// WCAG 對比值（1–21）。
-fn contrast(a: Color, b: Color) -> f32 {
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
     let (la, lb) = (a.luminance(), b.luminance());
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
@@ -232,7 +291,7 @@ fn high_contrast() -> bool {
     ok.is_ok() && hc.dwFlags.contains(HCF_HIGHCONTRASTON)
 }
 
-fn apps_use_dark() -> bool {
+pub fn apps_use_dark() -> bool {
     CURRENT_USER
         .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
         .and_then(|k| k.get_u32("AppsUseLightTheme"))

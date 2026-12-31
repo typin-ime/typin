@@ -181,6 +181,8 @@ pub struct UserFiles {
     pub packs_dir: PathBuf,
     /// 工作列圖示。註冊時登記的是預設位置，所以和主題詞庫一樣不跟著 `folder` 搬。
     pub taskbar_icon: PathBuf,
+    /// 匯入的候選窗背景圖片，也不跟著搬。
+    pub pictures_dir: PathBuf,
 }
 
 impl UserFiles {
@@ -193,6 +195,7 @@ impl UserFiles {
             return Some(Self {
                 packs_dir: packs_dir_beside(&user_dict),
                 taskbar_icon: user_dict.with_file_name("taskbar.ico"),
+                pictures_dir: user_dict.with_file_name("pictures"),
                 user_dict,
             });
         }
@@ -200,6 +203,7 @@ impl UserFiles {
         Some(Self {
             packs_dir: packs_dir_beside(&default),
             taskbar_icon: default.with_file_name("taskbar.ico"),
+            pictures_dir: default.with_file_name("pictures"),
             user_dict: folder.map_or(default, |f| f.join("user_dict.txt")),
         })
     }

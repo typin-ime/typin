@@ -98,7 +98,7 @@ def main():
                 theirs = sum(right[name][k] and not right[REFERENCE][k] for k in keys)
                 ours = sum(right[REFERENCE][k] and not right[name][k] for k in keys)
                 p = paired(theirs, ours)
-                verdict = "分不出高下" if p >= THRESHOLD else "它比較準" if theirs > ours else "Typin 比較準"
+                verdict = "分不出高下" if p >= THRESHOLD else "它較高" if theirs > ours else "Typin 較高"
                 print(line + f" {theirs} | {ours} | {p:.2g} | {verdict} |")
 
     if "--wrong" in sys.argv:

@@ -1,7 +1,7 @@
 //! 用真的候選窗程式碼畫出 mockup 的 frame，給並排比較用（docs/design/mockups/README.md）。
 //!
 //! ```text
-//! cargo run -p ime-tsf --example candidate_preview -- 1a [秒數]
+//! cargo run -p ime-tsf --example candidate_preview -- 1a [秒數] [外觀]
 //! ```
 //!
 //! 先畫一塊和 mockup `.ph` 一樣的背景板（桌面色、上面一塊宿主，寫著「今天版本更新」與底線），
@@ -21,6 +21,7 @@ mod preview {
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
+    use ime_options::look::Look;
     use ime_protocol::{Candidate, CandidateLayout, CandidateList};
     use ime_tsf::candidate::{CandidateWindow, Style};
     use ime_tsf::present::{Bounds, Orientation};
@@ -244,11 +245,8 @@ mod preview {
         let mut args = std::env::args().skip(1);
         let id = args.next().unwrap_or_else(|| "1a".into());
         let seconds: f32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(3.0);
-        // 第三個參數：候選字級（DIP），比較不同字級用。
-        let word_size: f32 = args
-            .next()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(ime_tsf::candidate::WORD_SIZE);
+        // 第三個參數：自訂的外觀，寫法同登錄值 `CandidateLook`，例如 `background=tung;border=stamp`。
+        let look = Look::parse(&args.next().unwrap_or_default());
         let f = frame(&id);
         // SAFETY: 程序剛啟動，還沒有視窗。
         let s = unsafe {
@@ -347,7 +345,7 @@ mod preview {
             } else {
                 Orientation::Horizontal
             },
-            word_size,
+            look,
         };
         // 第一個候選的字對齊「版本」的左緣（D6）。
         window.show_with(&list, x + x0 + 2 * ch, composition, style)?;

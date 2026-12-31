@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [target.'cfg(windows)'.dependencies]
+ime-options = { path = "../options" }
 ime-protocol.workspace = true
 ime-tsf = { path = "../tsf" }
 png = "0.18"

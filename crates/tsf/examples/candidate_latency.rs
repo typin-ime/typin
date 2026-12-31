@@ -1,6 +1,9 @@
 //! 量候選窗出來要多久。需要已安裝的輸入法與執行中的引擎。
 //!
-//! `cargo run --release -p ime-tsf --example candidate_latency -- [次數]`
+//! `cargo run --release -p ime-tsf --example candidate_latency -- [次數] [window [外觀]]`
+//!
+//! 加上 `window` 只量第 3 項：不模擬按鍵，也不需要輸入法與引擎；
+//! 外觀的寫法同登錄值 `CandidateLook`，不給就用目前的設定。
 //!
 //! 1. 端到端：開一個 RichEdit 測試視窗，只在這個程序啟用 Typin，用 SendInput
 //!    打「大家好」再按 ↓，量「送出按鍵」到「候選窗可見且畫完」。
@@ -15,6 +18,9 @@ fn main() {
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(30);
+    if std::env::args().nth(2).is_some_and(|part| part == "window") {
+        return window::measure(runs, &window::sample());
+    }
     // 端到端先跑：裝好後引擎還沒啟動時，由輸入法 DLL 把它叫起來。
     end_to_end::measure(runs);
     let list = engine::measure(runs);
@@ -118,9 +124,31 @@ mod engine {
 mod window {
     use std::time::Instant;
 
-    use ime_protocol::CandidateList;
+    use ime_options::look::Look;
+    use ime_protocol::{Candidate, CandidateLayout, CandidateList};
     use ime_tsf::candidate::{CandidateWindow, Style};
     use ime_tsf::present::Bounds;
+
+    /// 三頁候選，不用引擎。
+    pub fn sample() -> CandidateList {
+        let words = [
+            "版本", "板本", "坂本", "阪本", "版", "板", "闆", "坂", "阪", "舨",
+        ];
+        let items = words.iter().cycle().take(30).map(|text| Candidate {
+            text: (*text).into(),
+            hint: String::new(),
+            start: 0,
+            syllables: text.chars().count() as u32,
+            demoted: false,
+        });
+        CandidateList {
+            items: items.collect(),
+            selected: 0,
+            page_size: 10,
+            layout: CandidateLayout::Words,
+            lookup: None,
+        }
+    }
 
     pub fn measure(runs: usize, list: &CandidateList) {
         let at = Bounds {
@@ -129,11 +157,20 @@ mod window {
             right: 460,
             bottom: 330,
         };
+        let look = std::env::args().nth(3).map(|text| Look::parse(&text));
+        // 讀登錄檔的時間也算在內，再換成指定的外觀。
+        let style = || {
+            let mut style = Style::system();
+            if let Some(look) = &look {
+                style.look = look.clone();
+            }
+            style
+        };
         let t = Instant::now();
         let window = CandidateWindow::new(None).expect("建立候選窗");
         let create = super::ms(t.elapsed());
         let t = Instant::now();
-        window.show(list, at.left, at).unwrap();
+        window.show_with(list, at.left, at, style()).unwrap();
         let first = super::ms(t.elapsed());
         let mut shows = Vec::new();
         let mut styles = Vec::new();
@@ -144,14 +181,14 @@ mod window {
             let _ = Style::system();
             styles.push(super::ms(t.elapsed()));
             let t = Instant::now();
-            window.show(&moved, at.left, at).unwrap();
+            window.show_with(&moved, at.left, at, style()).unwrap();
             shows.push(super::ms(t.elapsed()));
         }
         window.hide();
         let mut reopen = Vec::new();
         for _ in 0..runs {
             let t = Instant::now();
-            window.show(list, at.left, at).unwrap();
+            window.show_with(list, at.left, at, style()).unwrap();
             reopen.push(super::ms(t.elapsed()));
             window.hide();
         }

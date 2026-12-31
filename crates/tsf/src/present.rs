@@ -164,8 +164,10 @@ pub struct Frame {
     pub orientation: Orientation,
     /// 實際像素對 DIP 的倍率：螢幕 DPI ÷ 96 × Windows「文字大小」。
     pub scale: f32,
-    /// 邊框粗細（DIP）：一般 1，對比佈景主題 2。
+    /// 邊框佔的寬度（DIP）：一般 1，對比佈景主題 2，自訂的邊框更寬。
     pub border: f32,
+    /// 每個候選的上下左右比預設多留多少（DIP）；負的是比較密。
+    pub spacing: f32,
 }
 
 /// 一個候選量出來的寬度（實際像素）。
@@ -239,7 +241,7 @@ impl Geometry {
         let s = frame.scale;
         let border = frame.border * s;
         let gap = dip::READING_GAP * s;
-        let left = border + (dip::PAD + dip::ITEM_LEFT) * s;
+        let left = border + (dip::PAD + dip::ITEM_LEFT + frame.spacing) * s;
         let around = left + dip::READING_RIGHT * s + border;
         let widest = sizes.widths.iter().copied().fold(0.0, f32::max);
         let one_line =
@@ -385,7 +387,7 @@ fn geometry_with_min_width(
 ) -> Geometry {
     let s = frame.scale;
     let inset = (frame.border + dip::PAD) * s;
-    let item_height = line_height + 2.0 * dip::ITEM_VERTICAL * s;
+    let item_height = line_height + 2.0 * (dip::ITEM_VERTICAL + frame.spacing) * s;
     let number_cell = |i: &ItemSize| i.number.max(dip::NUMBER_MIN * s);
     let hint_extra = |i: &ItemSize| {
         if i.hint > 0.0 {
@@ -395,16 +397,17 @@ fn geometry_with_min_width(
         }
     };
     let item_width = |i: &ItemSize| {
-        (dip::ITEM_LEFT + dip::NUMBER_GAP + dip::ITEM_RIGHT) * s
+        (dip::ITEM_LEFT + dip::NUMBER_GAP + dip::ITEM_RIGHT + 2.0 * frame.spacing) * s
             + number_cell(i)
             + i.word
             + hint_extra(i)
     };
     let item_box = |rect: Rect, i: &ItemSize| {
-        let word_x = dip::ITEM_LEFT * s + number_cell(i) + dip::NUMBER_GAP * s;
+        let number_x = (dip::ITEM_LEFT + frame.spacing) * s;
+        let word_x = number_x + number_cell(i) + dip::NUMBER_GAP * s;
         ItemBox {
             rect,
-            number_x: dip::ITEM_LEFT * s,
+            number_x,
             word_x,
             hint_x: word_x + i.word + dip::HINT_GAP * s,
         }
@@ -515,8 +518,10 @@ pub fn symbol_grid_geometry(frame: Frame, items: &[ItemSize], spec: SymbolGridSp
     let s = frame.scale;
     let inset = (frame.border + dip::PAD) * s;
     let gap = dip::GRID_GAP * s;
-    let cell_h = spec.number_height + spec.word_height + 2.0 * dip::GRID_CELL_VERTICAL * s;
-    let pad_x = (dip::GRID_CELL_LEFT + dip::GRID_CELL_RIGHT) * s;
+    let cell_top = (dip::GRID_CELL_VERTICAL + frame.spacing) * s;
+    let cell_h = spec.number_height + spec.word_height + 2.0 * cell_top;
+    let cell_left = (dip::GRID_CELL_LEFT + frame.spacing) * s;
+    let pad_x = cell_left + (dip::GRID_CELL_RIGHT + frame.spacing) * s;
     let cell_w = |i: &ItemSize| (i.number.max(i.word) + pad_x).max(32.0 * s);
     let widest = items.iter().map(cell_w).fold(32.0 * s, f32::max);
     // 排成 `cols` 欄時每一欄的寬度。
@@ -589,8 +594,8 @@ pub fn symbol_grid_geometry(frame: Frame, items: &[ItemSize], spec: SymbolGridSp
                 w: cell_w,
                 h: cell_h,
             },
-            number_x: dip::GRID_CELL_LEFT * s + (inner_w - i.number) / 2.0,
-            word_x: dip::GRID_CELL_LEFT * s + (inner_w - i.word) / 2.0,
+            number_x: cell_left + (inner_w - i.number) / 2.0,
+            word_x: cell_left + (inner_w - i.word) / 2.0,
             hint_x: 0.0,
         });
     }
@@ -839,6 +844,7 @@ mod tests {
             orientation: Orientation::Horizontal,
             scale: 1.0,
             border: 1.0,
+            spacing: 0.0,
         };
         let g = geometry(frame, &TWO, 24.0, true);
         // 每個候選：左 12 + 數字格（至少 8.4）+ 6 + 字 + 右 10 = 72.4。
@@ -858,6 +864,7 @@ mod tests {
             orientation: Orientation::Vertical,
             scale: 1.0,
             border: 1.0,
+            spacing: 0.0,
         };
         let g = geometry(frame, &TWO, 24.0, true);
         // 直式至少 128 寬，候選撐滿寬度。
@@ -877,6 +884,7 @@ mod tests {
             orientation,
             scale: 1.0,
             border: 1.0,
+            spacing: 0.0,
         };
         let h = geometry(frame(Orientation::Horizontal), &TWO, 24.0, false);
         assert!(approx(h.width, 154.8) && approx(h.height, 44.0), "{h:?}");
@@ -889,6 +897,7 @@ mod tests {
             orientation,
             scale: 1.0,
             border: 1.0,
+            spacing: 0.0,
         };
         let mut g = geometry(frame, &TWO, 24.0, false);
         let line_height = 20.0;
@@ -928,6 +937,7 @@ mod tests {
             orientation: Orientation::Horizontal,
             scale: 1.0,
             border: 1.0,
+            spacing: 0.0,
         };
         g.move_readings_to_bottom(frame);
         assert_rect(g.items[0].rect, 5.0, 5.0, 72.4, 34.0);
@@ -963,6 +973,7 @@ mod tests {
             orientation: Orientation::Horizontal,
             scale: 2.0,
             border: 1.0,
+            spacing: 0.0,
         };
         let doubled = TWO.map(|i| ItemSize {
             number: i.number * 2.0,
@@ -1067,6 +1078,7 @@ mod tests {
             orientation: Orientation::Vertical,
             scale: 1.0,
             border: 1.0,
+            spacing: 0.0,
         };
         let single = symbol_categories_geometry(frame, &TWO, 24.0, false);
         assert!(approx(single.previous.h, 0.0) && approx(single.next.h, 0.0));
@@ -1085,6 +1097,7 @@ mod tests {
             orientation: Orientation::Horizontal,
             scale: 1.0,
             border: 1.0,
+            spacing: 0.0,
         };
         let page1 = symbol_grid_geometry(
             frame,
@@ -1131,6 +1144,7 @@ mod tests {
             orientation: Orientation::Horizontal,
             scale: s,
             border: 1.0,
+            spacing: 0.0,
         };
         let ten = vec![
             ItemSize {
@@ -1180,6 +1194,7 @@ mod tests {
                 orientation: Orientation::Horizontal,
                 scale: s,
                 border: 1.0,
+                spacing: 0.0,
             },
             &ten,
             20.0 * s,
@@ -1195,6 +1210,7 @@ mod tests {
                 orientation: Orientation::Vertical,
                 scale: s,
                 border: 1.0,
+                spacing: 0.0,
             },
             &ten,
             20.0 * s,
@@ -1253,6 +1269,7 @@ mod tests {
             orientation: Orientation::Vertical,
             scale: 1.0,
             border: 1.0,
+            spacing: 0.0,
         };
         // 5 個 emoji 與 5 個顏文字。
         let items: Vec<ItemSize> = [20.0; 5].into_iter().chain([60.0; 5]).map(size).collect();

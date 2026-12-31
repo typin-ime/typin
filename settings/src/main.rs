@@ -12,7 +12,9 @@ mod caption;
 mod glyphs;
 mod import;
 mod learned;
+mod look;
 mod packs;
+mod picture;
 mod quick_phrases;
 mod shortcuts;
 mod taskbar;
@@ -43,6 +45,7 @@ struct App {
     user_dict: PathBuf,
     packs_dir: PathBuf,
     taskbar_icon: PathBuf,
+    pictures_dir: PathBuf,
     pipe: String,
     options: Options,
     store: PackStore,
@@ -95,6 +98,7 @@ impl App {
             user_dict: files.user_dict,
             packs_dir: files.packs_dir,
             taskbar_icon: files.taskbar_icon,
+            pictures_dir: files.pictures_dir,
             pipe,
             options,
             store,
@@ -400,6 +404,7 @@ fn main() {
     };
     // 上次移除的主題詞庫已經沒有「復原」可按了。
     let purge = PackStore::open(&app.packs_dir);
+    let (stored, pictures) = (app.options.clone(), app.pictures_dir.clone());
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
@@ -412,6 +417,7 @@ fn main() {
         .setup(move |_| {
             // 第二個實例走不到這裡，不會刪掉第一個還能復原的檔案。
             purge.purge_removed();
+            look::purge_pictures(&stored, &pictures);
             Ok(())
         })
         .on_page_load(|webview, payload| {
@@ -466,6 +472,13 @@ fn main() {
             update::updates,
             update::set_auto_update,
             update::check_updates,
+            look::look,
+            look::look_fonts,
+            look::shade_colors,
+            look::set_look,
+            look::render_look,
+            look::render_background,
+            look::choose_picture,
             import::choose_import,
             import::import_other_ime,
         ])

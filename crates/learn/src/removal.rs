@@ -31,7 +31,7 @@ impl UserFiles {
         words.len()
     }
 
-    /// 刪掉使用者層、主題詞庫與工作列圖示，回傳刪不掉的位置與原因。
+    /// 刪掉使用者層、主題詞庫、匯入的圖片與工作列圖示，回傳刪不掉的位置與原因。
     ///
     /// 使用者選的資料夾可能是同步資料夾，裡面還有別的東西，所以只刪自己寫的檔案，資料夾留著。
     /// 換過資料夾時，預設位置可能還有舊的一份，也一起刪。
@@ -53,11 +53,9 @@ impl UserFiles {
                 check(&mut problems, &file, fs::remove_file(&file));
             }
         }
-        check(
-            &mut problems,
-            &self.packs_dir,
-            fs::remove_dir_all(&self.packs_dir),
-        );
+        for folder in [&self.packs_dir, &self.pictures_dir] {
+            check(&mut problems, folder, fs::remove_dir_all(folder));
+        }
         check(
             &mut problems,
             &self.taskbar_icon,
@@ -135,6 +133,7 @@ mod tests {
                 user_dict: self.0.join(folder).join("user_dict.txt"),
                 packs_dir: self.0.join("Typin/packs"),
                 taskbar_icon: self.0.join("Typin/taskbar.ico"),
+                pictures_dir: self.0.join("Typin/pictures"),
             }
         }
 
@@ -174,6 +173,7 @@ mod tests {
         env.write("Typin/packs/slang.txt", "x");
         env.write("Typin/packs/enabled.list", "slang");
         env.write("Typin/taskbar.ico", "x");
+        env.write("Typin/pictures/1.picture", "x");
         assert!(env.files("Typin").remove().is_empty());
         assert!(!env.0.join("Typin").exists());
         assert!(env.files("Typin").remove().is_empty(), "再刪一次也沒事");

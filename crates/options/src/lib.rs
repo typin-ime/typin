@@ -5,6 +5,7 @@
 #![cfg(windows)]
 
 pub mod installing;
+pub mod look;
 pub mod shortcuts;
 pub mod taskbar_icon;
 
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use windows_registry::CURRENT_USER;
 
+use look::Look;
 use shortcuts::{Function, UserShortcuts};
 use taskbar_icon::TaskbarIcon;
 
@@ -19,6 +21,9 @@ use taskbar_icon::TaskbarIcon;
 pub const KEY: &str = r"Software\Typin";
 
 const CANDIDATE_LAYOUT: &str = "CandidateLayout";
+const CANDIDATE_LOOK: &str = "CandidateLook";
+const OWN_LOOK: &str = "CandidateLookOwn";
+const PICTURE: &str = "CandidatePicture";
 const HALFWIDTH_PUNCTUATION: &str = "HalfWidthPunctuation";
 const CTRL_PUNCTUATION: &str = "CtrlPunctuation";
 const TONE_GUESSING: &str = "ToneGuessing";
@@ -91,6 +96,47 @@ impl Options {
         };
         let key = CURRENT_USER.create(&self.key)?;
         Ok(key.set_string(CANDIDATE_LAYOUT, value)?)
+    }
+
+    /// 字串值 `CandidateLook`：候選窗的外觀，寫法見 [`Look`]。
+    pub fn look(&self) -> Look {
+        self.read_look(CANDIDATE_LOOK).unwrap_or_default()
+    }
+
+    pub fn set_look(&self, look: &Look) -> std::io::Result<()> {
+        self.write_text(CANDIDATE_LOOK, &look.to_string())
+    }
+
+    /// 字串值 `CandidateLookOwn`：設定介面裡「自己搭的」那一格；還沒搭過是 `None`。
+    pub fn own_look(&self) -> Option<Look> {
+        self.read_look(OWN_LOOK)
+    }
+
+    pub fn set_own_look(&self, look: Option<&Look>) -> std::io::Result<()> {
+        self.write_text(OWN_LOOK, &look.map_or(String::new(), Look::to_string))
+    }
+
+    /// 字串值 `CandidatePicture`：最後匯入的背景圖片，沒有在用也留著，之後可以再選。
+    pub fn picture(&self) -> Option<PathBuf> {
+        let key = CURRENT_USER.open(&self.key).ok()?;
+        let path = PathBuf::from(key.get_string(PICTURE).ok()?);
+        path.is_absolute().then_some(path)
+    }
+
+    pub fn set_picture(&self, path: Option<&Path>) -> std::io::Result<()> {
+        let path = path.map_or(String::new(), |p| p.display().to_string());
+        self.write_text(PICTURE, &path)
+    }
+
+    fn read_look(&self, name: &str) -> Option<Look> {
+        let key = CURRENT_USER.open(&self.key).ok()?;
+        let text = key.get_string(name).ok()?;
+        (!text.is_empty()).then(|| Look::parse(&text))
+    }
+
+    fn write_text(&self, name: &str, text: &str) -> std::io::Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        Ok(key.set_string(name, text)?)
     }
 
     /// DWORD 值 `HalfWidthPunctuation`：非零時中文模式的部分標點改出半形。
@@ -484,6 +530,18 @@ mod tests {
         assert_eq!(shell.taskbar_icon(), TaskbarIcon::ToneFace);
         raw.set_string("TaskbarIcon", "unknown").unwrap();
         assert_eq!(shell.taskbar_icon(), TaskbarIcon::Zhuyin);
+
+        assert_eq!(shell.look(), Look::default(), "沒改過就維持原樣");
+        assert_eq!((shell.own_look(), shell.picture()), (None, None));
+        let mine = Look::parse("background=#d9bfa3;border=stamp");
+        options.set_look(&mine).unwrap();
+        options.set_own_look(Some(&mine)).unwrap();
+        options.set_picture(Some(Path::new(r"C:\a.bin"))).unwrap();
+        assert_eq!((shell.look(), shell.own_look()), (mine.clone(), Some(mine)));
+        assert_eq!(shell.picture(), Some(r"C:\a.bin".into()));
+        options.set_own_look(None).unwrap();
+        options.set_picture(None).unwrap();
+        assert_eq!((shell.own_look(), shell.picture()), (None, None));
 
         // 存放位置：只接受完整路徑，清掉就回到預設。
         assert_eq!(options.user_folder(), None);

@@ -116,6 +116,15 @@ pub fn color(c: Color) -> D2D1_COLOR_F {
     }
 }
 
+/// 往下偏一點的柔和陰影，單位是像素。
+#[derive(Debug, Clone, Copy)]
+pub struct Shadow {
+    pub drop: f32,
+    pub blur: f32,
+    /// 最濃的地方有多不透明。
+    pub peak: f32,
+}
+
 /// 一張 `width × height` 像素的畫布。
 pub struct Canvas {
     dc: HDC,
@@ -130,8 +139,12 @@ pub struct Canvas {
 impl Canvas {
     /// 透明畫布：預乘 alpha。
     pub fn new(factories: &Factories, width: i32, height: i32) -> Result<Self> {
-        let canvas =
-            Self::with_alpha(&factories.d2d, width, height, D2D1_ALPHA_MODE_PREMULTIPLIED)?;
+        Self::transparent(&factories.d2d, width, height)
+    }
+
+    /// 同 [`Canvas::new`]，只需要 Direct2D 的工廠。
+    pub fn transparent(d2d: &ID2D1Factory, width: i32, height: i32) -> Result<Self> {
+        let canvas = Self::with_alpha(d2d, width, height, D2D1_ALPHA_MODE_PREMULTIPLIED)?;
         // 透明底上不能用 ClearType。SAFETY: 目標有效。
         unsafe {
             canvas
@@ -228,6 +241,34 @@ impl Canvas {
     pub fn pixels(&self) -> &[u8] {
         // SAFETY: DIB 的記憶體在畫布存活期間有效，大小是寬 × 高 × 4。
         unsafe { std::slice::from_raw_parts(self.bits, (self.width * self.height * 4) as usize) }
+    }
+
+    /// 在畫好的東西底下加陰影。`body` 是外形（像素），圓角 `radius`；外形裡面透明的地方
+    /// （郵票的齒孔）也看得到影子。
+    pub fn add_shadow(&mut self, body: RECT, radius: f32, shadow: Shadow) {
+        // SAFETY: 沒有前置條件；直接碰 DIB 的記憶體前，要等 GDI 做完。
+        let _ = unsafe { GdiFlush() };
+        let half = |a: i32, b: i32| (b - a) as f32 / 2.0;
+        let (hw, hh) = (half(body.left, body.right), half(body.top, body.bottom));
+        let cx = body.left as f32 + hw;
+        let cy = body.top as f32 + hh + shadow.drop;
+        let width = self.width as usize;
+        for (y, row) in self.pixels_mut().chunks_exact_mut(width * 4).enumerate() {
+            let dy = (y as f32 + 0.5 - cy).abs() - hh + radius;
+            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                if pixel[3] == 0xff {
+                    continue;
+                }
+                let dx = (x as f32 + 0.5 - cx).abs() - hw + radius;
+                // 到圓角方塊邊緣的距離，外面是正的。
+                let distance = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
+                let t = (distance / shadow.blur + 0.5).clamp(0.0, 1.0);
+                let alpha = shadow.peak * (1.0 - t * t * (3.0 - 2.0 * t));
+                // 影子是黑的，預乘之後只有 alpha 會變。
+                let above = f32::from(pixel[3]);
+                pixel[3] = (above + alpha * (255.0 - above)).round() as u8;
+            }
+        }
     }
 
     /// 把每個像素標成不透明：[`Canvas::opaque`] 畫好後 alpha 沒有意義，但 DWM 可能會看它。

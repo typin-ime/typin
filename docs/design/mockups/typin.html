@@ -291,7 +291,6 @@ const pic = '<span class="pic">ㄅ</span>注音';
 const facePic = '<img class="pic" src="../../../settings/web/icon-tone-face.svg" alt="">聲調臉';
 
 const top4 = (icon = `<div class="pick"><div class="val">${pic}${I("e70d")}</div></div>`) =>
-  card("e8a9", "候選窗方向", "橫式放不下時，自動改用直式", pick("橫式")) +
   card("e7f4", "工作列圖示", "工作列右側顯示的圖示", icon) +
   card("e8d3", "半形標點", "？！：；（）改用半形", sw(false)) +
   card("e92e", tip("Ctrl 標點"), "按 Ctrl 加逗號或句號鍵，也能打出「，」「。」", sw(false));
@@ -400,7 +399,7 @@ const found = [["e8a5", "自訂詞", "你自己加的詞", "詞庫"], ["e710", "
 const flyout = (q) => !q ? "" : `<div class="flyout">${q === "自訂詞"
   ? `<ul>${found.map(([i, t, d, where], n) => `<li aria-selected="${!n}">${I(i)}<div class="tx"><div>${t}</div><div class="t2">${d}</div></div><span class="where">${where}</span></li>`).join("")}</ul>`
   : `<p>找不到「${q}」</p>`}</div>`;
-const NAV = [["e765", "輸入"], ["e8f1", "詞庫"], ["e7be", "學習紀錄"], ["e895", "更新"], ["e946", "關於"]];
+const NAV = [["e765", "輸入"], ["e771", "自訂"], ["e8f1", "詞庫"], ["e7be", "學習紀錄"], ["e895", "更新"], ["e946", "關於"]];
 
 function settings(grid, code, title, note, { w = 1000, h = 700, page = "輸入", dark, q = "", max, open, after = "", todo }, content) {
   const fig = frame(grid, code, title, note, { w, h, todo, theme: dark ? "dark" : "light" }, `<iframe title="${title}"></iframe>`);

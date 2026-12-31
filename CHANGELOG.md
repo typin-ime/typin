@@ -4,6 +4,14 @@ Changes that users will notice. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+### Added
+
+- A 「自訂」 page in the settings for the look of the candidate window, with a live preview. Start from a ready-made style, or choose the background (a color, a pattern or your own picture), one of four borders, the font, the text size, the spacing and how the selection is marked. Colors adjust themselves so the text stays readable, and changes apply at once and can be undone. Nothing changes unless you choose something, and high contrast themes keep the colors of Windows.
+
+### Changed
+
+- The direction of the candidate window moved from 「輸入」 to the 「自訂」 page.
+
 ## [0.1.1] - 2026-12-29
 
 ### Fixed

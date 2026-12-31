@@ -4,15 +4,17 @@
 //! 民國年、4d 表情、4e 快速片語），存成 PNG 給並排比較用（docs/design/mockups/README.md）。
 //!
 //! ```text
-//! cargo run -p ime-tsf --example symbol_preview -- <2a|2b|2c|2d|3a|3b|4a|4b|4c|4d|4e|5a|5c|5d|5e|5f> <out.png>
+//! cargo run -p ime-tsf --example symbol_preview -- <2a|2b|2c|2d|3a|3b|4a|4b|4c|4d|4e|5a|5c|5d|5e|5f> <out.png> [外觀]
 //! ```
+//!
+//! 外觀的寫法同登錄值 `CandidateLook`，例如 `background=tung;border=stamp`。
 
 #[cfg(windows)]
 fn main() -> windows_core::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(id), Some(out)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "用法：symbol_preview <2a|2b|2c|2d|3a|3b|4a|4b|4c|4d|4e|5a|5c|5d|5e|5f> <out.png>"
+            "用法：symbol_preview <2a|2b|2c|2d|3a|3b|4a|4b|4c|4d|4e|5a|5c|5d|5e|5f> <out.png> [外觀]"
         );
         std::process::exit(2);
     };
@@ -23,9 +25,15 @@ fn main() -> windows_core::Result<()> {
 fn main() {}
 
 #[cfg(windows)]
+#[path = "support/png.rs"]
+mod png;
+
+#[cfg(windows)]
 mod preview {
+    use super::png::write_png;
+    use ime_options::look::Look;
     use ime_protocol::{Candidate, CandidateLayout, CandidateList, Lookup, Reading};
-    use ime_tsf::candidate::{self, Style};
+    use ime_tsf::candidate::{self, Rendered, Style};
     use ime_tsf::canvas::{self, Canvas, Factories};
     use ime_tsf::pill;
     use ime_tsf::present::{Bounds, Orientation};
@@ -261,7 +269,7 @@ mod preview {
             text_scale: b.text_scale,
             // 符號表不看這個設定，自己決定排法。
             orientation: Orientation::Horizontal,
-            word_size: candidate::WORD_SIZE,
+            look: Look::parse(&std::env::args().nth(3).unwrap_or_default()),
         };
         let work = Bounds {
             left: 0,
@@ -448,7 +456,7 @@ mod preview {
         }
     }
 
-    fn board(f: &Factories, b: &Board, popup: &Canvas, work: Bounds) -> Result<Canvas> {
+    fn board(f: &Factories, b: &Board, popup: &Rendered, work: Bounds) -> Result<Canvas> {
         let (width, height) = b.size;
         let mut out = Canvas::new(f, (width * S) as i32, (height * S) as i32)?;
         let target = out.target();
@@ -552,20 +560,22 @@ mod preview {
             );
             target.EndDraw(None, None)?;
         }
+        let (popup, margin) = (&popup.canvas, popup.margin);
+        let (width, height) = (popup.width - 2 * margin, popup.height - 2 * margin);
         let left = (b.popup_left * S) as i32;
         let top = if b.above {
-            (card_top * S) as i32 - popup.height
+            (card_top * S) as i32 - height
         } else {
             ((card_bottom + 10.0) * S) as i32
         };
-        blit(&mut out, popup, left, top);
+        blit(&mut out, popup, left - margin, top - margin);
         if let Some((text, sub)) = b.notice {
             let notice = pill::render(f, text, sub, b.palette(), S)?;
             let window = Bounds {
                 left,
                 top,
-                right: left + popup.width,
-                bottom: top + popup.height,
+                right: left + width,
+                bottom: top + height,
             };
             // 組字區在候選窗上方。
             let composition = Bounds {
@@ -605,59 +615,5 @@ mod preview {
                 }
             }
         }
-    }
-
-    fn write_png(path: &str, canvas: &Canvas) -> std::io::Result<()> {
-        let w = canvas.width as u32;
-        let h = canvas.height as u32;
-        let mut raw = Vec::with_capacity((w * h * 4 + h) as usize);
-        for row in canvas.pixels().chunks_exact((w * 4) as usize) {
-            raw.push(0);
-            for bgra in row.chunks_exact(4) {
-                raw.extend_from_slice(&[bgra[2], bgra[1], bgra[0], bgra[3]]);
-            }
-        }
-        let mut out = Vec::from(*b"\x89PNG\r\n\x1a\n");
-        let mut ihdr = Vec::with_capacity(13);
-        ihdr.extend_from_slice(&w.to_be_bytes());
-        ihdr.extend_from_slice(&h.to_be_bytes());
-        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-        chunk(&mut out, b"IHDR", &ihdr);
-        chunk(&mut out, b"IDAT", &zlib_stored(&raw));
-        chunk(&mut out, b"IEND", &[]);
-        std::fs::write(path, out)
-    }
-
-    fn zlib_stored(data: &[u8]) -> Vec<u8> {
-        let mut out = vec![0x78, 0x01];
-        let mut chunks = data.chunks(65535).peekable();
-        while let Some(c) = chunks.next() {
-            out.push(u8::from(chunks.peek().is_none()));
-            let len = c.len() as u16;
-            out.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(&(!len).to_le_bytes());
-            out.extend_from_slice(c);
-        }
-        let (mut a, mut b) = (1u32, 0u32);
-        for &byte in data {
-            a = (a + u32::from(byte)) % 65521;
-            b = (b + a) % 65521;
-        }
-        out.extend_from_slice(&((b << 16) | a).to_be_bytes());
-        out
-    }
-
-    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        out.extend_from_slice(kind);
-        out.extend_from_slice(data);
-        let mut crc = !0u32;
-        for &b in kind.iter().chain(data) {
-            crc ^= u32::from(b);
-            for _ in 0..8 {
-                crc = (crc >> 1) ^ (0xedb8_8320 & (0u32.wrapping_sub(crc & 1)));
-            }
-        }
-        out.extend_from_slice(&(!crc).to_be_bytes());
     }
 }

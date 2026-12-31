@@ -77,3 +77,5 @@
 python comparison/runners/typin.py target/release/ime-bench data/base.dict data/reranker.bin comparison/questions.tsv > comparison/results/typin.tsv
 python comparison/score.py comparison/questions.tsv comparison/results --wrong
 ```
+
+`releases/` 是 Typin 各個公開版本自己的結果，用安裝檔裡的詞庫與模型，並用 `--packs` 打開全部的官方主題詞庫。做法見 [0.1.1 的紀錄](../docs/experiments/2026-12-31-release-0.1.1-score.md)。

@@ -1,0 +1,313 @@
+<!doctype html><html lang="zh-Hant-TW"><head><meta charset="utf-8"><title>Typin 自訂</title><style>
+body{margin:0;padding:24px;background:#e9e9e9;color:#1b1b1b;font:14px/1.6 "Segoe UI Variable Text","Segoe UI","Microsoft JhengHei UI",sans-serif}
+.fit{overflow:hidden;border-radius:8px;border:1px solid #d0d0d0;max-width:1002px}
+.grid{display:flex;flex-wrap:wrap;gap:28px;margin:0 0 40px}.grid figure{margin:0}.grid figcaption{margin:0 0 6px}.todo{margin-left:8px;color:#8a4b00}.ph{width:1000px;border-radius:8px;overflow:hidden}.ph .win{pointer-events:none}
+h2{font-size:18px;margin:32px 0 4px}h2+p{margin:0 0 14px;max-width:720px}
+.four{display:grid;grid-template-columns:640px 180px 180px;grid-template-rows:150px 150px}.four>div{display:grid;place-items:center;background:#fff}.four>.dk{color:#fff}.four>.tall{grid-row:1/3}.four>.a{grid-area:1/1}.four>.b{grid-area:2/1}
+.tray{display:grid;grid-template-columns:120px repeat(6,1fr);width:1000px;background:#fff;align-items:center;text-align:center}.tray>*{padding:10px 0}.tray .l{background:#e9eef5}.tray .d{background:#1c1f24}.tray .p{display:flex;justify-content:center;align-items:flex-end;gap:10px}
+/* ---- 設定視窗：1000 x 700，色值取自 settings/web/styles.css ---- */
+.win{--t:#1b1b1b;--t2:#616161;--ac:#005fb8;--card:#fbfbfb;--cs:#e5e5e5;--hv:rgb(0 0 0/.04);--sel:rgb(0 0 0/.06);--ctl:#8a8a8a;
+ color-scheme:light;width:1000px;height:700px;transform-origin:0 0;background:#f3f3f3;color:var(--t);font:14px/1.45 "Segoe UI Variable Text","Segoe UI","Microsoft JhengHei UI",sans-serif;display:grid;grid-template:48px minmax(0,1fr)/176px minmax(0,1fr);user-select:none;position:relative}
+.win *{box-sizing:border-box}.win .cx,.win .cx *{box-sizing:content-box}
+.win button{font:inherit;color:inherit}
+.win button.i{font:400 12px/1 "Segoe Fluent Icons","Segoe MDL2 Assets"}
+.win :focus-visible{outline:2px solid var(--t);outline-offset:2px}
+.i{font-family:"Segoe Fluent Icons","Segoe MDL2 Assets";line-height:1;font-weight:400}
+.bar{grid-column:1/-1;display:grid;grid-template-columns:1fr 360px 1fr;align-items:center}
+.bar .logo{width:24px;height:24px;margin-left:20px}
+.bar .find{height:32px;border:1px solid var(--cs);border-bottom-color:var(--ctl);border-radius:4px;background:#fff;color:var(--t2);padding:5px 12px}
+.bar .cap{justify-self:end;font-size:10px;word-spacing:26px;padding-right:18px}
+.nav{padding:8px}
+.nav div{position:relative;display:flex;gap:14px;align-items:center;padding:8px 12px;border-radius:4px;margin-bottom:2px}
+.nav .i{font-size:16px}
+.nav .on{background:var(--sel)}
+.nav .on::before{content:"";position:absolute;left:0;top:50%;width:3px;height:16px;transform:translateY(-50%);border-radius:2px;background:var(--ac)}
+.main{padding:4px 24px 24px;overflow:hidden;display:flex;flex-direction:column;min-height:0;position:relative}
+.top{display:flex;align-items:center;gap:8px;margin:4px 0 12px;flex:none}
+.top h3{font-size:28px;line-height:1.35;font-weight:600;margin:0;flex:1}
+.btn{min-height:32px;padding:4px 14px;border:1px solid var(--cs);border-bottom-color:var(--ctl);border-radius:4px;background:#fff;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.btn:hover{background:var(--card)} .btn:disabled{color:#767676;background:#f0f0f0}
+
+h4{font-size:14px;margin:16px 0 8px;font-weight:600}h4:first-child{margin-top:0}
+.tabs{display:flex;gap:8px;margin:14px 0 12px;flex:none}.tabs button{position:relative;border:0;background:none;border-radius:4px;padding:6px 12px 8px;font-size:15px}.tabs button:hover{background:var(--hv)}
+.tabs .on{font-weight:600}.tabs .on::after{content:"";position:absolute;inset:auto 12px 0;height:3px;border-radius:2px;background:var(--ac)}
+.opts{overflow-y:auto;min-height:0;flex:1;padding:4px 6px 4px 4px;scrollbar-width:thin}
+.card{background:var(--card);border:1px solid var(--cs);border-radius:6px;margin-bottom:4px}.head{display:flex;align-items:center;gap:16px;min-height:58px;padding:10px 16px}
+.head>div:first-child{flex:1;min-width:0}.head small{display:block;color:var(--t2);font-size:12px}
+.head select{min-height:32px;min-width:150px;border:1px solid var(--cs);border-bottom-color:var(--ctl);border-radius:4px;background:#fff;font:inherit;padding:3px 8px;color:inherit}
+.head input[type=range]{width:180px;accent-color:#4a4a4a}.head output{width:44px;text-align:right;color:var(--t2);font-size:13px}
+.sw{display:grid;grid-template-columns:repeat(var(--n,4),minmax(0,1fr));gap:12px;margin-bottom:12px}
+.sw button,.sw label{border:0;background:none;padding:0;text-align:left;border-radius:7px;position:relative;cursor:pointer;display:block}
+.sw .pv{display:grid;place-items:center;height:var(--h,58px);border-radius:6px;border:1px solid var(--cs);overflow:hidden;position:relative;background:#fff}
+.sw button:hover .pv,.sw label:hover .pv{border-color:var(--ctl)}.sw .on .pv{outline:2px solid var(--t);outline-offset:1px}
+.sw .nm{display:block;padding:5px 2px 0;font-size:13px}.sw .on .nm{font-weight:600}.sw button:disabled .pv{opacity:.35}.sw button:disabled{cursor:default}
+.sw .add .pv{border-style:dashed;border-color:var(--ctl);font-size:16px}.sw input[type=color]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.sw label:focus-within .pv{outline:2px solid var(--t);outline-offset:2px}
+.solo{display:grid;place-items:center;background:#fff;border:1px solid var(--cs);border-radius:6px;flex:none;overflow:hidden;position:relative}.dk{background:#1d1d1d!important;color:#fff}
+.lt{position:absolute;right:8px;bottom:8px;display:flex;z-index:5;border-radius:4px;background:#fff;border:1px solid var(--cs)}.lt button{border:0;background:none;padding:2px 10px;font-size:12px;color:#1b1b1b;border-radius:3px}.lt .on{background:#e4e4e4;font-weight:600}
+.two{display:flex;flex-direction:column;gap:16px;flex:1}.two>button{border:1px solid var(--cs);border-radius:8px;background:#fff;padding:0;display:flex;flex-direction:column;text-align:left;overflow:hidden}.two>button:hover{border-color:var(--ctl)}
+.two .see{height:178px;display:flex;align-items:center;justify-content:center;gap:56px;width:100%}.two .cap{display:flex;align-items:center;justify-self:auto;width:100%;border-top:1px solid var(--cs);padding:14px 18px;background:var(--card);font-size:15px;word-spacing:normal;font-weight:600}.two .cap .i{margin-left:auto;font-size:12px}
+.back{border:0;background:none;width:32px;height:32px;border-radius:4px;font-size:14px}.back:hover{background:var(--hv)}
+svg text{font-weight:400}
+.slot3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px;flex:none}.slot3 button{border:1px solid var(--cs);background:#fff;border-radius:8px;padding:0;overflow:hidden;font-size:14px}.slot3 button:hover{border-color:var(--ctl)}.slot3 .on{outline:2px solid var(--t);outline-offset:-1px;font-weight:600}
+.slot3 .z{display:flex;align-items:end;justify-content:center;gap:14px;padding:18px 0;background:#e9eef5}.slot3 .z.dk{background:#1c1f24!important}.slot3 .z+span{display:block;padding:8px 0}
+.pickh{display:flex;align-items:baseline;gap:12px;margin:0 0 10px;flex:none}.pickh b{font-weight:600;font-size:15px}.pickh span{font-size:12px;color:var(--t2)}
+.dots{display:flex;gap:10px}.dots button{width:26px;height:26px;border-radius:5px;border:1px solid rgb(0 0 0/.2);padding:0}.dots .on{outline:2px solid var(--t);outline-offset:2px}
+.seg{display:flex;gap:6px}.seg .btn.on{border-color:var(--t);font-weight:600}
+.w{position:relative;width:max-content;isolation:isolate;text-align:left;font-weight:400}.cx{position:relative;color:var(--fg);font-family:var(--ff)}.pv .w,.see .w{pointer-events:none}
+.fm{position:absolute;inset:0;overflow:visible}.sh{filter:drop-shadow(0 5px 8px rgb(0 0 0/.18))}.pv .sh{filter:none}
+.pic{position:absolute;overflow:hidden}.pic svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.in{position:relative;display:flex}.v .in{flex-direction:column}
+.it{position:relative;display:flex;align-items:baseline;gap:5px;padding:var(--sp) calc(var(--sp) + 5px);border-radius:5px;font-size:var(--sz);line-height:1.35;white-space:nowrap}.it small{font:12px "Segoe UI";color:var(--sub)}
+.s1{background:var(--a);color:var(--on)}.s1 small{color:var(--on)}.s0{background:color-mix(in srgb,var(--fg) 9%,transparent)}.s0::after{content:"";position:absolute;left:0;top:22%;height:56%;width:3px;border-radius:2px;background:var(--a)}
+.s2{box-shadow:inset 0 -3px 0 var(--a);border-radius:0}.s3{box-shadow:inset 0 0 0 2px var(--a)}
+.cells .it{border-radius:0}.cells .it+.it::before{content:"";position:absolute;background:var(--ink)}
+.cells:not(.v) .it+.it::before{left:0;top:-1px;bottom:-1px;width:1px}.cells.v .it+.it::before{top:0;left:-1px;right:-1px;height:1px}.cells .in::before{content:"";position:absolute;inset:-1px;border:1px solid var(--ink)}
+.c{position:absolute;width:1px;height:1px;overflow:visible;pointer-events:none}.bk{z-index:-1}.fr{z-index:2}
+.cat{position:absolute;top:-34px;height:44px;cursor:grab;touch-action:none;z-index:3;border-radius:6px}.dk .cat:focus-visible{outline-color:#fff}
+</style></head><body><h1 style="font-size:24px;margin:0 0 4px">自訂</h1><p style="margin:0 0 16px;max-width:720px">候選窗與工作列圖示的外觀。第一個視窗可以操作，下面是每個狀態的靜止畫面。代碼怎麼用見 <a href="README.md">README</a>。</p><div class="fit"><div class="win" id="win"></div></div><input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
+<h2>設定</h2><p>視窗 1000 × 700 DIP。</p><div class="grid" id="custom"></div>
+<h2>現成樣式</h2><p>每一套的淺色、深色、橫式與直式。</p><div class="grid" id="style"></div>
+<h2>工作列圖示</h2><p>大圖旁邊是 16 像素的樣子。</p><div class="grid" id="tray"></div>
+<script>
+const W=['版本','坂本','版','板','闆','阪','坂','舨','鈑','粄'];let flat=false;
+const PAL=[['米白','#f7f2e8'],['雪白','#fcfcfa'],['杏仁','#f3dfc6'],['蜜桃','#f7d6c8'],['粉櫻','#f5d9e0'],['藕紫','#e3daeb'],['霧藍','#d5e2ee'],['湖水','#cfe6e4'],['抹茶','#dbe5c6'],['檸檬','#f6ebb3'],['奶茶','#d9bfa3'],['磚紅','#a94f3d'],['芥末','#c99a2e'],['松綠','#2f5d4c'],['海軍藍','#263f66'],['茄紫','#523a5e'],['墨黑','#26241f']];
+const lin=c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4,gam=c=>c<=.0031308?12.92*c:1.055*c**(1/2.4)-.055;
+const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255),hex=a=>'#'+a.map(v=>Math.round(Math.min(1,Math.max(0,v))*255).toString(16).padStart(2,'0')).join('');
+const lum=h=>{const[r,g,b]=rgb(h).map(lin);return .2126*r+.7152*g+.0722*b},con=(a,b)=>{const x=lum(a),y=lum(b);return(Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
+const toL=h=>{const[r,g,b]=rgb(h).map(lin),l=Math.cbrt(.4122214708*r+.5363325363*g+.0514459929*b),m=Math.cbrt(.2119034982*r+.6806995451*g+.1073969566*b),s=Math.cbrt(.0883024619*r+.2817188376*g+.6299787005*b),A=1.9779984951*l-2.428592205*m+.4505937099*s,B=.0259040371*l+.7827717662*m-.808675766*s;return[.2104542553*l+.793617785*m-.0040720468*s,Math.hypot(A,B),Math.atan2(B,A)]};
+const raw=(L,C,H)=>{const a=C*Math.cos(H),b=C*Math.sin(H),l=(L+.3963377774*a+.2158037573*b)**3,m=(L-.1055613458*a-.0638541728*b)**3,s=(L-.0894841775*a-1.291485548*b)**3;return[4.0767416621*l-3.3077115913*m+.2309699292*s,-1.2684380046*l+2.6097574011*m-.3413193965*s,-.0041960863*l-.7034186147*m+1.707614701*s]};
+const ok=(L,C,H)=>{for(;C>0;C-=.004){const c=raw(L,C,H);if(c.every(v=>v>=-.001&&v<=1.001))return hex(c.map(v=>gam(Math.max(0,v))))}return hex([gam(L**3),gam(L**3),gam(L**3)])};
+const mix=(a,b,t)=>{const x=rgb(a),y=rgb(b);return hex(x.map((v,i)=>v+(y[i]-v)*t))};
+function theme(bg){const[L,C,H]=toL(bg),c=Math.min(C,.09);
+ let fg=con(bg,'#000000')>con(bg,'#ffffff')?ok(.25,Math.min(c,.035),H):ok(.97,Math.min(c,.015),H);if(con(fg,bg)<7)fg=con(bg,'#000000')>con(bg,'#ffffff')?'#000000':'#ffffff';
+ let t=.42,sub=mix(fg,bg,t);while(con(sub,bg)<4.6&&t>0)sub=mix(fg,bg,t=Math.max(0,t-.02));
+ const dark=lum(fg)>lum(bg),cc=C<.02?.025:Math.max(.05,Math.min(C*1.6,.1));let l=dark?.88:.45,a=ok(l,dark?cc*.7:cc,H);while(con(a,bg)<3&&l>.12&&l<.99)a=ok(l+=dark?.02:-.02,cc,H);
+ const on=con(a,'#ffffff')>=con(a,'#1b1b1b')?'#ffffff':'#1b1b1b';return{bg,fg,sub,a,on,ln:mix(bg,fg,.16)}}
+// 淺色模式用原色；深色模式只把太亮的顏色換成同色相的深色
+const other=(bg,dark)=>{const[L,C,H]=toL(bg);return !dark||L<.56?bg:ok(.29,Math.min(C,.045),H)};
+const petal='M0-1C-2-4-5.600-7.500-4.300-11.300-3.500-13.600-1.300-13.300 0-12 1.300-13.300 3.500-13.600 4.300-11.300 5.600-7.500 2-4 0-1Z';
+const tung=(x,y,k,r,c)=>`<g transform="translate(${x} ${y}) rotate(${r}) scale(${k})">${[0,72,144,216,288].map(a=>`<g transform="rotate(${a})"><path d="${petal}" fill="${c[0]}"/><path d="M0-2V-6.500M-.9-2.200-1.900-5M.9-2.200 1.900-5" stroke="${c[1]}" stroke-width=".55" stroke-linecap="round"/></g>`).join('')}<circle r="1.500" fill="${c[2]}"/></g>`;
+const fall=(x,y,k,r,c)=>`<path transform="translate(${x} ${y}) rotate(${r}) scale(${k})" d="${petal}" fill="${c[0]}"/>`;
+const leaf=(x,y,k,r,f,l)=>`<g transform="translate(${x} ${y}) rotate(${r}) scale(${k})"><path d="M0 0C-9-5-12-15-7-21-4-24-1-26 0-31 1-26 4-24 7-21 12-15 9-5 0 0Z" fill="${f}"/><path d="M0-1V-26M0-8-5.500-15M0-8 5.500-15" stroke="${l}" stroke-width=".7" fill="none"/></g>`;
+const SV=(vb,b,a='xMaxYMid')=>`<svg viewBox="0 0 ${vb}" preserveAspectRatio="${a} slice" aria-hidden="true">${b}</svg>`;
+const grille=(c,id)=>{const q='M22 20C22 10 17 4 11 4 6 4 3.500 7.500 4.500 11 5.500 14.500 10.500 14.500 11 11 11.200 9.300 9.800 8.400 8.700 9';
+ return `<svg aria-hidden="true"><defs><pattern id="${id}" width="44" height="40" patternUnits="userSpaceOnUse" x="-2"><g fill="none" stroke="${c}" stroke-width="1.500" stroke-linecap="round">${['','matrix(-1 0 0 1 44 0)','matrix(1 0 0 -1 0 40)','matrix(-1 0 0 -1 44 40)'].map(t=>`<path d="${q}"${t?` transform="${t}"`:''}/>`).join('')}<path d="M0-1V41M22 14l4.500 6-4.500 6-4.500-6zM0 20h17.500M26.500 20H44"/></g></pattern></defs><rect width="100%" height="100%" fill="url(#${id})"/></svg>`};
+const BG=[
+{n:'素色',t:'不是死白，是米白的紙和帶一點暖的墨。最耐看，也當作預設以外的安靜選擇。',
+ L:{bg:'#f7f2e8',fg:'#2b2620',sub:'#6f6557',a:'#4a4036',on:'#fbf7ef',ln:'#ddd3c2',h:'',v:''},D:{bg:'#2b2825',fg:'#f3ede2',sub:'#bdb3a4',a:'#e6dac6',on:'#2b2620',ln:'#46413b',h:'',v:''}},
+{n:'稿紙',t:'格線跟著候選走，一個候選一格，字永遠在格子裡。',cells:1,
+ L:{bg:'#fbf9f1',fg:'#26332b',sub:'#5b7365',a:'#3f7757',on:'#ffffff',ln:'#9cc2ab',ink:'#a9ccb7',h:'',v:''},D:{bg:'#22312a',fg:'#eef5ef',sub:'#a9c4b3',a:'#a9d6ba',on:'#1b2921',ln:'#486455',ink:'#456152',h:'',v:''}},
+{n:'油桐花',t:'五月落在地上的油桐花，花心帶一點紅。花聚在尾端，往前只飄幾片花瓣。',
+ mk(c){const f=c.f,g=c.lf;return{h:SV('530 40',leaf(470,48,1.1,-38,...g)+leaf(520,-6,1,-150,...g)+leaf(404,-4,.8,165,...g)+tung(521,38,1.450,10,f)+tung(474,1,1.250,40,f)+tung(426,40,1.050,-12,f)+fall(368,16,.75,70,f)+fall(318,35,.65,-35,f)+fall(247,8,.55,110,f)),
+  v:SV('78 330',leaf(12,322,1.300,-20,...g)+leaf(80,262,1.200,-70,...g)+tung(70,314,1.900,10,f)+tung(5,284,1.400,40,f)+tung(74,254,1.200,-12,f)+fall(20,226,.9,70,f)+fall(58,192,.75,-35,f)+fall(24,140,.65,110,f),'xMidYMax')}},
+ L:{bg:'#e3ebda',fg:'#24331f',sub:'#43553b',a:'#4d7040',on:'#ffffff',ln:'#c3d2b6',f:['#fdfcf6','#ecc3b3','#f0dfb4'],lf:['#d2dfc6','#c3d3b5']},D:{bg:'#26382b',fg:'#f2f6ec',sub:'#d6e2d2',a:'#dbe8c8',on:'#24331f',ln:'#44594a',f:['#4a6350','#56664f','#586345'],lf:['#2f4535','#3a5241']}},
+{n:'海',t:'像剪紙一層一層疊起來的浪，每層邊緣留一道白。',
+ mk(c){const w=(d,f,o)=>`<path d="${d}" fill="${f}" stroke="${c.w}" stroke-width="1.100"/>`;return{h:SV('530 40',
+  w('M-5 34C60 34 95 27 150 29S250 35 300 27 385 11 430 14 500 21 540 10V45H-5Z',c.s[0])+w('M-5 39C70 37 120 34 190 36S310 34 356 27 420 20 462 25 515 28 540 20V45H-5Z',c.s[1])+w('M200 42C280 40 330 36 384 34S470 33 540 30V45H200Z',c.s[2])),
+  v:SV('78 330',w('M-5 226C12 218 26 219 40 228S66 236 85 224V340H-5Z',c.s[0])+w('M-5 262C10 270 24 270 38 261S66 250 85 258V340H-5Z',c.s[1])+w('M-5 298C14 289 28 291 42 299S68 304 85 295V340H-5Z',c.s[2]),'xMidYMax')}},
+ L:{bg:'#f3f6f2',fg:'#17333b',sub:'#38545c',a:'#1f6f80',on:'#ffffff',ln:'#c5d8d8',w:'#fbfdfb',s:['#dbeae8','#c4dedf','#aed0d5']},D:{bg:'#14303a',fg:'#eef7f7',sub:'#bcd5d9',a:'#9fd6d8',on:'#10272f',ln:'#2d505b',w:'#2f5a66',s:['#193b47','#1f4754','#265461']}},
+{n:'月夜',t:'月亮掛在山稜線上，山一層比一層遠。淺色版是天快亮的時候。',
+ mk(c){const st=[[116,4],[166,5],[262,4],[359,5],[408,4]],sv=[[14,40],[62,78],[30,112],[66,150],[12,182]];const dot=p=>`<circle cx="${p[0]}" cy="${p[1]}" r=".9" fill="${c.st}"/>`;return{h:SV('530 40',st.map(dot).join('')+`<circle cx="478" cy="15" r="11" fill="${c.m}"/>`+
+  `<path d="M210 42 262 33 290 36 338 24 362 29 398 18 424 27 452 21 492 30 520 22 540 26V42Z" fill="${c.s[0]}"/><path d="M130 42 214 37 260 39 318 31 352 36 404 28 448 36 496 29 540 35V42Z" fill="${c.s[1]}"/>`),
+  v:SV('78 330',sv.map(dot).join('')+`<circle cx="53" cy="222" r="15" fill="${c.m}"/><path d="M-2 262 14 246 26 254 44 236 58 250 80 238V332H-2Z" fill="${c.s[0]}"/><path d="M-2 288 20 274 36 284 56 266 80 280V332H-2Z" fill="${c.s[1]}"/>`,'xMidYMax')}},
+ L:{bg:'#ece9f0',fg:'#2c2a40',sub:'#4b4862',a:'#57527c',on:'#ffffff',ln:'#d0cbdb',m:'#faf3df',st:'#c9c3d8',s:['#dcd7e5','#ccc6da']},D:{bg:'#202846',fg:'#f3f3fa',sub:'#d2d7ea',a:'#f0dca6',on:'#262b45',ln:'#3b456b',m:'#4c5680',st:'#505a84',s:['#2a3357','#19203a']}},
+{n:'鐵窗花',t:'老公寓窗上的捲花鐵條，左右一直接下去。用的是老房子常見的薄荷綠。',
+ mk(c,k){return{h:grille(c.g,'g'+k+'h'+Math.random().toString(36).slice(2)),v:grille(c.g,'g'+k+'v')}},
+ L:{bg:'#dfece6',fg:'#1d352f',sub:'#435e55',a:'#2f7565',on:'#ffffff',ln:'#b4d0c5',g:'#c6dcd2'},D:{bg:'#1d3633',fg:'#eef6f3',sub:'#a8c6bd',a:'#a5dccb',on:'#17302b',ln:'#375855',g:'#2b4b47'}}];
+const F={orange:{n:'橘貓',f:'#f2a654',s:'#d9802f',w:'#fff4e2',p:'#f0a291',e:'#33231a',L:'#4a3527',D:'#2a1c13'},black:{n:'黑貓',f:'#4a4450',s:'#3b3641',w:'#5b5462',p:'#c98f92',e:'#ffd76a',L:'#29242e',D:'#a79fb3'},calico:{n:'三花',f:'#fdf6ea',s:'#e79a4c',w:'#ffffff',p:'#f0a291',e:'#33231a',L:'#4a3527',D:'#2a1c13',c:1}};
+let fur='orange';
+let mid=false;
+const tail=(d,f,k,tip)=>`<path d="${d}" fill="none" stroke="${k}" stroke-width="23" stroke-linecap="round"/><path d="${d}" fill="none" stroke="${tip||f}" stroke-width="13" stroke-linecap="round"/>`;
+const HEAD='M-53 2C-61-26-57-52-45-64L-43-91Q-42-101-33-96L-14-80Q0-83 14-80L33-96Q42-101 43-91L45-64C57-52 61-26 53 2 38 14-38 14-53 2Z';
+const head=(c,k,eyes,id)=>`<clipPath id="${id}"><path d="${HEAD}"/></clipPath><path d="${HEAD}" fill="${c.f}"/><g clip-path="url(#${id})">${c.c?`<path d="M-62-110H-6C-2-84-20-62-34-52-46-46-56-50-62-52Z" fill="${c.s}"/><path d="M62-110H16C16-86 26-70 40-62 50-58 58-60 62-62Z" fill="#55433c"/>`:''}<ellipse cx="0" cy="-8" rx="25" ry="19" fill="${c.w}"/></g><path d="M-37-86-22-74-37-66ZM37-86 22-74 37-66Z" fill="${c.p}" stroke="${c.p}" stroke-width="4" stroke-linejoin="round"/>${c.c?'':`<path d="M0-77V-62M-13-75-11-64M13-75 11-64M-54-33-43-31M-53-20-43-20M54-33 43-31M53-20 43-20" stroke="${c.s}" stroke-width="6" stroke-linecap="round"/>`}<path d="${HEAD}" fill="none" stroke="${k}" stroke-width="6" stroke-linejoin="round"/>${eyes}<path d="M-4.500-23H4.500L0-18Z" fill="${c.p}" stroke="${c.p}" stroke-width="3" stroke-linejoin="round"/><path d="M-9-13Q-4-7 0-13 4-7 9-13" fill="none" stroke="${c===F.black?'#1c1820':k}" stroke-width="3.500" stroke-linecap="round"/>`;
+const open=c=>`<g fill="${c.e}"><ellipse cx="-24" cy="-34" rx="7" ry="8.500"/><ellipse cx="24" cy="-34" rx="7" ry="8.500"/></g>${c===F.black?'<path d="M-24-39V-29M24-39V-29" stroke="#221d28" stroke-width="4.500" stroke-linecap="round"/>':'<circle cx="-21.500" cy="-37.500" r="2.500" fill="#fff"/><circle cx="26.500" cy="-37.500" r="2.500" fill="#fff"/>'}`;
+const shut=c=>`<path d="M-33-33Q-25-24-17-33M17-33Q25-24 33-33" fill="none" stroke="${c.e}" stroke-width="5" stroke-linecap="round"/>`;
+const paw=(x,y,h,c,k,w=26)=>`<rect x="${x-w/2}" y="${y}" width="${w}" height="${h}" rx="${w/2}" fill="${c.c?c.f:c.w}" stroke="${k}" stroke-width="6"/><path d="M${x-4.500} ${y+h-4}v-7M${x+4.500} ${y+h-4}v-7" stroke="${k}" stroke-width="3" stroke-linecap="round"/>`;
+const CAT=[
+{n:'探頭',L:17,R:30,ml:17,mr:30,t:'兩隻前掌扒著框，露出整張臉看你打字，尾巴在後面翹著。',r:58,
+ b:(c,k,i)=>tail('M78 14C78-24 108-26 104-58',c.f,k,c.c?c.s:0)+head(c,k,open(c),i),f:(c,k)=>paw(-34,-9,33,c,k)+paw(34,-9,33,c,k)},
+{n:'睡著',L:25,R:27,ml:25,mr:43,t:'整隻攤在框上睡，一隻手垂下來，尾巴掛在右邊外面。',r:27,
+ b:(c,k)=>mid?tail('M92-12C128-6 150-12 160-36',c.f,k,c.c?'#55433c':0):'',
+ f:(c,k,i)=>{const B='M-44 1C-46-34-4-63 46-61 92-59 117-34 113-6 112 1 108 1 104 1Z';return (mid?'':tail('M96-14C120-20 126 6 124 34 122 58 130 72 145 66',c.f,k,c.c?'#55433c':0))+`<clipPath id="${i}b"><path d="${B}"/></clipPath><path d="${B}" fill="${c.f}"/><g clip-path="url(#${i}b)">${c.c?`<path d="M10-70C14-40 44-34 60-44 76-54 70-70 66-74Z" fill="${c.s}"/><path d="M122-50C96-46 86-24 96 4H122Z" fill="#55433c"/>`:`<path d="M34-68V-46M54-68V-44M74-66V-46M93-56 88-42" stroke="${c.s}" stroke-width="8" stroke-linecap="round"/>`}</g><path d="${B}" fill="none" stroke="${k}" stroke-width="6" stroke-linejoin="round"/><path d="M104 1C78 2 66-10 72-24 76-34 88-36 96-32" fill="none" stroke="${k}" stroke-width="5" stroke-linecap="round"/>${paw(-84,-14,flat?17:40,c,k)}<g transform="translate(-46 -6) rotate(-5) scale(.86)">${head(c,k,shut(c),i)}</g>${paw(-8,-11,20,c,k,30).replace(/<path.*$/,'')}`}},
+{n:'背影',L:13,R:13,ml:13,mr:24,t:'背對你坐在框上，頭微微歪著，尾巴垂在右邊外面。',r:13,
+ b:(c,k)=>mid?tail('M14-10C54-4 74-14 80-40',c.f,k,c.c?'#55433c':0):'',f:(c,k,i)=>{const B='M-37 1C-47-30-33-60 0-61 33-60 47-30 37 1Z',H='M-37-68C-40-82-36-92-30-98L-29-117Q-28-125-21-121L-8-109Q0-111 8-109L21-121Q28-125 29-117L30-98C36-92 40-82 37-68 30-48-30-48-37-68Z';return (mid?'':tail('M18-10C52-14 62 10 59 40 57 62 66 74 80 68',c.f,k,c.c?'#55433c':0))+`<clipPath id="${i}b"><path d="${B}"/></clipPath><clipPath id="${i}h"><path d="${H}"/></clipPath><path d="${B}" fill="${c.f}"/><g clip-path="url(#${i}b)">${c.c?`<path d="M-50-50C-20-50-10-26-22 6H-50Z" fill="${c.s}"/>`:`<path d="M0-44V-6M-40-32-22-28M-44-14-26-12M40-32 22-28M44-14 26-12" stroke="${c.s}" stroke-width="8" stroke-linecap="round"/>`}</g><path d="${B}" fill="none" stroke="${k}" stroke-width="6" stroke-linejoin="round"/><g transform="rotate(7 0 -60)"><path d="${H}" fill="${c.f}"/><g clip-path="url(#${i}h)">${c.c?`<path d="M2-130H50V-70C30-64 6-84 2-130Z" fill="#55433c"/>`:`<path d="M0-108V-88M-13-106-12-92M13-106 12-92" stroke="${c.s}" stroke-width="7" stroke-linecap="round"/>`}</g><path d="${H}" fill="none" stroke="${k}" stroke-width="6" stroke-linejoin="round"/></g>`}}];
+let ear=0;
+const BR=[
+{n:'黃金',f:'#f6c879',e:'#dd9f4d',w:'#fff3dc',s:'#e9b361',L:'#4a3527',D:'#2a1c13',t:'gold'},
+{n:'柴犬',f:'#e9964a',e:'#e9964a',w:'#fff6e8',s:'#d57f34',L:'#4a3527',D:'#2a1c13',t:'shiba'},
+{n:'米格魯',f:'#cf8a4e',e:'#8f5731',w:'#fffaf1',s:'#54423a',L:'#45322a',D:'#2a1c16',t:'beagle'}];
+const DH='M-49 3C-60-20-59-55-42-71-26-85 26-85 42-71 59-55 60-20 49 3 34 15-34 15-49 3Z';
+const two=(p)=>p+`<g transform="scale(-1 1)">${p}</g>`;
+const P=(d,f,k,w=6)=>`<path d="${d}" fill="${f}" stroke="${k}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"/>`;
+const dogHead=(c,k,id,m)=>{const back=c.t==='shiba'?two(P('M-49-54L-46-88Q-44-99-34-94L-12-78Z',c.f,k)+P('M-41-68-39-84-25-75Z','#f0a88f','#f0a88f',3)):'',
+ flop=c.t==='gold'?two(P('M-27-79C-40-91-59-84-66-66-73-46-71-23-60-20-49-18-44-39-40-55Z',c.e,k)):c.t==='beagle'?two(P('M-28-78C-42-88-60-80-67-60-75-34-74-6-61-2-48 0-43-26-41-53Z',c.e,k)):'';
+ const mark=c.t==='shiba'?`<ellipse cx="-37" cy="-10" rx="27" ry="25" fill="${c.w}"/><ellipse cx="37" cy="-10" rx="27" ry="25" fill="${c.w}"/><ellipse cy="-6" rx="30" ry="26" fill="${c.w}"/>`:c.t==='beagle'?`<path d="M-6-92C-5-62-9-48-23-34-37-18-30 16 0 16 30 16 37-18 23-34 9-48 5-62 6-92Z" fill="${c.w}"/>`:`<ellipse cy="-9" rx="29" ry="22" fill="${c.w}"/>`;
+ const brow=c.t==='beagle'?'':`<g fill="${c.w}"><ellipse cx="-20" cy="-59" rx="6" ry="4.500" transform="rotate(-14 -20 -59)"/><ellipse cx="20" cy="-59" rx="6" ry="4.500" transform="rotate(14 20 -59)"/></g>`;
+ const eyes=m==='sleep'?`<path d="M-33-39Q-25-30-17-39M17-39Q25-30 33-39" fill="none" stroke="#33231a" stroke-width="5" stroke-linecap="round"/>`:`<g fill="#33231a"><ellipse cx="-24" cy="-39" rx="7.500" ry="8.500"/><ellipse cx="24" cy="-39" rx="7.500" ry="8.500"/></g><g fill="#fff"><circle cx="-21.300" cy="-42.500" r="2.900"/><circle cx="26.700" cy="-42.500" r="2.900"/></g>`;
+ const tongue=m==='awake'?`<path d="M-6-9V-2C-6 7 6 7 6-2V-9Z" fill="#f08a83" stroke="#33231a" stroke-width="3"/>`:'';
+ return `${back}<clipPath id="${id}"><path d="${DH}"/></clipPath><path d="${DH}" fill="${c.f}"/><g clip-path="url(#${id})">${mark}</g>${brow}<g fill="#f2937f" opacity=".5"><ellipse cx="-39" cy="-24" rx="7" ry="4.500"/><ellipse cx="39" cy="-24" rx="7" ry="4.500"/></g><path d="${DH}" fill="none" stroke="${k}" stroke-width="6" stroke-linejoin="round"/>${flop}${eyes}${tongue}<path d="M0-21V-14M-12-14Q-6-6 0-14 6-6 12-14" fill="none" stroke="#33231a" stroke-width="3.500" stroke-linecap="round" stroke-linejoin="round"/><path d="M-8-30Q0-34 8-30 9-24 0-20-9-24-8-30Z" fill="#33231a" stroke="#33231a" stroke-width="2" stroke-linejoin="round"/><ellipse cx="-2.500" cy="-28.500" rx="2.600" ry="1.300" fill="#fff" opacity=".75"/>`};
+const dp=(x,y,h,k,w=28)=>`<rect x="${x-w/2}" y="${y}" width="${w}" height="${h}" rx="${w/2}" fill="${BR[ear].w}" stroke="${k}" stroke-width="6"/><path d="M${x-4.500} ${y+h-4}v-7M${x+4.500} ${y+h-4}v-7" stroke="${k}" stroke-width="3" stroke-linecap="round"/>`;
+const dt=(d,k,tip)=>{const c=BR[ear];return `<path d="${d}" fill="none" stroke="${k}" stroke-width="28" stroke-linecap="round"/><path d="${d}" fill="none" stroke="${c.t==='beagle'?c.s:c.f}" stroke-width="16.500" stroke-linecap="round"/><path d="${tip}" fill="none" stroke="${c.w}" stroke-width="16.500" stroke-linecap="round"/>`};
+const TA=(k)=>dt('M78 14C80-16 104-22 105-50',k,'M104-44 105-50');
+const DOG=[
+{n:'探頭',L:20,R:32,ml:20,mr:32,b:(c,k,i)=>TA(k)+`<g transform="translate(0 -9)">${dogHead(BR[ear],k,i,'awake')}</g>`,f:(c,k)=>dp(-35,-9,33,k)+dp(35,-9,33,k)},
+{n:'睡著',L:30,R:36,ml:30,mr:36,b:(c,k)=>dt('M98-20C122-22 134-40 124-62',k,'M127-54 124-62'),
+ f:(c,k,i)=>{const b=BR[ear],B='M-46 1C-48-36-6-62 42-60 88-58 114-36 111-6 110 1 106 1 102 1Z';return `<clipPath id="${i}b"><path d="${B}"/></clipPath><path d="${B}" fill="${b.t==='beagle'?b.w:b.f}"/><g clip-path="url(#${i}b)">${b.t==='beagle'?`<path d="M2-70C6-34 30-22 56-26 78-30 88-44 96-66Z" fill="${b.s}"/><path d="M84-60C78-36 86-14 96 6H122V-60Z" fill="${b.f}"/>`:b.t==='shiba'?`<path d="M-50 8C-10-20 40-16 66 8Z" fill="${b.w}"/>`:`<path d="M-50 8C-10-14 40-12 66 8Z" fill="${b.w}"/>`}</g><path d="${B}" fill="none" stroke="${k}" stroke-width="6" stroke-linejoin="round"/><path d="M102 1C77 2 65-10 71-23 75-33 86-35 94-31" fill="none" stroke="${k}" stroke-width="5" stroke-linecap="round"/>${dp(-84,-14,flat?17:38,k)}<g transform="translate(-48 -6) rotate(-4) scale(.86)">${dogHead(b,k,i,'sleep')}</g>${dp(-8,-12,21,k,31).replace(/<path.*$/,'')}`}},
+{n:'咬注音鍵',L:20,R:32,ml:20,mr:32,b:(c,k,i)=>TA(k)+`<g transform="translate(0 -10)">${dogHead(BR[ear],k,i,'bite')}</g>`,
+ f:(c,k)=>dp(-41,-9,33,k)+dp(41,-9,33,k)+`<g transform="rotate(-5 0 -4)"><rect x="-19" y="-21" width="38" height="38" rx="8" fill="#d9d2c6" stroke="${k}" stroke-width="5"/><rect x="-16.500" y="-18.500" width="33" height="29" rx="6" fill="#fffdf8"/><text x="0" y="5" text-anchor="middle" font-size="24" font-weight="700" font-family="Microsoft JhengHei UI" fill="#33231a">ㄅ</text></g><path d="M-13-24Q-7-16 0-22 7-16 13-24" fill="${BR[ear].w}" stroke="#33231a" stroke-width="3.500" stroke-linecap="round" stroke-linejoin="round"/>`}];
+
+const perf=(w,h)=>{const r=2.5,o=.5;let d=`M${o} ${o}`;const side=(L,f)=>{const n=Math.round(L/8.4),q=L/n;for(let i=1;i<n;i++)d+=`L${f(i*q-r)}A${r} ${r} 0 0 0 ${f(i*q+r)}`;d+=`L${f(L)}`};
+ const X=w-2*o,Y=h-2*o;side(X,t=>`${o+t} ${o}`);side(Y,t=>`${w-o} ${o+t}`);side(X,t=>`${w-o-t} ${h-o}`);side(Y,t=>`${o} ${h-o-t}`);return d+'Z'};
+const notch=(w,h,o,r)=>`M${o+r} ${o}H${w-o-r}A${r} ${r} 0 0 0 ${w-o} ${o+r}V${h-o-r}A${r} ${r} 0 0 0 ${w-o-r} ${h-o}H${o+r}A${r} ${r} 0 0 0 ${o} ${h-o-r}V${o+r}A${r} ${r} 0 0 0 ${o+r} ${o}Z`;
+
+const rr=(o,w,h,r)=>`<rect x="${o}" y="${o}" width="${w-2*o}" height="${h-2*o}" rx="${r}"`;
+// 每種邊框：外形（底色＋陰影）、圖案放的範圍、線
+const B=[
+{n:'細線',pad:5,y:.5,i:1,r:7.5,o:(w,h,c)=>rr(.5,w,h,8)+` fill="${c.bg}"/>`,l:(w,h,k)=>rr(.5,w,h,8)+` stroke="${k}"/>`},
+{n:'粗線',pad:7,y:1.5,i:2,r:10,o:(w,h,c)=>rr(1.5,w,h,11)+` fill="${c.bg}"/>`,l:(w,h,k)=>rr(1.5,w,h,11)+` stroke="${k}" stroke-width="3"/>`},
+{n:'雙線',pad:10,y:1,i:1,r:4,o:(w,h,c)=>rr(1,w,h,5)+` fill="${c.bg}"/>`,l:(w,h,k)=>rr(1,w,h,5)+` stroke="${k}" stroke-width="2"/><path d="${notch(w,h,5.5,5)}" stroke="${k}"/>`},
+{n:'郵票齒孔',pad:12,y:3,i:7.5,r:2,o:(w,h,c,k,d)=>`<path d="${perf(w,h)}" fill="${d?`color-mix(in srgb,${c.bg} 82%,${c.fg})`:'#fffefa'}" stroke="${k}" stroke-opacity=".5" stroke-width=".75" stroke-linejoin="round"/>`+rr(7.5,w,h,2)+` fill="${c.bg}"/>`,l:(w,h,k)=>rr(7.5,w,h,2)+` stroke="${k}"/>`}];
+const ICO=(()=>{const P=(d,f,k,w=2)=>`<path d="${d}" fill="${f||'none'}"${k?` stroke="${k}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"`:''}/>`;
+const R=(x,y,w,h,f,r=0)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${f}"/>`;
+const INK='#33231a';
+const txt=(t,m)=>`<text x="16" y="27.5" text-anchor="middle" font-size="30" font-family="Microsoft JhengHei UI,Microsoft JhengHei" fill="${m?'#fff':'#1b1b1b'}">${t}</text>`;
+const eye=(x,y,h=5)=>`<ellipse cx="${x}" cy="${y}" rx="2.200" ry="${h/2}" fill="${INK}"/><circle cx="${x+.7}" cy="${y-1}" r=".8" fill="#fff"/>`;
+const lid=(x,y,c=INK)=>P(`M${x-2.3} ${y}Q${x} ${y+2.4} ${x+2.3} ${y}`,'',c,1.8);
+const nose=(y)=>`<path d="M13.200 ${y+1}Q16 ${y-1} 18.800 ${y+1} 19 ${y+3} 16 ${y+4} 13 ${y+3} 13.200 ${y+1}Z" fill="${INK}"/>`;
+const mouth=(y,w=3)=>P(`M${16-w*1.2} ${y}Q${16-w*.6} ${y+2} 16 ${y} ${16+w*.6} ${y+2} ${16+w*1.2} ${y}`,'',INK,1.3);
+const zz=(x,y,c)=>P(`M${x} ${y}H${x+6}L${x} ${y+6}H${x+6}`,'',c,2);
+const dogEar=(dy,k)=>{const e=`M9.500 ${5+dy}C5 ${3+dy} 1 ${7+dy} 1 ${14+dy}C1 ${18+dy} 2.500 ${20+dy} 4.500 ${19+dy}C7.500 ${18+dy} 6.500 ${12+dy} 9.500 ${5+dy}Z`;return P(e,'#d8944a',k)+`<g transform="matrix(-1 0 0 1 32 0)">${P(e,'#d8944a',k)}</g>`};
+const S={
+字:[m=>txt('中',m),m=>txt('英',m)],
+狗狗:[
+ m=>{const k=m?'#8a5524':'#4a3527';return P('M5 14C5 7 10 4 16 4 22 4 27 7 27 14V20C27 27 22 30 16 30 10 30 5 27 5 20Z','#f8cb7c',k)+`<ellipse cx="16" cy="23" rx="8" ry="6" fill="#fff3dc"/>`+dogEar(0,k)+eye(11.5,15)+eye(20.5,15)+P('M14 23V25.500C14 28.500 18 28.500 18 25.500V23Z','#ec6f68')+nose(18)+mouth(22.5)},
+ m=>{const k=m?'#8a5524':'#4a3527';return P('M4 21C4 14 9 12 16 12 23 12 28 14 28 21V24C28 29 24 31 16 31 8 31 4 29 4 24Z','#f8cb7c',k)+`<ellipse cx="16" cy="27" rx="8" ry="3.500" fill="#fff3dc"/>`+dogEar(9,k)+lid(11.2,20)+lid(20.8,20)+nose(22.5)+mouth(27,2.4)+zz(23,2,m?'#fff':'#1b1b1b')}],
+貓:[
+ m=>{const k=m?'#8f4a14':'#4a3527';return P('M4 4C4 2 6 2 7 3L12 8Q16 7 20 8L25 3C26 2 28 2 28 4L29 15C30 25 25 29 16 29 7 29 2 25 3 15Z','#f5a24a',k)+`<ellipse cx="16" cy="23" rx="7" ry="5" fill="#fff4e2"/>`+R(15,8,2,5,'#c96f22')+R(11,9,2,3,'#c96f22')+R(19,9,2,3,'#c96f22')+eye(10,17,6)+eye(22,17,6)+P('M14.500 20.500H17.500L16 22Z','#d9685c','#d9685c',1)+mouth(23.2,2.6)},
+ m=>{const k=m?'#8f4a14':'#4a3527';return P('M10 27C6 16 13 8 20 9 28 10 31 16 31 22 31 28 27 30 20 30H11C10 30 10 28 10 27Z','#f5a24a',k)+R(18,10,2,5,'#c96f22')+R(22,10,2,6,'#c96f22')+R(26,13,2,5,'#c96f22')+P('M2 15C2 13 4 13 5 14L7 16H13L15 14C16 13 18 13 18 15L19 22C19 28 16 30 10 30 4 30 1 28 1 22Z','#f5a24a',k)+lid(6,21)+lid(14,21)+P('M9.300 23.500H10.700L10 24.200Z','#d9685c','#d9685c',1)}],
+珍奶:[
+ m=>{const k=m?'#f3e3cf':'#4a3527';return P('M17 9 21 1','',m?'#ff7d6b':'#d9483a',4)+P('M6 10H26L23 30H9Z','#d9a26c',k)+R(5,8,22,4,k,1)+[[10,24],[14,24],[18,24],[12,20],[16,20],[20,20]].map(([x,y])=>R(x,y,4,4,'#3a2218',2)).join('')},
+ m=>{const k=m?'#f3e3cf':'#4a3527';return P('M17 9 21 1','',m?'#ff7d6b':'#d9483a',4)+P('M6 10H26L23 30H9Z',m?'#1c1f24':'#fff',k)+R(5,8,22,4,k,1)+P('M18 12 15 25','',m?'#ff7d6b':'#d9483a',2)+R(10,26,12,3,'#d9a26c')+R(18,24,4,4,m?'#8a5a3c':'#3a2218',2)}]};
+return S})();
+
+const $=i=>document.getElementById(i);
+// 線條背景可以換色：由一個主色推出整組
+const VAR={稿紙:['#3f7757','#b04a3c','#33658f','#8a5a2c'],鐵窗花:['#2f7565','#a34a52','#3a5f94','#80622e']};
+const NAMES={稿紙:['綠','紅','藍','棕'],鐵窗花:['薄荷綠','磚紅','藍','黃銅']};
+const vary=(n,h,d)=>{const H=toL(h)[2],bg=n==='稿紙'?(d?ok(.3,.022,H):'#fbf9f1'):(d?ok(.3,.03,H):ok(.925,.02,H)),t=theme(bg),a=d?ok(.84,.06,H):h,g=mix(bg,a,d?.14:.17);let sub=t.sub;while(con(sub,g)<4.7&&sub!==t.fg)sub=mix(sub,t.fg,.12);return{...t,sub,a,on:d?ok(.25,.03,H):'#ffffff',ink:mix(bg,a,d?.28:.42),g:mix(bg,a,d?.14:.17),h:'',v:''}};
+let mine=null,seq=0;
+function look(c,d){
+ if(c.bg==='系統')return d?{bg:'#2c2c2c',fg:'#ffffff',sub:'#c5c5c5',a:'#4cc2ff',on:'#1b1b1b',k:c.bd?'#8f8f8f':'#4d4d4d'}:{bg:'#f9f9f9',fg:'#1b1b1b',sub:'#616161',a:'#005fb8',on:'#ffffff',k:c.bd?'#5c5c5c':'#cfcfcf'};
+ if(c.bg==='顏色'){const t=theme(other(c.col,d)),li=lum(t.fg)>lum(t.bg);return{...t,k:li?(d?mix(t.bg,t.fg,.45):mix(t.bg,'#000000',.45)):mix(t.a,'#000000',.15),i:li?mix(t.bg,t.fg,.55):0}}
+ if(c.bg==='我的圖'&&mine){const m=mine.dark;return{bg:m?'#262626':'#f4f4f4',fg:m?'#ffffff':'#1b1b1b',sub:m?'#e6e6e6':'#3d3d3d',a:m?'#ffffff':'#1b1b1b',on:m?'#1b1b1b':'#ffffff',k:m?'#8f8f8f':'#4a4a4a',pic:`<div style="position:absolute;inset:0;background:url('${mine.src}') center/cover"></div><div style="position:absolute;inset:0;background:${m?'rgb(0 0 0/.55)':'rgb(255 255 255/.68)'}"></div>`}}
+ const G=BG.find(b=>b.n===c.bg),v=c.va||0,b=VAR[c.bg]&&v?vary(c.bg,VAR[c.bg][v],d):G[d?'D':'L'],K={稿紙:['#3f7757','#6d9480'],油桐花:['#4d6b42','#7f9a80'],海:['#1c5b6a','#4f8592'],月夜:['#46416a','#6f7bad'],鐵窗花:['#28604f','#5c8a80']};
+ return{...b,cells:G.cells,mk:G.mk,k:VAR[c.bg]&&v?(d?mix(b.bg,b.a,.55):mix(b.a,'#000000',.12)):K[c.bg][+!!d]}}
+const FONT=[['系統字型','"Microsoft JhengHei UI",sans-serif'],['標楷體','DFKai-SB,BiauKai,serif'],['新細明體','PMingLiU,serif']];
+const reg=[];
+const win=(c,o={})=>{const i=reg.push({c,o})-1,t=look(c,o.d),f=c.fade||0;return `<div class="w" data-w="${i}" style="${o.s?`transform:translateY(${o.dy||0}px) scale(${o.s});`:''}--fg:${t.fg};--sub:${t.sub};--a:${t.a};--on:${t.on};--ink:${t.ink?mix(t.ink,t.bg,f/100):''};--ff:${FONT[o.font||0][1].replaceAll('"',"'")};--sz:${o.sz||15}px;--sp:${o.sp||6}px"><div class="cx${o.v?' v':''}${t.cells?' cells':''}" style="padding:${B[c.bd].pad}px"><div class="in">${W.slice(0,o.n||10).map((x,j)=>`<div class="it${j?'':' s'+c.sel}"><small>${(j+1)%10}</small>${x}</div>`).join('')}</div></div></div>`};
+// 拖曳位置記成比例，靠近兩端會吸到角落
+function place(p,W0,at){let x=at*W0,left=x<W0/2,lo=left?p.R:p.L,hi=left?W0-p.L:W0-p.R;x=Math.max(lo,Math.min(hi,x));
+ if(x<p.R+12)return{x:p.R,left:true,corner:true};if(x>W0-p.R-12)return{x:W0-p.R,left:false,corner:true};return{x,left,corner:false}}
+function dress(w){const{c,o}=reg[w.dataset.w],m=o.d?'D':'L',t=look(c,o.d),b=B[c.bd],e=w.firstElementChild,x=e.offsetWidth,y=e.offsetHeight,A=t.mk?t.mk(t,'p'+seq++):t;
+ const s=(cl,h)=>`<svg class="fm ${cl}" width="${x}" height="${y}" fill="none" aria-hidden="true">${h}</svg>`,pic=t.pic||(o.v?A.v:A.h)||'';
+ e.insertAdjacentHTML('afterbegin',s('sh',b.o(x,y,t,t.k,o.d))+`<div class="pic" style="inset:${b.i}px;border-radius:${b.r}px;opacity:${1-(c.fade||0)/100}">${pic}</div>`+s('',c.bd===2&&t.i?b.l(x,y,t.k).replace(/stroke="[^"]*"\/>$/,`stroke="${t.i}"/>`):b.l(x,y,t.k)));
+ if(!c.an)return;const isD=c.an==='狗狗',p=(isD?DOG:CAT)[c.po],fc=F[Object.keys(F)[isD?0:c.fu]];if(isD)ear=c.fu;const kk=isD?BR[ear][m]:fc[m],id='k'+seq++;
+ const g=(z,h,X,Y,fl)=>`<svg class="c ${z}" style="left:${X}px;top:${Y}px" aria-hidden="true"><g transform="scale(${fl?-.25:.25} .25)" stroke-linejoin="round">${o.d?h.replaceAll('#55433c','#8a7063'):h}</g></svg>`;
+ if(!o.v){const a=place(p,x,c.at??1);mid=!a.corner;flat=false;w.insertAdjacentHTML('afterbegin',g('bk',p.b(fc,kk,id),a.x,b.y,a.left));w.insertAdjacentHTML('beforeend',g('fr',p.f(fc,kk,id),a.x,b.y,a.left));
+  if(o.live){const r=a.corner?p.R:p.mr,l=a.left?a.x-r:a.x-p.ml,q=a.left?a.x+p.ml:a.x+r;w.insertAdjacentHTML('beforeend',`<div class="cat" id="cat" tabindex="0" role="slider" aria-label="小動物的位置" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round((c.at??1)*100)}" style="left:${l}px;width:${q-l}px"></div>`)}mid=false;return}
+ if(c.po===0||(isD&&c.po===2)){const bite=c.po===2,h=isD?dogHead(BR[ear],kk,id,bite?'bite':'awake'):head(fc,kk,open(fc),id),pw=isD?dp(0,-9,33,kk):paw(0,-9,33,fc,kk),Y=y-14;
+  w.insertAdjacentHTML('afterbegin',g('bk',h,x+10,Y));w.insertAdjacentHTML('beforeend',g('fr',(bite?p.f(fc,kk,id).replace(/^.*?(?=<g transform="rotate)/,'<g transform="translate(40 10)">')+'</g>':'')+`<g transform="translate(0 26) rotate(90)">${pw}</g>`,x-b.y,Y));return}
+ mid=true;flat=true;w.insertAdjacentHTML('beforeend',g('fr',p.b(fc,kk,id)+p.f(fc,kk,id),x+p.L+2,y-1));mid=flat=false}
+const base={bg:'顏色',col:'#d9bfa3',bd:0,sel:1,an:'',po:0,fu:0,at:1,fade:0,va:0};
+const PS=[['預設',{bg:'系統',sel:0}],['稿紙',{bg:'稿紙'}],['油桐花郵票',{bg:'油桐花',bd:3}],['海邊',{bg:'海',bd:1,an:'狗狗',po:0,fu:1}],['月夜',{bg:'月夜',an:'貓',po:2,fu:1}],['老窗台',{bg:'鐵窗花',bd:1,an:'貓',po:1,fu:2}],['奶茶',{bg:'顏色',bd:2,an:'狗狗',po:2,fu:0}]].map(([n,c])=>({n,c:{...base,...c}}));
+const glyph=t=>m=>`<text x="16" y="27.5" text-anchor="middle" font-size="30" font-family="Microsoft JhengHei UI" fill="${m?'#fff':'#1b1b1b'}">${t}</text>`;
+const face=()=>'<rect width="32" height="32" rx="10" fill="#ffc53d"/><path fill="none" stroke="#2b2118" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="M5 15l4.500-4.500M22.500 10.500 27 15M11.500 18l4.500 4.500 4.500-4.500"/>';
+const ONE={zh:['中',ICO.字[0]],en:['英',ICO.字[1]],zy:['ㄅ',glyph('ㄅ')],tf:['聲調臉',face],d0:['狗狗',ICO.狗狗[0]],d1:['想睡的狗狗',ICO.狗狗[1]],c0:['貓',ICO.貓[0]],c1:['睡著的貓',ICO.貓[1]],b0:['珍奶',ICO.珍奶[0]],b1:['喝完了',ICO.珍奶[1]]};
+const one=(k,z,d)=>{let a=ONE[k][1](d?1:0);if(z<32)a=a.replace(/<circle[^>]*r="\.8"[^>]*>/g,'').replace(/rx="2.200" ry="(2.5|3)"/g,'rx="2.400" ry="3"');return `<svg width="${z}" height="${z}" viewBox="0 0 32 32" aria-hidden="true">${a}</svg>`};
+const SL={zh:['中文','打中文時顯示'],en:['英文','切到英文時顯示，密碼欄固定顯示「英」和鎖頭'],ime:['輸入法','Typin 本身的圖示']};
+// c 是外觀；文字和方向另外記，換樣式時不變
+let st={ps:0,c:PS[0].c,own:null,dir:'h',font:0,sz:15,sp:6,zh:'zh',en:'en',ime:'zy'},hist=[],view='',tab='ps',slot='zh',dk=false,drag=null,keep=false;
+const tile=(a,on,pv,n,x='')=>`<button ${a} class="${on?'on':''}" aria-pressed="${!!on}" ${x}><span class="pv${dk&&x!=='-'&&/data-w/.test(pv)?' dk':''}">${pv}</span><span class="nm">${n}</span></button>`;
+const grid=(n,h,t)=>`<div class="sw" style="--n:${n};--h:${h}px">${t}</div>`;
+const row=(t,d,c)=>`<div class="card"><div class="head"><div>${t}${d?`<small>${d}</small>`:''}</div>${c}</div></div>`;
+const sl=(t,k,v,a,b,u='')=>row(t,'',`<input type="range" data-r="${k}" min="${a}" max="${b}" value="${v}" aria-label="${t}"><output>${v}${u}</output>`);
+const pick=(k,v,o)=>`<select data-s="${k}">${o.map((n,i)=>`<option value="${i}"${i===v?' selected':''}>${n}</option>`).join('')}</select>`;
+const add=k=>`<button class="add" data-up="${k}"><span class="pv"><span class="i">&#xE710;</span></span><span class="nm">匯入圖片</span></button>`;
+const T={ps:()=>{const c=PS.map((p,i)=>tile(`data-ps="${i}"`,st.ps===i,win(p.c,{n:2,s:.85,d:dk,dy:6}),p.n));if(st.own)c.push(tile('data-ps="own"',st.ps==='own',win(st.own,{n:2,s:.85,d:dk,dy:6}),'自己搭的'));return grid(4,96,c.join(''))},
+bg:()=>{const c=st.c,own=c.bg==='顏色'&&!PAL.some(p=>p[1]===c.col);return '<h4>顏色</h4>'+grid(9,34,PAL.map(([n,h])=>tile(`data-col="${h}"`,c.bg==='顏色'&&c.col===h,`<span style="position:absolute;inset:0;background:${other(h,dk)}"></span>`,n)).join('')+`<label class="${own?'on':''}"><span class="pv" style="${own?`background:${c.col}`:'background:conic-gradient(from 210deg,#f3b8a8,#f6e3a1,#b9dcb4,#aed3ea,#cdbbe6,#f3b8a8)'}"></span><span class="nm">自己調</span><input type="color" aria-label="自己調" value="${own?c.col:'#7fb7a6'}"></label>`)
+ +'<h4>圖案</h4>'+grid(6,58,BG.filter(b=>b.n!=='素色').map(b=>{const t=look({...c,bg:b.n,va:c.bg===b.n?c.va:0},dk),A=t.mk?t.mk(t,'q'+seq++):t;const lines=`linear-gradient(90deg,transparent 23px,${t.ink} 23px) 0 0/24px 24px,linear-gradient(transparent 23px,${t.ink} 23px) 0 0/24px 24px,`;return tile(`data-bg="${b.n}"`,c.bg===b.n,`<span class="pic" style="inset:0;background:${t.cells?lines:''}${t.bg}">${A.h||''}</span>`,b.n)}).join('')+(mine?tile('data-bg="我的圖"',c.bg==='我的圖',`<span class="pic" style="inset:0">${look({bg:'我的圖'},dk).pic}</span>`,'我的圖'):add('bg')))
+ +(VAR[c.bg]?row('線條的顏色','',`<div class="dots">${VAR[c.bg].map((h,i)=>`<button data-va="${i}" class="${(c.va||0)===i?'on':''}" aria-label="${NAMES[c.bg][i]}" title="${NAMES[c.bg][i]}" style="background:${h}"></button>`).join('')}</div>`):'')+(['系統','顏色'].includes(c.bg)?'':sl('圖案淡化','fade',c.fade,0,90,'%'))},
+bd:()=>grid(4,96,B.map((b,i)=>tile(`data-bd="${i}"`,st.c.bd===i,win({...st.c,bd:i,an:''},{n:2,s:.95,d:dk}),b.n)).join('')),
+an:()=>{const c=st.c,v=st.dir==='v',ls=[['狗狗',DOG],['貓',CAT]];const fur=c.an==='狗狗'?BR.map(b=>b.n):Object.values(F).map(f=>f.n);
+ return grid(v?4:7,82,tile('data-an=""',!c.an,'<span style="color:var(--t2)">不放</span>','不放')+ls.map(([a,L])=>L.map((p,i)=>tile(`data-an="${a}" data-po="${i}"`,c.an===a&&c.po===i,win({...c,an:a,po:i,fu:c.an===a?c.fu:0,at:1},{n:1,s:.95,d:dk,dy:12}),a+'，'+p.n)).join('')).join(''))+(c.an?row(c.an==='狗狗'?'品種':'毛色','',`<div class="seg">${fur.map((n,i)=>`<button class="btn${c.fu===i?' on':''}" data-fu="${i}" aria-pressed="${c.fu===i}">${n}</button>`).join('')}</div>`)+row('位置',v?'直式時固定在右下角':'在上面的預覽拖曳，或選取後按 ← →','' ):'')},
+tx:()=>row('候選窗方向','橫式放不下時，自動改用直式',pick('dir',st.dir==='v'?1:0,['橫式','直式']))+row('字型','只列出有繁體中文字的字型',pick('font',st.font,FONT.map(f=>f[0])))+sl('字的大小','sz',st.sz,13,24)+sl('疏密','sp',st.sp,3,11)+row('選取的樣式','',pick('sel',st.c.sel,['直條','整塊','底線','外框']))};
+const TN={ps:'現成樣式',bg:'背景',bd:'邊框',an:'小動物',tx:'文字'};
+const big=()=>win(st.c,{d:dk,v:st.dir==='v',font:st.font,sz:st.sz,sp:st.sp,live:1});
+const lt=()=>`<div class="lt" role="group" aria-label="預覽">${['淺色','深色'].map((n,i)=>`<button data-dk="${i}" class="${dk==!!i?'on':''}" aria-pressed="${dk==!!i}">${n}</button>`).join('')}</div>`;
+const tools=()=>`<button class="btn" data-act="undo" ${hist.length?'':'disabled'}><span class="i">&#xE7A7;</span>復原</button><button class="btn" data-act="reset">恢復預設</button>`;
+const back=n=>`<button class="back i" data-view="" aria-label="返回">&#xE72B;</button><h3>${n}</h3>`;
+function main(){const v=st.dir==='v';
+ if(!view)return `<div class="top"><h3>自訂</h3></div><div class="two"><button data-view="cand"><span class="see">${win(st.c,{font:st.font,sz:15,sp:6})}</span><span class="cap">候選窗<span class="i">&#xE76C;</span></span></button><button data-view="icon"><span class="see" style="height:150px">${['zh','en','ime'].map(k=>one(st[k],52)).join('')}</span><span class="cap">工作列圖示<span class="i">&#xE76C;</span></span></button></div>`;
+ if(view==='icon'){const ot={zh:'en',en:'zh'}[slot];return `<div class="top">${back('工作列圖示')}${tools()}</div><div class="slot3">${Object.keys(SL).map(k=>`<button data-slot="${k}" class="${k===slot?'on':''}" aria-pressed="${k===slot}"><span class="z${dk?' dk':''}">${one(st[k],52,dk)}${one(st[k],16,dk)}</span><span>${SL[k][0]}</span></button>`).join('')}</div>
+  <div class="pickh"><b>${SL[slot][0]}圖示</b><span>${SL[slot][1]}</span><span style="flex:1"></span><div class="lt" style="position:static">${lt().replace(/^<div[^>]*>|<\/div>$/g,'')}</div></div><div class="opts">${grid(6,72,Object.entries(ONE).map(([k,[n]])=>{const u=ot&&st[ot]===k;return tile(`data-ic="${k}"`,st[slot]===k,`<span style="position:absolute;inset:0;display:grid;place-items:center;background:${dk?'#1c1f24':'#e9eef5'}">${one(k,36,dk)}</span>`,u?SL[ot][0]+'使用中':n,u?'disabled':'')}).join('')+add('ic'))}</div>`}
+ const X=`<div class="tabs"${v?' style="margin-top:0"':''}>${Object.entries(TN).map(([k,n])=>`<button data-tab="${k}" class="${tab===k?'on':''}" aria-pressed="${tab===k}">${n}</button>`).join('')}</div><div class="opts">${T[tab]()}</div>`;
+ return `<div class="top">${back('候選窗')}${tools()}</div>`+(v?`<div style="display:flex;gap:18px;flex:1;min-height:0"><div class="solo${dk?' dk':''}" id="solo" style="width:230px">${big()}${lt()}</div><div style="flex:1;min-width:0;display:flex;flex-direction:column">${X.replace('--n:9','--n:6').replace('--n:6;--h:58','--n:3;--h:58').replace('--n:4;--h:96','--n:2;--h:96')}</div></div>`:`<div class="solo${dk?' dk':''}" id="solo" style="height:156px">${big()}${lt()}</div>${X}`)}
+const NAV=[['E765','輸入'],['E771','自訂'],['E8F1','詞庫'],['E7BE','學習紀錄'],['E895','更新'],['E946','關於']];
+function scale(){const s=$('solo');if(!s)return;const w=s.querySelector('.w'),v=st.dir==='v';w.style.transform=`scale(${Math.min(v?1.1:1.25,(s.clientWidth-(v?60:70))/w.offsetWidth,v?(s.clientHeight-100)/w.offsetHeight:9)})`}
+function preview(){const s=$('solo');if(!s)return;s.querySelector('.w').outerHTML=big();dress(s.querySelector('.w'));scale()}
+function draw(){const top=$('win').querySelector('.opts')?.scrollTop||0;reg.length=0;$('win').innerHTML=`<div class="bar"><svg class="logo" viewBox="0 0 32 32">${face()}</svg><div class="find">尋找設定</div><div class="cap i">&#xE921; &#xE922; &#xE8BB;</div></div><div class="nav">${NAV.map(([c,n])=>`<div class="${n==='自訂'?'on':''}"><span class="i">&#x${c};</span>${n}</div>`).join('')}</div><div class="main">${main()}</div>`;
+ $('win').querySelectorAll('.w').forEach(dress);scale();if(keep&&$('win').querySelector('.opts'))$('win').querySelector('.opts').scrollTop=top;keep=false}
+const push=()=>hist.push({...st});
+const edit=o=>{push();const c={...st.c,...o};st={...st,c,ps:'own',own:c};keep=true;draw()};
+const set=o=>{push();st={...st,...o};keep=true;draw()};
+const file=$('file');let up='';
+file.onchange=()=>{const f=file.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{const im=new Image();im.onload=()=>use(im,rd.result);im.src=rd.result};rd.readAsDataURL(f);file.value=''};
+function use(im,src){const c=document.createElement('canvas');c.width=c.height=8;const h=c.getContext('2d');h.fillStyle='#fff';h.fillRect(0,0,8,8);h.drawImage(im,0,0,8,8);const p=h.getImageData(0,0,8,8).data;let l=0;for(let i=0;i<p.length;i+=4)l+=(p[i]*.299+p[i+1]*.587+p[i+2]*.114)/255/64;
+ if(up==='bg'){mine={src,dark:l<.5};edit({bg:'我的圖',fade:0})}else{const k='m'+Object.keys(ONE).length;ONE[k]=['我的圖',()=>`<image href="${src}" width="32" height="32" preserveAspectRatio="xMidYMid meet"/>`];set({[slot]:k})}}
+// 選了成對的一張，另一個模式還是預設的字才一起換
+const PAIR={d0:'d1',c0:'c1',b0:'b1'};
+const paired=(sl,k)=>{const o={[sl]:k};if(sl==='zh'&&PAIR[k]&&st.en==='en')o.en=PAIR[k];const z=Object.keys(PAIR).find(p=>PAIR[p]===k);if(sl==='en'&&z&&st.zh==='zh')o.zh=z;return o};
+const sel=t=>[...t.attributes].filter(a=>a.name.startsWith('data-')).map(a=>`[${a.name}="${a.value}"]`).join('');
+$('win').onclick=e=>{const t=e.target.closest('button');if(!t||t.disabled)return;const D=t.dataset,q=sel(t);
+ if(D.up){up=D.up;file.click();return}
+ if('view' in D){view=D.view;hist=[];tab='ps';draw();return}
+ if(D.tab){tab=D.tab;draw()}else if(D.slot){slot=D.slot;draw()}else if(D.dk){dk=D.dk==='1';keep=true;draw()}
+ else if(D.ps)set(D.ps==='own'?{ps:'own',c:st.own}:{ps:+D.ps,c:PS[D.ps].c});
+ else if(D.col)edit({bg:'顏色',col:D.col});else if(D.bg)edit({bg:D.bg,va:0,fade:0});else if(D.va)edit({va:+D.va});else if(D.bd)edit({bd:+D.bd});
+ else if('an' in D)edit(D.an?{an:D.an,po:+D.po,fu:st.c.an===D.an?st.c.fu:0}:{an:''});else if(D.fu)edit({fu:+D.fu});else if(D.ic)set(paired(slot,D.ic));
+ else if(D.act==='undo'){st=hist.pop();keep=true;draw()}else if(D.act==='reset')set(view==='icon'?{zh:'zh',en:'en',ime:'zy'}:{ps:0,c:PS[0].c,dir:'h',font:0,sz:15,sp:6});
+ document.querySelector('#win '+q)?.focus({preventScroll:true})};
+let live=null;
+$('win').addEventListener('input',e=>{const k=e.target.dataset.r;if(e.target.type==='color'){live??={...st};st={...st,c:{...st.c,bg:'顏色',col:e.target.value}};preview();return}if(!k||e.target.type!=='range')return;live??={...st};const v=+e.target.value;st=k==='fade'?{...st,c:{...st.c,fade:v}}:{...st,[k]:v};e.target.nextElementSibling.textContent=v+(k==='fade'?'%':'');preview()});
+$('win').addEventListener('change',e=>{const k=e.target.dataset.s;if(live){hist.push(live);live=null;const r=e.target.dataset.r;if(r!=='sz'&&r!=='sp')st={...st,ps:'own',own:st.c};keep=true;draw();if(r)document.querySelector(`[data-r="${r}"]`)?.focus();return}
+ if(!k)return;const v=+e.target.value;if(k==='sel')edit({sel:v});else set({[k]:k==='dir'?(v?'v':'h'):v});document.querySelector(`[data-s="${k}"]`)?.focus()});
+const at=e=>{const b=$('solo').querySelector('.w').getBoundingClientRect();return(e.clientX-b.left)/b.width};
+const move=v=>{const c={...st.c,at:Math.max(0,Math.min(1,v))};st={...st,c,ps:'own',own:c};preview()};
+$('win').addEventListener('pointerdown',e=>{if(e.target.id!=='cat')return;e.preventDefault();push();drag=at(e)-(st.c.at??1);});
+addEventListener('pointermove',e=>{if(drag!==null)move(at(e)-drag)});addEventListener('pointerup',()=>{if(drag!==null){drag=null;keep=true;draw()}});addEventListener('pointercancel',()=>{if(drag!==null){drag=null;draw()}});
+$('win').addEventListener('keydown',e=>{if(e.target.id!=='cat')return;const d={ArrowLeft:-.04,ArrowRight:.04,Home:-1,End:1}[e.key];if(!d)return;e.preventDefault();push();move((st.c.at??1)+d);keep=true;draw();$('cat')?.focus()});
+function fit(){const b=document.querySelector('.fit'),k=Math.min(1,b.clientWidth/1000);b.firstElementChild.style.transform=`scale(${k})`;b.style.height=700*k+'px'}
+// 靜止畫面：用同一個視窗畫出每個狀態，再複製下來
+const first=st,fig=(g,c,t,h)=>$(g).insertAdjacentHTML('beforeend',`<figure><figcaption><b>${c} ${t}</b><span class="todo">尚未實作</span></figcaption><div class="ph">${h}</div></figure>`);
+const preset=i=>({...first,ps:i,c:PS[i].c});
+const shot=(c,t,o)=>{st=o.st||first;view=o.view??'cand';tab=o.tab||'ps';slot=o.slot||'zh';dk=!!o.dk;hist=o.hist||[];draw();const w=$('win').cloneNode(true);w.removeAttribute('id');w.style.transform='';w.querySelectorAll('#solo,#cat').forEach(e=>e.removeAttribute('id'));fig('custom',c,t,w.outerHTML)};
+const own={...PS[3].c,an:'貓',po:0,fu:0};
+shot('1a','自訂',{view:''});
+shot('1b','候選窗，現成樣式',{});
+shot('1c','套用後再改：自己搭的',{st:{...first,ps:'own',c:own,own},hist:[1]});
+shot('1d','背景',{tab:'bg',st:preset(5)});
+shot('1e','邊框',{tab:'bd',st:preset(2)});
+shot('1f','小動物',{tab:'an',st:preset(3)});
+shot('1g','文字',{tab:'tx'});
+shot('1h','直式，預覽深色',{tab:'an',dk:1,st:{...preset(4),dir:'v'}});
+shot('1i','工作列圖示',{view:'icon'});
+shot('1j','工作列圖示，中英成對，深色工作列',{view:'icon',dk:1,st:{...first,zh:'d0',en:'d1'}});
+PS.forEach((p,i)=>{reg.length=0;fig('style','2'+'abcdefg'[i],p.n,`<div class="four"><div class="a">${win(p.c)}</div><div class="b dk">${win(p.c,{d:true})}</div><div class="tall">${win(p.c,{v:true,s:.68})}</div><div class="tall dk">${win(p.c,{v:true,d:true,s:.68})}</div></div>`);$('style').lastElementChild.querySelectorAll('.w').forEach(dress)});
+const badge=(k,d,z,s)=>{if(!s)return one(k,z,d);const id='bm'+seq++,c=s===1?(d?'#fff':'#1b1b1b'):(d?'#fce100':'#9d5d00');return `<svg width="${z}" height="${z}" viewBox="0 0 32 32" aria-hidden="true"><mask id="${id}"><rect width="32" height="32" fill="#fff"/>${s===1?'<rect x="13" y="13" width="20" height="20" rx="4"/>':'<path d="M23 11 11 33H35Z" stroke="#000" stroke-width="3" stroke-linejoin="round"/>'}</mask><g mask="url(#${id})"><g transform="scale(${/^(zh|en)$/.test(k)?.72:.82})">${ONE[k][1](d?1:0)}</g></g><text x="32" y="31" text-anchor="end" font-size="18" font-family="Segoe Fluent Icons,Segoe MDL2 Assets" fill="${c}">${s===1?'\uE72E':'\uE7BA'}</text></svg>`};
+const cell=(d,k,s)=>`<div class="${d?'d':'l'}"><div class="p">${badge(k,d,48,s)}${badge(k,d,16,s)}</div></div>`;
+fig('tray','3a','內建圖示',`<div class="tray"><span></span>${['中文','英文','需要注意'].map(t=>`<span>${t}</span>`).join('')}${['中文','英文','需要注意'].map(t=>`<span>${t}</span>`).join('')}${[['字','zh','en'],['狗狗','d0','d1'],['貓','c0','c1'],['珍奶','b0','b1']].map(([n,a,b])=>`<span>${n}</span>`+[0,1].map(d=>cell(d,a)+cell(d,b)+cell(d,a,2)).join('')).join('')}</div>`);
+fig('tray','3b','密碼欄：不管選了哪張，都是「英」和鎖頭',`<div class="tray" style="grid-template-columns:120px 1fr 1fr"><span>密碼欄</span>${cell(0,'en',1)}${cell(1,'en',1)}</div>`);
+st=first;view='';tab='ps';slot='zh';dk=false;hist=[];
+draw();fit();addEventListener('resize',fit);
+</script></body></html>

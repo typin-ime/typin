@@ -21,6 +21,8 @@ ime-learn = { path = "../crates/learn" }
 ime-options = { path = "../crates/options" }
 ime-protocol = { path = "../crates/protocol" }
 ime-tools = { path = "../crates/tools" }
+# 「自訂」頁的預覽和候選窗用同一份繪圖程式。
+ime-tsf = { path = "../crates/tsf" }
 ime-update = { path = "../crates/update" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -32,7 +34,11 @@ tauri-plugin-single-instance = "2.5"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",
+    "Win32_System_Variant",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }

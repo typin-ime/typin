@@ -29,6 +29,7 @@ These are text files in `%APPDATA%\Typin`. You can open, edit, back up and delet
 | `quick_phrases.txt` | Your quick phrases |
 | `glyphs.txt` | The character forms you prefer, such as 臺 or 台 |
 | `packs\` | Phrase packs, including lists you imported. A pack you remove is kept until you next open the settings, so that you can undo it |
+| `pictures\` | The picture you chose as the background of the candidate window: a smaller copy, without the name of the original file or details such as where it was taken. A picture you remove is kept until you next open the settings, so that you can undo it |
 | `*.corrupt.*` | A copy of a file that could not be read |
 | `taskbar.ico` | The taskbar icon you chose |
 

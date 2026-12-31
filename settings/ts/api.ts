@@ -35,6 +35,44 @@ export interface Options {
   shortcuts: Shortcuts;
 }
 
+/** 候選窗的外觀，和 Rust 端 `ime_options::look::Look` 相同。 */
+export interface Look {
+  /** `system`、`#rrggbb`、圖案的名稱，或 `picture:` 加路徑。 */
+  background: string;
+  line: number;
+  fade: number;
+  border: string;
+  selection: string;
+  /** 空字串是系統字型。 */
+  font: string;
+  size: number;
+  spacing: number;
+}
+
+export interface LookState {
+  look: Look;
+  /** 自己搭的那一套；還沒搭過是 `null`。 */
+  own: Look | null;
+  /** 匯入的圖片，寫法同 {@link Look.background}。 */
+  picture: string | null;
+  /** Windows 現在是不是深色模式。 */
+  dark: boolean;
+  /** 稿紙與鐵窗花的線條顏色。 */
+  lines: [string[], string[]];
+}
+
+export interface LookPreview {
+  look: Look;
+  vertical: boolean;
+  dark: boolean;
+  /** 畫幾個候選。 */
+  count: number;
+  /** 一個 DIP 是幾個實際像素；放不進 `max` 時縮小。 */
+  scale: number;
+  /** 最寬與最高（實際像素），不含陰影。 */
+  max: [number, number];
+}
+
 export interface QuickPhrase {
   keyword: string;
   content: string;
@@ -166,6 +204,19 @@ const invoke = <T>(command: string, args?: Record<string, unknown>) =>
 export const api = {
   options: () => invoke<Options>("options"),
   setCandidateLayout: (layout: Layout) => invoke<void>("set_candidate_layout", { layout }),
+  look: () => invoke<LookState>("look"),
+  /** ［存進選項的名稱, 給人看的名稱］ */
+  lookFonts: () => invoke<[string, string][]>("look_fonts"),
+  /** 這些底色在深色模式實際用的顏色。 */
+  shadeColors: (colors: string[]) => invoke<string[]>("shade_colors", { colors }),
+  setLook: (look: Look, own: Look | null, picture: string | null) => invoke<void>("set_look", { look, own, picture }),
+  /** 寬、高、陰影邊的寬度（各 4 位元組），接著是 RGBA 像素。 */
+  renderLook: (preview: LookPreview) => invoke<ArrayBuffer>("render_look", { preview }),
+  /** 只有背景；寬高是 CSS 像素，回傳格式同 `renderLook`。 */
+  renderBackground: (look: Look, dark: boolean, width: number, height: number, scale: number) =>
+    invoke<ArrayBuffer>("render_background", { look, dark, width, height, scale }),
+  /** 取消選檔時是 `null`。 */
+  choosePicture: () => invoke<string | null>("choose_picture"),
   /** 回傳工作列會不會馬上顯示新圖示。 */
   setTaskbarIcon: (id: string) => invoke<boolean>("set_taskbar_icon", { id }),
   setHalfwidthPunctuation: (on: boolean) => invoke<void>("set_halfwidth_punctuation", { on }),

@@ -3,7 +3,7 @@
 // 只列現在能用的選項；還沒做好的功能不出現在畫面上（D17）。名稱用功能名詞，
 // 白話的解釋寫在說明（D16）；之後要加的功能，名稱已經在 D16 定好。
 
-import { api, type Layout, type Options } from "./api.js";
+import { api, type Options } from "./api.js";
 import { glyphsControl } from "./glyphs.js";
 import { quickPhrasesControl } from "./phrases.js";
 import { fixedKeysControl, shortcutControl } from "./shortcuts.js";
@@ -17,7 +17,7 @@ export interface Row {
   description: string;
   /** 打開的副作用，收在標題旁的提示裡。 */
   caution?: string;
-  /** 詞庫、更新、關於頁另外畫，那裡的項目沒有這個。 */
+  /** 自訂、詞庫、更新、關於頁另外畫，那裡的項目沒有這個。 */
   control?: (options: Options) => HTMLElement | Expandable;
 }
 
@@ -32,35 +32,13 @@ export interface Section {
   rows: Row[];
 }
 
-export type PageId = "typing" | "lexicon" | "learned" | "updates" | "about";
+export type PageId = "typing" | "customize" | "lexicon" | "learned" | "updates" | "about";
 
 export interface Page {
   id: PageId;
   icon: number;
   title: string;
   sections: Section[];
-}
-
-function layoutSelect(options: Options): HTMLElement {
-  const select = h(
-    "select",
-    { "aria-label": "候選窗方向" },
-    h("option", { value: "horizontal" }, "橫式"),
-    h("option", { value: "vertical" }, "直式"),
-  );
-  select.value = options.candidateLayout;
-  select.addEventListener("change", () =>
-    attempt(async () => {
-      const layout = select.value as Layout;
-      try {
-        await api.setCandidateLayout(layout);
-        options.candidateLayout = layout;
-      } finally {
-        select.value = options.candidateLayout;
-      }
-    }),
-  );
-  return select;
 }
 
 /** 工作列圖示的款式；`id` 和 Rust 端的 `TaskbarIcon::id` 相同。 */
@@ -156,6 +134,18 @@ export const forgetAllRow: Row = {
   description: "清除所有學習紀錄，自訂詞會保留",
 };
 
+/** 自訂頁的項目；那一頁和搜尋都用這裡的字。 */
+export const lookRows = {
+  presets: { id: "look-presets", icon: 0xe771, title: "現成樣式", description: "搭配好的候選窗外觀" },
+  background: { id: "look-background", icon: 0xe790, title: "背景", description: "候選窗的顏色、圖案，或匯入圖片" },
+  border: { id: "look-border", icon: 0xe8b9, title: "邊框", description: "候選窗的細線、粗線、雙線或郵票齒孔" },
+  layout: { id: "layout", icon: 0xe8a9, title: "候選窗方向", description: "橫式放不下時，自動改用直式" },
+  font: { id: "look-font", icon: 0xe8d2, title: "字型", description: "只列出有繁體中文字的字型" },
+  size: { id: "look-size", icon: 0xe8e9, title: "字的大小", description: "候選窗裡的字" },
+  spacing: { id: "look-spacing", icon: 0xe14c, title: "疏密", description: "候選之間的距離" },
+  selection: { id: "look-selection", icon: 0xe762, title: "選取的樣式", description: "標出目前選到哪個候選" },
+} satisfies Record<string, Row>;
+
 export const pages: Page[] = [
   {
     id: "typing",
@@ -164,13 +154,6 @@ export const pages: Page[] = [
     sections: [
       {
         rows: [
-          {
-            id: "layout",
-            icon: 0xe8a9,
-            title: "候選窗方向",
-            description: "橫式放不下時，自動改用直式",
-            control: layoutSelect,
-          },
           {
             id: "taskbar-icon",
             icon: 0xe7f4,
@@ -359,6 +342,12 @@ export const pages: Page[] = [
         ],
       },
     ],
+  },
+  {
+    id: "customize",
+    icon: 0xe771,
+    title: "自訂",
+    sections: [{ rows: Object.values(lookRows) }],
   },
   {
     id: "lexicon",

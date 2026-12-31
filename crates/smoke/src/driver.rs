@@ -2,7 +2,10 @@
 
 use std::time::{Duration, Instant};
 
+use ime_options::Options;
+use ime_options::look::Background;
 use ime_tsf::candidate::CLASS;
+use ime_tsf::look::Skin;
 use ime_tsf::theme::Palette;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_A, VK_DELETE, VK_RIGHT};
@@ -58,10 +61,14 @@ pub struct Driver<'a> {
     host: &'a dyn Host,
 }
 
-/// 候選窗的底色，RGB。
-fn surface() -> [u8; 3] {
-    let c = Palette::system().surface;
-    [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8)
+/// 候選窗的底色，RGB；跟著使用者選的外觀。用自己的圖片當背景時沒有固定的底色，是 `None`。
+fn surface() -> Option<[u8; 3]> {
+    let (look, system) = (Options::default().look(), Palette::system());
+    if matches!(look.background, Background::Picture(_)) && !system.high_contrast {
+        return None;
+    }
+    let c = Skin::new(&look, system, None).palette.surface;
+    Some([c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8))
 }
 
 impl<'a> Driver<'a> {
@@ -236,7 +243,7 @@ impl<'a> Driver<'a> {
             if let Some(w) = self.candidate_window() {
                 last = if !is_uncovered(w) {
                     Err("候選窗被別的視窗蓋住了".into())
-                } else if !has_content(w, surface()) {
+                } else if surface().is_some_and(|s| !has_content(w, s)) {
                     Err("候選窗是空的：看得到框，裡面沒有畫出候選字".into())
                 } else {
                     uia.name(w)

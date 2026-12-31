@@ -47,7 +47,7 @@ fn whole_screen() -> RECT {
     }
 }
 
-/// `window` 在螢幕上真的有內容：大半是 `background`（RGB），上面還有別的顏色（字）。
+/// `window` 在螢幕上真的有內容：看得到 `background`（RGB），上面還有別的顏色（字）。
 /// 程式以為畫好了、螢幕上卻只有空框時，只有看像素才知道。
 pub fn has_content(window: HWND, background: [u8; 3]) -> bool {
     let Some(r) = window_rect(window) else {
@@ -74,8 +74,8 @@ fn drawn(pixels: &[u8], background: [u8; 3]) -> bool {
             })
             .count()
     };
-    // 底色容許一點誤差；字和底色的對比至少 4.5:1，差距遠大於 64。
-    count(&|d| d <= 2) * 3 > total && count(&|d| d > 64) * 200 > total
+    // 圖案、邊框和陰影也占地方，實際量到最少的約有兩成是底色。底色容許一點誤差；字和底色的對比至少 4.5:1，差距遠大於 64。
+    count(&|d| d <= 2) * 6 > total && count(&|d| d > 64) * 200 > total
 }
 
 /// 由上而下、每像素 RGB 三個位元組。
@@ -137,6 +137,13 @@ mod tests {
         let fill = |color: [u8; 3], count: usize| color.repeat(count);
         let text = [fill(background, 95), fill([0x1B; 3], 5)].concat();
         assert!(drawn(&text, background));
+        let pattern = [
+            fill(background, 20),
+            fill([0xC0; 3], 60),
+            fill([0x1B; 3], 20),
+        ]
+        .concat();
+        assert!(drawn(&pattern, background), "有圖案和邊框");
         assert!(!drawn(&fill(background, 100), background), "只有底色");
         assert!(!drawn(&fill([0; 3], 100), background), "全黑");
         let through = [fill([0xE6, 0xE8, 0xEC], 95), fill([0x1B; 3], 5)].concat();

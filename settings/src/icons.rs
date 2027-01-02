@@ -95,13 +95,15 @@ pub fn set_icons(
     });
     let pictures: Vec<PathBuf> = pictures.collect();
     let _turn = app.changing_icon.lock().unwrap_or_else(|e| e.into_inner());
-    write_input_method(&icons.input_method, &app.taskbar_icon)?;
     let options = &app.options;
+    let same_input_method = options.icons().input_method == icons.input_method;
+    write_input_method(&icons.input_method, &app.taskbar_icon)?;
     let saved = options
         .set_icons(&icons)
         .and_then(|()| options.set_icon_pictures(&pictures));
     saved.map_err(|e| not_saved(&e))?;
-    Ok(taskbar::refresh(&window))
+    // 中文和英文的圖示不必切換輸入法，回到打字的程式就會換。
+    Ok(same_input_method || taskbar::refresh(&window))
 }
 
 fn write_input_method(icon: &Icon, path: &Path) -> Result<(), String> {

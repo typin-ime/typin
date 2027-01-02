@@ -10,6 +10,7 @@
 mod about;
 mod caption;
 mod glyphs;
+mod icons;
 mod import;
 mod learned;
 mod look;
@@ -28,12 +29,11 @@ use ime_learn::{
     DataFiles, GlyphFile, PackStore, QuickPhraseFile, UserFiles, glyphs_path_beside,
     quick_phrases_path_beside,
 };
-use ime_options::taskbar_icon::TaskbarIcon;
 use ime_options::{CandidateOrientation, Options};
 use ime_protocol::client::reload;
 use ime_tools::g2p::G2p;
 use serde::{Deserialize, Serialize};
-use tauri::{Manager, State, WebviewWindow};
+use tauri::{Manager, State};
 
 /// 所有指令共用的狀態。
 struct App {
@@ -147,7 +147,6 @@ enum Layout {
 #[serde(rename_all = "camelCase")]
 struct OptionValues {
     candidate_layout: Layout,
-    taskbar_icon: &'static str,
     halfwidth_punctuation: bool,
     ctrl_punctuation: bool,
     tone_guessing: bool,
@@ -178,7 +177,6 @@ fn options(app: State<App>) -> OptionValues {
             CandidateOrientation::Vertical => Layout::Vertical,
         },
         shortcuts: shortcuts::show(&app.options.shortcuts()),
-        taskbar_icon: app.options.taskbar_icon().id(),
         halfwidth_punctuation: app.options.halfwidth_punctuation(),
         ctrl_punctuation: app.options.ctrl_punctuation(),
         tone_guessing: app.options.tone_guessing(),
@@ -211,17 +209,6 @@ fn set_candidate_layout(app: State<App>, layout: Layout) -> Result<(), String> {
     };
     let saved = app.options.set_candidate_layout(layout);
     saved.map_err(|e| not_saved(&e))
-}
-
-/// 圖示檔換成功才記下選擇，畫面和工作列才不會各說各話。回傳工作列會不會馬上顯示新圖示。
-#[tauri::command(async)]
-fn set_taskbar_icon(window: WebviewWindow, app: State<App>, id: &str) -> Result<bool, String> {
-    let icon = TaskbarIcon::from_id(id).ok_or_else(|| not_saved(&id))?;
-    let _turn = app.changing_icon.lock().unwrap_or_else(|e| e.into_inner());
-    icon.write(&app.taskbar_icon).map_err(|e| not_saved(&e))?;
-    let saved = app.options.set_taskbar_icon(icon);
-    saved.map_err(|e| not_saved(&e))?;
-    Ok(taskbar::refresh(&window))
 }
 
 #[tauri::command(async)]
@@ -418,6 +405,7 @@ fn main() {
             // 第二個實例走不到這裡，不會刪掉第一個還能復原的檔案。
             purge.purge_removed();
             look::purge_pictures(&stored, &pictures);
+            icons::purge_icons(&stored, &pictures);
             Ok(())
         })
         .on_page_load(|webview, payload| {
@@ -429,7 +417,6 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             options,
             set_candidate_layout,
-            set_taskbar_icon,
             set_halfwidth_punctuation,
             set_ctrl_punctuation,
             set_tone_guessing,
@@ -479,6 +466,10 @@ fn main() {
             look::render_look,
             look::render_background,
             look::choose_picture,
+            icons::icons,
+            icons::set_icons,
+            icons::render_icon,
+            icons::choose_icon,
             import::choose_import,
             import::import_other_ime,
         ])

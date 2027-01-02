@@ -243,6 +243,19 @@ impl Canvas {
         unsafe { std::slice::from_raw_parts(self.bits, (self.width * self.height * 4) as usize) }
     }
 
+    /// 同 [`Canvas::pixels`]，但 alpha 不預乘。
+    pub fn straight(&self) -> Vec<u8> {
+        let mut pixels = self.pixels().to_vec();
+        for pixel in pixels.chunks_exact_mut(4) {
+            let alpha = u32::from(pixel[3]);
+            for v in &mut pixel[..3] {
+                let whole = (u32::from(*v) * 255 + alpha / 2).checked_div(alpha);
+                *v = whole.unwrap_or(0).min(255) as u8;
+            }
+        }
+        pixels
+    }
+
     /// 在畫好的東西底下加陰影。`body` 是外形（像素），圓角 `radius`；外形裡面透明的地方
     /// （郵票的齒孔）也看得到影子。
     pub fn add_shadow(&mut self, body: RECT, radius: f32, shadow: Shadow) {

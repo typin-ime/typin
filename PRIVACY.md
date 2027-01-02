@@ -29,9 +29,9 @@ These are text files in `%APPDATA%\Typin`. You can open, edit, back up and delet
 | `quick_phrases.txt` | Your quick phrases |
 | `glyphs.txt` | The character forms you prefer, such as 臺 or 台 |
 | `packs\` | Phrase packs, including lists you imported. A pack you remove is kept until you next open the settings, so that you can undo it |
-| `pictures\` | The picture you chose as the background of the candidate window: a smaller copy, without the name of the original file or details such as where it was taken. A picture you remove is kept until you next open the settings, so that you can undo it |
+| `pictures\` | The pictures you chose as the background of the candidate window or as taskbar icons: smaller copies, without the names of the original files or details such as where they were taken. A picture you remove is kept until you next open the settings, so that you can undo it |
 | `*.corrupt.*` | A copy of a file that could not be read |
-| `taskbar.ico` | The taskbar icon you chose |
+| `taskbar.ico`, `taskbar-light.ico`, `taskbar-dark.ico` | The taskbar icon you chose for the input method, and its versions for light and dark taskbars |
 
 Each learned record holds a word and the one before it, not whole sentences. Records are written only around characters you chose by hand. If you moved these files with the `UserFolder` option, the first four are in that folder.
 

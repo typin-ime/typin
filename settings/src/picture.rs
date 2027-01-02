@@ -1,9 +1,11 @@
-//! 把使用者選的圖片轉成候選窗的背景（[`Picture`]）：解碼、轉正、縮小，再淡化到看得清楚字。
+//! 把使用者選的圖片轉成候選窗的背景（[`Picture`]）或工作列圖示（[`icon::Picture`]）：解碼、轉正、縮小；
+//! 背景再淡化到看得清楚字，圖示保留透明的地方。
 //! 解碼用 Windows 內建的 WIC，不連網，也不留下原檔的路徑與拍攝資訊。
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
+use ime_tsf::icon;
 use ime_tsf::picture::{MAX_SIDE, Picture};
 use windows::Win32::Foundation::{GENERIC_READ, WINCODEC_ERR_BADIMAGE};
 use windows::Win32::Graphics::Imaging::*;
@@ -22,18 +24,41 @@ const SIGNATURES: [&[u8]; 5] = [b"\x89PNG", b"\xff\xd8\xff", b"RIFF", b"BM", b"G
 const UNSUPPORTED: &str = "不支援這種圖片，請改用 PNG、JPEG 或 WebP";
 const BROKEN: &str = "這張圖片打不開，檔案可能壞了。請換一張試試";
 
-/// 讀 `path`；失敗時是要告訴使用者的話。
+const EMPTY: &str = "這張圖片整張都是透明的，請換一張試試";
+
+/// 讀成候選窗的背景，透明的地方墊白色；失敗時是要告訴使用者的話。
 pub fn read(path: &Path) -> std::result::Result<Picture, String> {
+    let (width, height, mut pixels) = open(path, MAX_SIDE)?;
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let white = 255 - pixel[3];
+        for v in &mut pixel[..3] {
+            *v = v.saturating_add(white);
+        }
+        pixel[3] = 255;
+    }
+    Picture::new(width, height, pixels).ok_or_else(|| BROKEN.into())
+}
+
+/// 讀成工作列圖示。
+pub fn read_icon(path: &Path) -> std::result::Result<icon::Picture, String> {
+    let (width, height, pixels) = open(path, icon::Picture::MAX_SIDE)?;
+    if pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] < 16) {
+        return Err(EMPTY.into());
+    }
+    icon::Picture::new(width, height, pixels).ok_or_else(|| BROKEN.into())
+}
+
+/// 寬、高與 BGRA 像素（預乘 alpha）；長邊不超過 `max_side`。
+fn open(path: &Path, max_side: u32) -> std::result::Result<(u32, u32, Vec<u8>), String> {
     // 先自己讀一次：WIC 的錯誤分不出是讀不到檔案，還是圖片有問題。
     let file = std::fs::read(path).map_err(|e| format!("讀不到這個檔案：{e}"))?;
     if cut_short(&file) {
         return Err(BROKEN.into());
     }
-    let (width, height, pixels) = decode(path).map_err(|_| {
+    decode(path, max_side).map_err(|_| {
         let known = SIGNATURES.iter().any(|s| file.starts_with(s));
-        if known { BROKEN } else { UNSUPPORTED }
-    })?;
-    Picture::new(width, height, pixels).ok_or_else(|| BROKEN.into())
+        String::from(if known { BROKEN } else { UNSUPPORTED })
+    })
 }
 
 /// 沒下載完的 PNG 與 JPEG。WIC 照樣會解，只是缺的地方一片黑，所以自己看有沒有結尾。
@@ -75,8 +100,7 @@ impl Drop for Com {
     }
 }
 
-/// 寬、高與 BGRA 像素；長邊不超過 [`MAX_SIDE`]，透明的地方墊白色。
-fn decode(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
+fn decode(path: &Path, max_side: u32) -> Result<(u32, u32, Vec<u8>)> {
     let _com = Com::new();
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: 路徑以 0 結尾；COM 物件在 `_com` 還回去之前就放掉。
@@ -95,8 +119,8 @@ fn decode(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
         if width == 0 || height == 0 {
             return Err(WINCODEC_ERR_BADIMAGE.into());
         }
-        let scale = (f64::from(MAX_SIDE) / f64::from(width.max(height))).min(1.0);
-        let side = |v: u32| ((f64::from(v) * scale).round() as u32).clamp(1, MAX_SIDE);
+        let scale = (f64::from(max_side) / f64::from(width.max(height))).min(1.0);
+        let side = |v: u32| ((f64::from(v) * scale).round() as u32).clamp(1, max_side);
         // 先縮小再做別的，幾千萬像素的照片也不會整張放進記憶體。
         let small = factory.CreateBitmapScaler()?;
         small.Initialize(
@@ -121,13 +145,6 @@ fn decode(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
         upright.GetSize(&mut width, &mut height)?;
         let mut pixels = vec![0; (width * height * 4) as usize];
         upright.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            let white = 255 - pixel[3];
-            for v in &mut pixel[..3] {
-                *v = v.saturating_add(white);
-            }
-            pixel[3] = 255;
-        }
         Ok((width, height, pixels))
     }
 }
@@ -217,6 +234,49 @@ mod tests {
         assert_eq!((picture.width, picture.height), (MAX_SIDE, 250));
         assert_eq!(picture.pixels[..4], [230, 240, 250, 255]);
         assert!(!picture.dark);
+    }
+
+    /// 32 位元、有透明度的 BMP；`pixel` 是每個像素的 BGRA。
+    fn clear_bmp(width: u32, height: u32, pixel: [u8; 4]) -> Vec<u8> {
+        let mut file = Vec::from(*b"BM");
+        let size = 122 + width * height * 4;
+        // BITMAPV4HEADER，四個遮罩分別是紅、綠、藍與透明度。
+        for value in [
+            size,
+            0,
+            122,
+            108,
+            width,
+            height,
+            1 | (32 << 16),
+            3,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ] {
+            file.extend(value.to_le_bytes());
+        }
+        for mask in [0x00ff_0000u32, 0xff00, 0xff, 0xff00_0000] {
+            file.extend(mask.to_le_bytes());
+        }
+        file.resize(122, 0);
+        (0..width * height).for_each(|_| file.extend(pixel));
+        file
+    }
+
+    #[test]
+    fn an_icon_stays_transparent_and_a_background_does_not() {
+        let half = Temp::new("half-clear.bmp", &clear_bmp(300, 150, [0, 0, 255, 128]));
+        let icon = read_icon(&half.0).unwrap();
+        let red = icon::Picture::new(128, 64, [0, 0, 128, 128].repeat(128 * 64));
+        assert_eq!(Some(icon), red);
+        assert_eq!(read(&half.0).unwrap().pixels[3], 255);
+        let clear = Temp::new("clear.bmp", &clear_bmp(10, 10, [0, 0, 255, 0]));
+        assert_eq!(read_icon(&clear.0), Err(EMPTY.into()));
+        let words = Temp::new("words.icon.png", b"words");
+        assert_eq!(read_icon(&words.0), Err(UNSUPPORTED.into()));
     }
 
     #[test]

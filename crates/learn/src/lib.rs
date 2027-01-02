@@ -181,7 +181,7 @@ pub struct UserFiles {
     pub packs_dir: PathBuf,
     /// 工作列圖示。註冊時登記的是預設位置，所以和主題詞庫一樣不跟著 `folder` 搬。
     pub taskbar_icon: PathBuf,
-    /// 匯入的候選窗背景圖片，也不跟著搬。
+    /// 匯入的圖片（候選窗背景與工作列圖示），也不跟著搬。
     pub pictures_dir: PathBuf,
 }
 

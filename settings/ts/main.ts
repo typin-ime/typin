@@ -91,7 +91,10 @@ addEventListener("hashchange", () => {
 });
 nav.addEventListener("click", (e) => {
   // 點目前這一頁不會觸發 hashchange，選單要自己收起來。
-  if ((e.target as Element).closest("a")?.hash === location.hash) closeNav();
+  if ((e.target as Element).closest("a")?.hash !== location.hash) return;
+  closeNav();
+  // 「自訂」有兩層，再點一次回到第一層。
+  if (current().id === "customize") void navigate();
 });
 setUpSearch((page, row) => {
   if (current() === page) void navigate(row.id);

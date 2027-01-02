@@ -208,7 +208,6 @@ progress::-webkit-progress-value { background: var(--accent); border-radius: 0.1
 select { min-width: 8.75rem; max-width: 100%; }
 /* 每一列同寬，放得下最長的 Ctrl + Shift + Backspace，打開的選單也一樣寬。 */
 select.shortcut { width: 13rem; }
-.pic { width: 1.25rem; height: 1.25rem; flex: none; text-align: center; font: 500 1.125rem/1.25rem var(--font-zhuyin); }
 /* 舊的 WebView2 沒有 base-select，退回系統的下拉選單。 */
 @supports (appearance: base-select) {
   select, ::picker(select) { appearance: base-select; }
@@ -313,9 +312,71 @@ dialog.confirm p { font-size: 0.875rem; line-height: 1.6; }
 dialog.confirm p + p { margin-top: 0.5rem; }
 dialog.confirm .detail { font-size: 0.8125rem; color: var(--text-2); }
 
-/* ---------- 自訂（mockup custom-1b 到 1h） ---------- */
+/* ---------- 自訂（mockup custom-1a 到 1h、icons-1a 與 1b） ---------- */
 .customize .title { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.25rem 0 0.75rem; }
 .customize .title h1 { flex: 1; margin: 0; }
+.back { border-color: transparent; background: none; }
+.entry {
+  display: block; width: 100%; margin-bottom: 1rem; padding: 0; overflow: hidden; text-align: start;
+  border: 1px solid var(--card-stroke); border-radius: 8px; background: var(--card); color: inherit; font: inherit;
+}
+.entry:hover { border-color: var(--ctl-stroke); }
+.entry .see { display: flex; align-items: center; justify-content: center; height: 9.375rem; background: #ffffff; }
+.entry.candidate .see { height: 11.125rem; }
+.entry.candidate .see.dark { background: #1d1d1d; }
+.entry.icons .see { height: auto; padding: 1.5rem; background: none; }
+.entry .cap {
+  display: flex; align-items: center; justify-content: space-between; padding: 0.875rem 1.125rem;
+  border-top: 1px solid var(--card-stroke); background: var(--card); font-size: 0.9375rem; font-weight: 600;
+}
+.entry .cap .i { font-size: 0.75rem; }
+/* 工作列右邊的預覽，高度和圖示都是實際大小。 */
+.taskbar {
+  display: flex; align-items: center; justify-content: flex-end; gap: 2px; width: 100%; height: 48px; padding: 0 0.75rem; overflow: hidden;
+  border-radius: 8px; background: linear-gradient(90deg, #dfe8f3, #e9eef6 45%, #f1ecef); color: #1b1b1b;
+  box-shadow: inset 0 1px rgb(255 255 255 / .7), 0 0 0 1px rgb(0 0 0 / .05); font-size: 12px; line-height: 16px;
+}
+.taskbar.dark { background: linear-gradient(90deg, #1b222d, #20242c 45%, #2a2529); color: #ffffff; box-shadow: inset 0 1px rgb(255 255 255 / .07), 0 0 0 1px rgb(0 0 0 / .4); }
+.taskbar > * { flex: none; display: grid; place-content: center; min-width: 32px; height: 40px; padding: 0 6px; border-radius: 4px; }
+.taskbar .i { font-size: 16px; }
+.taskbar .i:first-child { font-size: 12px; }
+.taskbar .clock { display: block; height: auto; text-align: right; white-space: nowrap; }
+.taskbar button { border: 0; background: none; color: inherit; }
+.taskbar button:hover { background: rgb(255 255 255 / .56); }
+.taskbar.dark button:hover { background: rgb(255 255 255 / .08); }
+.taskbar button:focus-visible { outline-color: currentColor; outline-offset: -2px; }
+.icons .card { margin-top: 0.75rem; }
+.icons li + li { border-top: 1px solid var(--card-stroke); }
+.pick {
+  display: flex; align-items: center; gap: 1rem; width: 100%; min-height: 3.25rem; padding: 0.5rem 1rem;
+  border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: start;
+}
+.pick:hover { background: var(--hover); }
+.pick:focus-visible { outline-offset: -2px; }
+.pick .name { flex: 1; }
+.pick canvas { flex: none; }
+.pick .i { font-size: 0.75rem; transition: rotate .2s var(--ease); }
+.pick[aria-expanded="true"] .i { rotate: 180deg; }
+.choices {
+  display: flex; flex-wrap: wrap; gap: 0.25rem; width: fit-content; margin: 0 1rem 1rem; padding: 0.5rem;
+  border-radius: 8px; background: light-dark(#f1f1f1, #222222);
+}
+.choices button { position: relative; display: grid; place-items: center; width: 2.5rem; height: 2.5rem; padding: 0; border: 0; border-radius: 6px; background: none; color: inherit; }
+.choices button:hover { background: var(--hover); }
+/* 選到的浮起來，底下一條短線，和工作列標示使用中的程式一樣。 */
+.choices [aria-pressed="true"], .choices [aria-pressed="true"]:hover { background: light-dark(#ffffff, #3a3a3a); box-shadow: 0 0 0 1px var(--stroke), 0 2px 4px rgb(0 0 0 / .12); }
+.choices [aria-pressed="true"]::after { content: ""; position: absolute; inset: auto 0 3px; width: 14px; height: 3px; margin: auto; border-radius: 2px; background: var(--text); }
+.choices .add { color: var(--text-2); }
+.choices .add .i { font-size: 0.875rem; }
+.mine { position: relative; }
+.choices .remove { position: absolute; z-index: 1; top: -0.5rem; right: -0.5rem; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: none; opacity: 0; }
+.mine:hover .remove, .mine:focus-within .remove, [aria-pressed="true"] + .remove { opacity: 1; }
+.remove .i { display: grid; place-items: center; width: 1rem; height: 1rem; border-radius: 50%; background: var(--text); color: var(--card); font-size: 0.5rem; }
+.remove:hover .i { background: var(--danger); }
+[data-motion="open"] .choices { animation: opened .22s var(--ease); }
+[data-motion="pick"] .choices [aria-pressed="true"]::after { animation: picked .2s var(--ease); }
+@keyframes opened { from { opacity: 0; translate: 0 -6px; } }
+@keyframes picked { from { width: 4px; } }
 .customize .contrast { display: none; margin: 0 0 0.75rem; }
 /* 選項往下捲時，預覽和分頁留在上面。 */
 .fitting { display: grid; grid-template: "stage" 9.75rem "tabs" auto "options" auto / minmax(0, 1fr); }
@@ -448,8 +509,8 @@ pre {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .found, .logo.wink .eye, .turning { animation: none; }
-  .switch input, .switch input::after { transition: none; }
+  .found, .logo.wink .eye, .turning, .icons .choices, .icons .choices ::after, .icons .choices [aria-pressed="true"]::after { animation: none; }
+  .switch input, .switch input::after, .pick .i { transition: none; }
 }
 
 /* 高對比：形狀不能只靠底色 */
@@ -478,6 +539,10 @@ pre {
   .glyphs .eg.off { color: inherit; }
   .customize .contrast { display: block; color: CanvasText; }
   .tile .pv, .dot { forced-color-adjust: none; border-color: ButtonText; }
+  .entry .see, .taskbar { forced-color-adjust: none; }
+  .choices, .choices [aria-pressed="true"] { border: 1px solid ButtonText; }
+  .choices [aria-pressed="true"] { outline: 2px solid Highlight; }
+  .choices [aria-pressed="true"]::after { forced-color-adjust: none; background: Highlight; }
   .tile:is([aria-pressed="true"], .on) .pv, .dot[aria-pressed="true"] { outline-color: Highlight; }
   .shade button[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .t2, .where, main h3 { color: CanvasText; }

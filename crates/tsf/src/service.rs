@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use ime_options::Options;
 use ime_options::shortcuts::{ReconvertKey, UserShortcuts};
+use ime_options::taskbar_icon::Icons;
 use ime_protocol::{CandidateList, CannotReconvert, Effect, Notice, Preedit};
 use windows::Win32::Foundation::{
     E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, FALSE, HANDLE, HWND, LPARAM, POINT, RECT, TRUE,
@@ -139,6 +140,8 @@ struct State {
     compartment: Option<CompartmentSlot>,
     /// 所有程式共用的全半形 compartment 與它的變動通知訂閱。
     fullwidth_compartment: Option<CompartmentSlot>,
+    /// 使用者選的工作列圖示。
+    icons: Icons,
     /// 工作列指示器。
     indicator: Option<ComObject<Indicator>>,
 }
@@ -155,6 +158,7 @@ impl State {
         self.mixed_english = options.mixed_english();
         self.shortcuts = options.shortcuts();
         self.reading_lookup = options.reading_lookup();
+        self.icons = options.icons();
     }
 
     fn look(&self) -> Look {
@@ -223,6 +227,7 @@ impl TextService {
                 keyboard_disabled: false,
                 compartment: None,
                 fullwidth_compartment: None,
+                icons: Icons::default(),
                 indicator: None,
             })),
             composition: Sta(RefCell::new(None)),
@@ -460,7 +465,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             s.password = hwnd_password;
             s.compartment = compartment;
             s.fullwidth_compartment = fullwidth_compartment;
-            let indicator = ComObject::new(Indicator::new(crate::CLSID, s.look()));
+            let indicator = ComObject::new(Indicator::new(crate::CLSID, s.look(), s.icons.clone()));
             s.indicator = Some(indicator.clone());
             indicator
         })?;
@@ -583,6 +588,8 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
         });
         self.check_password(self.focused_context(), false);
         self.sync_standard_compartments();
+        // 離開時可能在設定裡換了圖示。
+        self.refresh_indicator();
         Ok(())
     }
 
@@ -1169,13 +1176,14 @@ impl TextService_Impl {
 
     /// 依目前的模式、Caps Lock 與連線狀態更新工作列指示器（有變才重畫）；斷線時開始定時重連。
     fn refresh_indicator(&self) {
-        let Ok((Some(indicator), look, down, thread_mgr)) = with(&self.state, |s| {
-            let down = !s.link.is_up();
-            (s.indicator.clone(), s.look(), down, s.thread_mgr.clone())
+        let Ok((Some(indicator), look, icons, down, thread_mgr)) = with(&self.state, |s| {
+            let (down, thread_mgr) = (!s.link.is_up(), s.thread_mgr.clone());
+            let (look, icons) = (s.look(), s.icons.clone());
+            (s.indicator.clone(), look, icons, down, thread_mgr)
         }) else {
             return;
         };
-        indicator.set(look);
+        indicator.set(look, &icons);
         // 背景的程式不必重連：回到前景時會先試一次。
         // SAFETY: 介面指標有效。
         let wanted = down

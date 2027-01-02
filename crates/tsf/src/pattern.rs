@@ -1,4 +1,4 @@
-//! 候選窗的背景圖案與邊框（`docs/design/mockups/2026-12-customize.html`）。座標都是 DIP，
+//! 向量圖的畫筆，以及候選窗的背景圖案與邊框（`docs/design/mockups/2026-12-customize.html`）。座標都是 DIP，
 //! 縮放與位置放在變換矩陣裡。圖案是 mockup 的 SVG 路徑，數字直接對得起來。
 
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -74,12 +74,12 @@ impl<'a> Pen<'a> {
         })
     }
 
-    fn place(&self, at: Matrix3x2) {
+    pub(crate) fn place(&self, at: Matrix3x2) {
         // SAFETY: 目標有效。
         unsafe { self.target.SetTransform(&(at * self.base)) };
     }
 
-    fn fill(&self, shape: &ID2D1PathGeometry, color: Color) -> Result<()> {
+    pub(crate) fn fill(&self, shape: &ID2D1PathGeometry, color: Color) -> Result<()> {
         // SAFETY: 資源屬於同一個目標與工廠。
         unsafe {
             let brush = self
@@ -90,7 +90,7 @@ impl<'a> Pen<'a> {
         Ok(())
     }
 
-    fn stroke(&self, shape: &ID2D1PathGeometry, color: Color, width: f32) -> Result<()> {
+    pub(crate) fn stroke(&self, shape: &ID2D1PathGeometry, color: Color, width: f32) -> Result<()> {
         // SAFETY: 同上。
         unsafe {
             let brush = self
@@ -117,7 +117,7 @@ impl<'a> Pen<'a> {
         Ok(())
     }
 
-    fn shape(&self, path: &str) -> Result<ID2D1PathGeometry> {
+    pub(crate) fn shape(&self, path: &str) -> Result<ID2D1PathGeometry> {
         parse(self.factory, path)
     }
 
@@ -502,7 +502,7 @@ fn notched(
     })
 }
 
-/// 讀 SVG 的路徑。只給這個檔案裡的常數用，所以只認得用到的指令（`M L H V C S Z`），
+/// 讀 SVG 的路徑。只給程式裡的常數用，所以只認得用到的指令（`M L H V C S Z`），
 /// 看不懂的地方就停。
 fn parse(factory: &ID2D1Factory, text: &str) -> Result<ID2D1PathGeometry> {
     path(factory, |sink| {

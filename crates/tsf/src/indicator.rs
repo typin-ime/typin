@@ -1,11 +1,11 @@
 //! 工作列輸入指示器：TSF 語言列按鈕（`GUID_LBI_INPUTMODE`），Windows 把它的圖示顯示在
-//! 工作列的輸入指示器上。常駐一個字「中」或「英」；狀態變化一律字加形狀，不只靠顏色
+//! 工作列的輸入指示器上。常駐一個字「中」或「英」，或使用者選的圖示（D52）；狀態變化一律字加形狀，不只靠顏色
 //! （mockup `ind-4c`、`ind-4d`）：降級在右下角加警示三角。點一下等於單按 Shift。
 
 use std::cell::RefCell;
 
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, POINT, RECT, TRUE};
-use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_WEIGHT_NORMAL, IDWriteTextLayout};
+use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_NORMAL;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
     DeleteObject,
@@ -20,9 +20,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, FindWindowW, HICON, ICONINFO, SM_CXSMICON,
 };
 use windows_core::{BOOL, BSTR, Error, GUID, IUnknown, Interface, Ref, Result, implement, w};
-use windows_numerics::Vector2;
 
-use crate::canvas::{self, Canvas, Factories};
+use ime_options::taskbar_icon::{Icon, Icons};
+
+use crate::canvas::{Canvas, Factories};
+use crate::icon::{self, Artwork};
 use crate::service::Sta;
 use crate::theme::Color;
 
@@ -92,19 +94,29 @@ pub fn icon_size() -> i32 {
     }
 }
 
-/// 畫出指示器圖示：`size × size` 像素，BGRA、預乘 alpha、由上而下。
+/// 畫出指示器圖示：`size × size` 像素，BGRA、預乘 alpha、由上而下。`artwork` 是中文與英文各用哪張圖。
 ///
-/// 平常字形置中，比微軟注音的工作列模式圖示略小。降級時 mockup 把警示三角畫在 32 寬按鈕裡、
-/// 字的右下外側，但工作列只給一個正方形小圖示：字縮成 11/16 靠左上，三角 9/16 貼右下，
-/// 重疊的一角挖空一圈，兩個形狀都認得出來。
-pub fn render(factories: &Factories, look: Look, size: i32, dark: bool) -> Result<Canvas> {
+/// 密碼欄不管選了哪張，都是「英」和鎖頭（D52）。降級時 mockup 把警示三角畫在 32 寬按鈕裡、
+/// 字的右下外側，但工作列只給一個正方形小圖示：圖縮小靠左上，三角 9/16 貼右下，
+/// 重疊的一角挖空，兩個形狀都認得出來。
+pub fn render(
+    factories: &Factories,
+    look: Look,
+    artwork: &[Artwork; 2],
+    size: i32,
+    dark: bool,
+) -> Result<Canvas> {
     let s = size as f32;
     let (text, warn) = if dark {
         (Color::rgb(0xffffff), Color::rgb(0xfce100))
     } else {
         (Color::rgb(0x1b1b1b), Color::rgb(0x9d5d00))
     };
-    let mut glyph = Canvas::new(factories, size, size)?;
+    let artwork = match (look.password, look.text()) {
+        (true, _) => &Artwork::Drawn(Icon::English),
+        (false, "中") => &artwork[0],
+        (false, _) => &artwork[1],
+    };
     let badge_spec = if look.degraded {
         Some((WARNING, warn))
     } else if look.password {
@@ -112,31 +124,19 @@ pub fn render(factories: &Factories, look: Look, size: i32, dark: bool) -> Resul
     } else {
         None
     };
-    let word_size = if badge_spec.is_some() { 11.0 } else { 16.0 };
-    let word = factories.format(
-        &[w!("Microsoft JhengHei UI"), w!("Microsoft JhengHei")],
-        s * word_size / 16.0,
-        DWRITE_FONT_WEIGHT_NORMAL,
-    )?;
-    let layout = factories.layout(look.text(), &word)?;
-    // 字放在左上 `area` 見方的範圍中央；沒有徽章時就是整個圖示。
-    // DirectWrite 的 `DWRITE_TEXT_METRICS.height` 包含字型下方的 descent 留白，
-    // 直接照行高置中會讓「中」「英」貼頂偏上；改以實際渲染墨水外接矩形置中。
-    let area = s * if badge_spec.is_some() {
-        12.0 / 16.0
-    } else {
-        1.0
-    };
-    paint_ink_centered(factories, &glyph, &layout, text, area)?;
-    if let Some((icon, color)) = badge_spec {
+    let mut glyph = icon::draw(factories, artwork, size, dark, badge_spec.is_some())?;
+    if let Some((symbol, color)) = badge_spec {
         let badge = Canvas::new(factories, size, size)?;
         let icons = factories.format(
             &[w!("Segoe Fluent Icons"), w!("Segoe MDL2 Assets")],
             s * 9.0 / 16.0,
             DWRITE_FONT_WEIGHT_NORMAL,
         )?;
-        let layout = factories.layout(icon, &icons)?;
-        paint(&badge, &layout, color, |m| (s - m.width, s - m.height))?;
+        let layout = factories.layout(symbol, &icons)?;
+        // 往左上取整，底邊才不會超出圖示。
+        icon::paint(&badge, &layout, color, |m| {
+            ((s - m.width).floor(), (s - m.height).floor())
+        })?;
         knock_out(
             glyph.pixels_mut(),
             badge.pixels(),
@@ -147,83 +147,7 @@ pub fn render(factories: &Factories, look: Look, size: i32, dark: bool) -> Resul
     Ok(glyph)
 }
 
-/// 依實際渲染出的可見筆畫外接矩形，把 `layout` 水平與垂直置中在 `0..area` 見方的區域內。
-fn paint_ink_centered(
-    factories: &Factories,
-    canvas: &Canvas,
-    layout: &IDWriteTextLayout,
-    color: Color,
-    area: f32,
-) -> Result<()> {
-    let m = canvas::metrics(layout);
-    let base_x = ((area - m.width) / 2.0).round();
-    let base_y = ((area - m.height) / 2.0).round();
-    let pad = (canvas.width / 2).max(8);
-    let probe = Canvas::new(factories, canvas.width + pad * 2, canvas.height + pad * 2)?;
-    paint(&probe, layout, color, |_| {
-        (base_x + pad as f32, base_y + pad as f32)
-    })?;
-    let (dx, dy) = if let Some((min_x, min_y, max_x, max_y)) = ink_bounds(&probe, 32) {
-        let ink_cx = (min_x + max_x + 1) as f32 / 2.0 - pad as f32;
-        let ink_cy = (min_y + max_y + 1) as f32 / 2.0 - pad as f32;
-        let target = area / 2.0;
-        ((target - ink_cx).round(), (target - ink_cy).round())
-    } else {
-        (0.0, 0.0)
-    };
-    paint(canvas, layout, color, |_| (base_x + dx, base_y + dy))
-}
-
-/// 找出畫布中不透明度達到 `threshold` 的像素外接矩形 `(min_x, min_y, max_x, max_y)`。
-fn ink_bounds(canvas: &Canvas, threshold: u8) -> Option<(i32, i32, i32, i32)> {
-    let (w, h) = (canvas.width, canvas.height);
-    let px = canvas.pixels();
-    let mut min_x = w;
-    let mut min_y = h;
-    let mut max_x = -1;
-    let mut max_y = -1;
-    for y in 0..h {
-        for x in 0..w {
-            let a = px[((y * w + x) * 4 + 3) as usize];
-            if a >= threshold {
-                min_x = min_x.min(x);
-                min_y = min_y.min(y);
-                max_x = max_x.max(x);
-                max_y = max_y.max(y);
-            }
-        }
-    }
-    (max_x >= min_x).then_some((min_x, min_y, max_x, max_y))
-}
-
-/// 清空畫布，把 `layout` 以 `color` 畫在 `at` 算出的位置。
-fn paint(
-    canvas: &Canvas,
-    layout: &IDWriteTextLayout,
-    color: Color,
-    at: impl Fn(&canvas::Metrics) -> (f32, f32),
-) -> Result<()> {
-    let target = canvas.target();
-    let (x, y) = at(&canvas::metrics(layout));
-    // SAFETY: 都在 BeginDraw 與 EndDraw 之間，資源屬於這個目標。
-    unsafe {
-        let brush = target.CreateSolidColorBrush(&canvas::color(color), None)?;
-        target.BeginDraw();
-        target.Clear(Some(&canvas::color(Color::rgba(0, 0.0))));
-        target.DrawTextLayout(
-            Vector2 {
-                x: x.round(),
-                y: y.round(),
-            },
-            layout,
-            &brush,
-            windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_NONE,
-        );
-        target.EndDraw(None, None)
-    }
-}
-
-/// 把 `badge` 疊在 `base` 上，並把 `base` 在徽章周圍 `gap` 像素內挖空。兩者都是預乘 alpha。
+/// 把 `badge` 疊在 `base` 上，並把 `base` 在徽章裡面與周圍 `gap` 像素內挖空。兩者都是預乘 alpha。
 fn knock_out(base: &mut [u8], badge: &[u8], size: i32, gap: i32) {
     let alpha = |x: i32, y: i32| -> u8 {
         if x < 0 || y < 0 || x >= size || y >= size {
@@ -234,15 +158,22 @@ fn knock_out(base: &mut [u8], badge: &[u8], size: i32, gap: i32) {
     };
     let gap = gap.max(1);
     for y in 0..size {
-        for x in 0..size {
-            // 徽章往外擴 `gap` 像素的範圍。
-            let mut cover = 0u8;
-            for dy in -gap..=gap {
-                for dx in -gap..=gap {
-                    cover = cover.max(alpha(x + dx, y + dy));
-                }
-            }
-            let i = ((y * size + x) * 4) as usize;
+        // 徽章往外擴 `gap` 像素的範圍。
+        let mut cover: Vec<u8> = (0..size)
+            .map(|x| {
+                let around = (-gap..=gap).flat_map(|dy| (-gap..=gap).map(move |dx| (dx, dy)));
+                around.fold(0, |most, (dx, dy)| most.max(alpha(x + dx, y + dy)))
+            })
+            .collect();
+        // 三角形和鎖頭都是空心的，裡面透出底下的圖就看不清楚。
+        let solid = |v: &u8| *v >= 128;
+        if let (Some(first), Some(last)) =
+            (cover.iter().position(solid), cover.iter().rposition(solid))
+        {
+            cover[first..=last].fill(255);
+        }
+        for (x, cover) in cover.into_iter().enumerate() {
+            let i = (y * size) as usize * 4 + x * 4;
             let keep = 255 - u32::from(cover);
             let b = u32::from(badge[i + 3]);
             for c in 0..4 {
@@ -276,15 +207,7 @@ pub fn hicon(canvas: &Canvas) -> Result<HICON> {
         let color = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
         let out = std::slice::from_raw_parts_mut(bits.cast::<u8>(), (size * size * 4) as usize);
         // 圖示的 alpha 不預乘。
-        for (dst, src) in out.chunks_exact_mut(4).zip(canvas.pixels().chunks_exact(4)) {
-            let a = u32::from(src[3]);
-            for c in 0..3 {
-                dst[c] = (u32::from(src[c]) * 255)
-                    .checked_div(a)
-                    .map_or(0, |v| v.min(255) as u8);
-            }
-            dst[3] = src[3];
-        }
+        out.copy_from_slice(&canvas.straight());
         let mask = CreateBitmap(size, size, 1, 1, None);
         let icon = CreateIconIndirect(&ICONINFO {
             fIcon: TRUE,
@@ -299,8 +222,19 @@ pub fn hicon(canvas: &Canvas) -> Result<HICON> {
     }
 }
 
+/// 中文與英文用的圖；讀不到匯入的圖片時用原本的字。
+pub fn artwork_of(icons: &Icons) -> [Artwork; 2] {
+    [
+        Artwork::load(&icons.chinese).unwrap_or(Artwork::Drawn(Icon::Chinese)),
+        Artwork::load(&icons.english).unwrap_or(Artwork::Drawn(Icon::English)),
+    ]
+}
+
 struct State {
     look: Look,
+    icons: Icons,
+    /// `icons` 的中文與英文；要畫時才載入。
+    artwork: Option<[Artwork; 2]>,
     /// 上次交出去的圖示是不是畫給深色工作列的；還沒畫過是 `None`。
     drawn_dark: Option<bool>,
     sinks: Vec<(u32, ITfLangBarItemSink)>,
@@ -316,11 +250,13 @@ pub struct Indicator {
 }
 
 impl Indicator {
-    pub fn new(clsid: GUID, look: Look) -> Self {
+    pub fn new(clsid: GUID, look: Look, icons: Icons) -> Self {
         Self {
             clsid,
             state: Sta(RefCell::new(State {
                 look,
+                icons,
+                artwork: None,
                 drawn_dark: None,
                 sinks: Vec::new(),
                 next_cookie: 1,
@@ -356,11 +292,15 @@ impl Indicator {
         self.state.borrow_mut().drawn_dark = Some(dark);
     }
 
-    /// 換成新的狀態；有變才通知工作列重畫。
-    pub fn set(&self, look: Look) {
+    /// 換成新的狀態與圖示；有變才通知工作列重畫。
+    pub fn set(&self, look: Look, icons: &Icons) {
         let sinks: Vec<ITfLangBarItemSink> = match self.state.try_borrow_mut() {
-            Ok(mut s) if s.look != look => {
+            Ok(mut s) if s.look != look || s.icons != *icons => {
                 s.look = look;
+                if s.icons != *icons {
+                    s.icons = icons.clone();
+                    s.artwork = None;
+                }
                 s.sinks.iter().map(|(_, sink)| sink.clone()).collect()
             }
             _ => return,
@@ -450,8 +390,15 @@ impl ITfLangBarItemButton_Impl for Indicator_Impl {
             s.factories = Some(Factories::new()?);
         }
         let dark = taskbar_dark();
-        let factories = s.factories.as_ref().expect("just created");
-        let icon = hicon(&render(factories, look, icon_size(), dark)?)?;
+        let State {
+            factories,
+            artwork,
+            icons,
+            ..
+        } = &mut *s;
+        let factories = factories.as_ref().expect("just created");
+        let artwork = artwork.get_or_insert_with(|| artwork_of(icons));
+        let icon = hicon(&render(factories, look, artwork, icon_size(), dark)?)?;
         s.drawn_dark = Some(dark);
         Ok(icon)
     }
@@ -494,6 +441,7 @@ impl ITfSource_Impl for Indicator_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icon::ink_bounds;
 
     #[test]
     fn password_look_forces_english_and_lock_tooltip() {
@@ -520,30 +468,41 @@ mod tests {
         assert!(fw_en.tooltip().contains("全形"));
     }
 
-    #[test]
-    fn password_icon_renders_distinct_from_plain_english() {
+    fn pixels(look: Look, icons: &Icons, size: i32) -> Vec<u8> {
         let factories = Factories::new().unwrap();
-        let plain = render(
-            &factories,
-            Look {
-                english: true,
-                ..Look::default()
-            },
-            32,
-            false,
-        )
-        .unwrap();
-        let locked = render(
-            &factories,
-            Look {
-                password: true,
-                ..Look::default()
-            },
-            32,
-            false,
-        )
-        .unwrap();
-        assert_ne!(plain.pixels(), locked.pixels());
+        let canvas = render(&factories, look, &artwork_of(icons), size, false).unwrap();
+        canvas.pixels().to_vec()
+    }
+
+    #[test]
+    fn a_password_field_shows_the_same_icon_whatever_was_chosen() {
+        let password = Look {
+            password: true,
+            ..Look::default()
+        };
+        let english = Look {
+            english: true,
+            ..Look::default()
+        };
+        let words = Icons::default();
+        let chosen = Icons {
+            chinese: Icon::Zhuyin,
+            english: Icon::ToneFace,
+            ..Icons::default()
+        };
+        assert_ne!(pixels(english, &words, 32), pixels(password, &words, 32));
+        assert_ne!(pixels(english, &words, 32), pixels(english, &chosen, 32));
+        assert_eq!(pixels(password, &words, 32), pixels(password, &chosen, 32));
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_read_becomes_the_word() {
+        let lost = Icons {
+            chinese: Icon::Picture(r"C:\沒有\這張.icon".into()),
+            ..Icons::default()
+        };
+        let look = Look::default();
+        assert_eq!(pixels(look, &lost, 16), pixels(look, &Icons::default(), 16));
     }
 
     #[test]
@@ -557,6 +516,7 @@ mod tests {
                         english,
                         ..Look::default()
                     },
+                    &artwork_of(&Icons::default()),
                     size,
                     false,
                 )

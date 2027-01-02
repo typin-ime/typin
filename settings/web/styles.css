@@ -348,13 +348,12 @@ dialog.confirm .detail { font-size: 0.8125rem; color: var(--text-2); }
 .icons .card { margin-top: 0.75rem; }
 .icons li + li { border-top: 1px solid var(--card-stroke); }
 .pick {
-  display: flex; align-items: center; gap: 1rem; width: 100%; min-height: 4rem; padding: 0.625rem 1rem;
+  display: flex; align-items: center; gap: 1rem; width: 100%; min-height: 3.25rem; padding: 0.5rem 1rem;
   border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: start;
 }
 .pick:hover { background: var(--hover); }
 .pick:focus-visible { outline-offset: -2px; }
-.pick .tx { flex: 1; min-width: 0; }
-.pick .tx > * { display: block; }
+.pick .name { flex: 1; }
 .pick canvas { flex: none; }
 .pick .i { font-size: 0.75rem; transition: rotate .2s var(--ease); }
 .pick[aria-expanded="true"] .i { rotate: 180deg; }

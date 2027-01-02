@@ -16,26 +16,12 @@ interface State {
 
 const plain: Icons = { chinese: "chinese", english: "english", ime: "zhuyin" };
 
-const slots: { id: Slot; name: string; note: string }[] = [
-  { id: "ime", name: "輸入法", note: "Typin 本身的圖示" },
-  { id: "chinese", name: "中文", note: "打中文時顯示" },
-  { id: "english", name: "英文", note: "切到英文時顯示，密碼欄固定顯示「英」和鎖頭" },
+/** 每個圖示有哪些內建的可以選，名稱和 Rust 端的 `Icon` 相同。 */
+const slots: { id: Slot; name: string; builtIn: [id: string, name: string][] }[] = [
+  { id: "ime", name: "輸入法", builtIn: [["zhuyin", "注音符號"], ["tone-face", "聲調臉"]] },
+  { id: "chinese", name: "中文", builtIn: [["chinese", "中"]] },
+  { id: "english", name: "英文", builtIn: [["english", "英"]] },
 ];
-
-/** 名稱和 Rust 端的 `Icon` 相同。 */
-const builtIn: [id: string, name: string][] = [
-  ["chinese", "中"],
-  ["english", "英"],
-  ["zhuyin", "注音符號"],
-  ["tone-face", "聲調臉"],
-];
-
-/** 換掉一個圖示。中文和英文不能一樣，選到另一個正在用的就對調。 */
-function pick(icons: Icons, slot: Slot, id: string): Icons {
-  const other = slot === "chinese" ? "english" : "chinese";
-  const swap = slot !== "ime" && icons[other] === id;
-  return { ...icons, ...(swap && { [other]: icons[slot] }), [slot]: id };
-}
 
 /** 邊長 `size`（CSS 像素）的圖示，`dark` 是底色。 */
 function picture(id: string, size: number, dark: boolean) {
@@ -112,11 +98,13 @@ function draw(content: HTMLElement, back: HTMLElement, start: IconState) {
 
   const choose = (slot: Slot, id: string, pictures = now.pictures) => {
     if (id === now.icons[slot]) return;
-    const icons = pick(now.icons, slot, id);
-    const swapped = slot !== "ime" && icons.chinese !== now.icons.chinese && icons.english !== now.icons.english;
+    const icons = { ...now.icons, [slot]: id };
+    // 中文和英文不能用同一張圖，另一個就改回原本的字。
+    const other = slots.find((one) => one.id !== "ime" && one.id !== slot && slot !== "ime" && icons[one.id] === id);
+    if (other) icons[other.id] = plain[other.id];
     if (slot !== "ime") english = slot === "english";
     change({ icons, pictures });
-    if (swapped) toast("中文和英文的圖示已對調");
+    if (other) toast(`${other.name}的圖示已改回「${other.builtIn[0]![1]}」`);
   };
   const add = (slot: Slot) =>
     attempt(async () => {
@@ -127,12 +115,10 @@ function draw(content: HTMLElement, back: HTMLElement, start: IconState) {
   const remove = (id: string) => {
     const icons = { ...now.icons };
     for (const slot of slots) if (icons[slot.id] === id) icons[slot.id] = plain[slot.id];
-    // 另一個模式剛好用著這個模式的預設字。
-    if (icons.chinese === icons.english) Object.assign(icons, { chinese: plain.chinese, english: plain.english });
     change({ icons, pictures: now.pictures.filter((one) => one !== id) });
   };
 
-  const choices = (slot: Slot, name: string) => {
+  const choices = ({ id: slot, name, builtIn }: (typeof slots)[number]) => {
     const option = (id: string, label: string) => {
       const props = { type: "button", title: label, "aria-label": label, "aria-pressed": String(id === now.icons[slot]), "data-key": id };
       return h("button", { ...props, onclick: () => choose(slot, id) }, picture(id, 20, night.matches));
@@ -151,7 +137,8 @@ function draw(content: HTMLElement, back: HTMLElement, start: IconState) {
       h("button", { ...more, onclick: () => void add(slot) }, icon(0xe710)),
     );
   };
-  const row = ({ id, name, note }: (typeof slots)[number]) => {
+  const row = (slot: (typeof slots)[number]) => {
+    const { id, name } = slot;
     const expanded = id === open;
     const props = { type: "button", class: "pick", "aria-expanded": String(expanded), "data-key": `slot-${id}` };
     const toggle = () => {
@@ -159,13 +146,12 @@ function draw(content: HTMLElement, back: HTMLElement, start: IconState) {
       if (id !== "ime") english = id === "english";
       redraw("open");
     };
-    const text = h("span", { class: "tx" }, h("span", { class: "t1" }, name), h("span", { class: "t2" }, note));
     const controls = expanded ? `choices-${id}` : undefined;
     return h(
       "li",
       {},
-      h("button", { ...props, "aria-controls": controls, onclick: toggle }, text, picture(now.icons[id], 20, night.matches), icon(0xe70d)),
-      expanded && choices(id, name),
+      h("button", { ...props, "aria-controls": controls, onclick: toggle }, h("span", { class: "name" }, name), picture(now.icons[id], 20, night.matches), icon(0xe70d)),
+      expanded && choices(slot),
     );
   };
 

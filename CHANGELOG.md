@@ -7,7 +7,7 @@ Changes that users will notice. The format follows [Keep a Changelog](https://ke
 ### Added
 
 - A 「自訂」 page in the settings for the look of the candidate window, with a live preview. Start from a ready-made style, or choose the background (a color, a pattern or your own picture), one of four borders, the font, the text size, the spacing and how the selection is marked. Colors adjust themselves so the text stays readable, and changes apply at once and can be undone. Nothing changes unless you choose something, and high contrast themes keep the colors of Windows.
-- Taskbar icons of your choice: 中, 英 and the input method can each show a character, a zhuyin symbol, the tone face or your own picture. Chinese and English always use different icons, and password fields keep showing 英 with a lock.
+- Taskbar icons of your choice: choose the zhuyin symbol or the tone face for the input method, and use your own picture for it, for 中 or for 英. Chinese and English always use different icons, and password fields keep showing 英 with a lock.
 
 ### Changed
 

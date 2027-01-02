@@ -1166,9 +1166,7 @@ impl<D: Dictionary> Composer<D> {
             return !self.is_empty();
         }
         if let Some(n) = event.add_phrase_length() {
-            return self.editor.can_finish()
-                || self.run.english
-                || self.add_phrase_target(n).is_some();
+            return self.finishes_pending() || self.add_phrase_target(n).is_some();
         }
         if event.is_symbols() {
             return !self.is_empty() || self.picker.is_some() || !self.symbols.is_empty();
@@ -1268,8 +1266,8 @@ impl<D: Dictionary> Composer<D> {
 
     fn handle(&mut self, event: KeyEvent) -> Vec<Effect> {
         if let Some(n) = event.add_phrase_length() {
-            // 最後一個音節只差聲調時先放進組字區；那時音節不夠也吞下，不讓宿主當成快捷鍵。
-            let finished = self.editor.can_finish() || self.run.english;
+            // 打到一半的先放進組字區；那時音節不夠也吞下，不讓宿主當成快捷鍵。
+            let finished = self.finishes_pending();
             let mut effects = self.finish_pending();
             effects.extend(match self.add_phrase_target(n) {
                 Some((syllables, text)) => self.add_user_phrase(&syllables, &text),
@@ -2402,6 +2400,15 @@ impl<D: Dictionary> Composer<D> {
             effects.extend(self.inserted());
         }
         effects
+    }
+
+    /// [`finish_pending`](Self::finish_pending) 會不會改變組字區：有只差聲調的音節，或這串鍵
+    /// 收尾時算英文。算英文時，已經當成注音放進去的音節會收回來。
+    fn finishes_pending(&self) -> bool {
+        self.run.english
+            || self.editor.can_finish()
+            || (!self.run.keys.is_empty()
+                && self.judge().read(&self.run.keys, End::Finish) != Reading::Zhuyin)
     }
 
     /// 不會再補聲調了，正在組的音節卻還沒打聲調：當作漏打聲調放進組字區。
@@ -6666,6 +6673,23 @@ mod tests {
         ] {
             assert_eq!(type_mixed_with(true, keys), text, "{keys}");
         }
+    }
+
+    #[test]
+    fn ctrl_digits_do_not_leak_when_the_last_word_turns_out_english() {
+        let bytes = mixed_dict_bytes();
+        let mut c = Composer::new(BaseDict::from_bytes(&bytes).unwrap());
+        // `us` 先當成倒著打的ㄋㄧ放進組字區，刪掉後一個音節的符號後，收尾時又算英文。
+        for key in "su3us2\u{8}".chars() {
+            c.key(KeyEvent {
+                strict_tones: false,
+                ..mixed_event(key)
+            });
+        }
+        assert!(c.accepts(ctrl_char('2')));
+        let effects = c.key(ctrl_char('2'));
+        assert!(!effects.contains(&Effect::PassThrough), "{effects:?}");
+        assert_eq!(preedit(&effects).text(), "你us");
     }
 
     #[test]

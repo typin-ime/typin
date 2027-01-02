@@ -133,7 +133,10 @@ pub fn render(
             DWRITE_FONT_WEIGHT_NORMAL,
         )?;
         let layout = factories.layout(symbol, &icons)?;
-        icon::paint(&badge, &layout, color, |m| (s - m.width, s - m.height))?;
+        // 往左上取整，底邊才不會超出圖示。
+        icon::paint(&badge, &layout, color, |m| {
+            ((s - m.width).floor(), (s - m.height).floor())
+        })?;
         knock_out(
             glyph.pixels_mut(),
             badge.pixels(),

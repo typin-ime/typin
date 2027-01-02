@@ -13,6 +13,10 @@ Changes that users will notice. The format follows [Keep a Changelog](https://ke
 
 - The direction of the candidate window and the taskbar icon moved from 「輸入」 to the 「自訂」 page. An icon you already chose stays.
 
+### Fixed
+
+- Ctrl+2 to Ctrl+9 no longer reach the program you type in when the last letters turn out to be English.
+
 ## [0.1.1] - 2026-12-29
 
 ### Fixed

@@ -5,7 +5,8 @@
 | 檔案 | 內容 |
 |---|---|
 | [typin.html](typin.html) | 候選窗、組字區、符號表、指示器、設定 |
-| [2026-12-customize.html](2026-12-customize.html) | 自訂候選窗與工作列圖示，小動物尚未實作 |
+| [2026-12-customize.html](2026-12-customize.html) | 自訂候選窗，小動物尚未實作 |
+| [2027-01-taskbar-icons.html](2027-01-taskbar-icons.html) | 自訂工作列圖示 |
 | [2026-12-installer.html](2026-12-installer.html) | 安裝、首次使用與移除 |
 | [2026-12-website.html](2026-12-website.html) | 官方網站首頁與更新日誌，電腦與手機 |
 
@@ -132,7 +133,7 @@ cargo run --release -p ime-tsf --example real_host -- show "rup wu0 103 1p3 e/4 
 
 ## 對照表：2026-12-customize.html
 
-小動物尚未實作。在那之前沒有「小動物」分頁，現成樣式也只有前三套。選了匯入的圖片時，圖示下面多一列「我的圖」，可以移除，和候選窗的背景相同。最上面的視窗可以操作；下面是每個狀態的靜止畫面。設定的樣式抄自 `settings/web/styles.css`，實作時以程式的樣式表為準。
+小動物尚未實作。在那之前沒有「小動物」分頁，現成樣式也只有前三套。最上面的視窗可以操作；下面是每個狀態的靜止畫面。設定的樣式抄自 `settings/web/styles.css`，實作時以程式的樣式表為準。
 
 | Frame | 狀態 | 在 app 中重現 |
 |---|---|---|
@@ -144,11 +145,16 @@ cargo run --release -p ime-tsf --example real_host -- show "rup wu0 103 1p3 e/4 
 | `custom-1f` | 小動物 | 選「海邊」後開「小動物」 |
 | `custom-1g` | 文字 | 1b 開「文字」 |
 | `custom-1h` | 直式，預覽深色 | 選「月夜」，方向改成直式，預覽切到深色，開「小動物」 |
-| `custom-1i` | 工作列圖示 | 1a 按「工作列圖示」 |
-| `custom-1j` | 中英成對，深色工作列 | 1i 選「狗狗」，切到深色 |
 | `style-2a`–`2g` | 預設、稿紙、油桐花郵票、海邊、月夜、老窗台、奶茶 | 套用後同 `cand-1a`、`1c`–`1e`；不安裝時用 `look_preview` 範例 |
-| `tray-3a` | 內建圖示，淺色與深色工作列 | 選好圖示後同 `ind-4a`–`4c`；不安裝時用 `icon_preview` 範例 |
-| `tray-3b` | 密碼欄 | 選好圖示後同 `ind-4d` |
+
+## 對照表：2027-01-taskbar-icons.html
+
+「自訂」首頁的第二張卡片也改用這條工作列。圖示本身用 `icon_preview` 範例檢查。
+
+| Frame | 狀態 | 在 app 中重現 |
+|---|---|---|
+| `icons-1a` | 預設 | 開「自訂」，按「工作列圖示」 |
+| `icons-1b` | 選了匯入的圖片，深色 | 深色模式，在「輸入法」按「＋」匯入一張圖；工作列的深淺跟著 Windows |
 
 ## 對照表：2026-12-installer.html
 

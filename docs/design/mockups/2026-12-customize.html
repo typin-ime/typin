@@ -65,10 +65,9 @@ svg text{font-weight:400}
 .cells:not(.v) .it+.it::before{left:0;top:-1px;bottom:-1px;width:1px}.cells.v .it+.it::before{top:0;left:-1px;right:-1px;height:1px}.cells .in::before{content:"";position:absolute;inset:-1px;border:1px solid var(--ink)}
 .c{position:absolute;width:1px;height:1px;overflow:visible;pointer-events:none}.bk{z-index:-1}.fr{z-index:2}
 .cat{position:absolute;top:-34px;height:44px;cursor:grab;touch-action:none;z-index:3;border-radius:6px}.dk .cat:focus-visible{outline-color:#fff}
-</style></head><body><h1 style="font-size:24px;margin:0 0 4px">自訂</h1><p style="margin:0 0 16px;max-width:720px">候選窗與工作列圖示的外觀。第一個視窗可以操作，下面是每個狀態的靜止畫面。代碼怎麼用見 <a href="README.md">README</a>。</p><div class="fit"><div class="win" id="win"></div></div><input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
+</style></head><body><h1 style="font-size:24px;margin:0 0 4px">自訂</h1><p style="margin:0 0 16px;max-width:720px">候選窗的外觀。工作列圖示後來重新設計，見 <a href="2027-01-taskbar-icons.html">2027-01-taskbar-icons.html</a>，這裡的那一頁已經過時。第一個視窗可以操作，下面是每個狀態的靜止畫面。代碼怎麼用見 <a href="README.md">README</a>。</p><div class="fit"><div class="win" id="win"></div></div><input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
 <h2>設定</h2><p>視窗 1000 × 700 DIP。</p><div class="grid" id="custom"></div>
 <h2>現成樣式</h2><p>每一套的淺色、深色、橫式與直式。</p><div class="grid" id="style"></div>
-<h2>工作列圖示</h2><p>大圖旁邊是 16 像素的樣子。</p><div class="grid" id="tray"></div>
 <script>
 const W=['版本','坂本','版','板','闆','阪','坂','舨','鈑','粄'];let flat=false;
 const PAL=[['米白','#f7f2e8'],['雪白','#fcfcfa'],['杏仁','#f3dfc6'],['蜜桃','#f7d6c8'],['粉櫻','#f5d9e0'],['藕紫','#e3daeb'],['霧藍','#d5e2ee'],['湖水','#cfe6e4'],['抹茶','#dbe5c6'],['檸檬','#f6ebb3'],['奶茶','#d9bfa3'],['磚紅','#a94f3d'],['芥末','#c99a2e'],['松綠','#2f5d4c'],['海軍藍','#263f66'],['茄紫','#523a5e'],['墨黑','#26241f']];
@@ -289,7 +288,7 @@ addEventListener('pointermove',e=>{if(drag!==null)move(at(e)-drag)});addEventLis
 $('win').addEventListener('keydown',e=>{if(e.target.id!=='cat')return;const d={ArrowLeft:-.04,ArrowRight:.04,Home:-1,End:1}[e.key];if(!d)return;e.preventDefault();push();move((st.c.at??1)+d);keep=true;draw();$('cat')?.focus()});
 function fit(){const b=document.querySelector('.fit'),k=Math.min(1,b.clientWidth/1000);b.firstElementChild.style.transform=`scale(${k})`;b.style.height=700*k+'px'}
 // 靜止畫面：用同一個視窗畫出每個狀態，再複製下來
-const first=st,DONE=['1a','1b','1c','1d','1e','1g','1i','1j','2a','2b','2c','3a','3b'],fig=(g,c,t,h)=>$(g).insertAdjacentHTML('beforeend',`<figure><figcaption><b>${c} ${t}</b>${DONE.includes(c)?'':'<span class="todo">尚未實作</span>'}</figcaption><div class="ph">${h}</div></figure>`);
+const first=st,DONE=['1a','1b','1c','1d','1e','1g','2a','2b','2c'],fig=(g,c,t,h)=>$(g).insertAdjacentHTML('beforeend',`<figure><figcaption><b>${c} ${t}</b>${DONE.includes(c)?'':'<span class="todo">尚未實作</span>'}</figcaption><div class="ph">${h}</div></figure>`);
 const preset=i=>({...first,ps:i,c:PS[i].c});
 const shot=(c,t,o)=>{st=o.st||first;view=o.view??'cand';tab=o.tab||'ps';slot=o.slot||'zh';dk=!!o.dk;hist=o.hist||[];draw();const w=$('win').cloneNode(true);w.removeAttribute('id');w.style.transform='';w.querySelectorAll('#solo,#cat').forEach(e=>e.removeAttribute('id'));fig('custom',c,t,w.outerHTML)};
 const own={...PS[3].c,an:'貓',po:0,fu:0};
@@ -301,13 +300,7 @@ shot('1e','邊框',{tab:'bd',st:preset(2)});
 shot('1f','小動物',{tab:'an',st:preset(3)});
 shot('1g','文字',{tab:'tx'});
 shot('1h','直式，預覽深色',{tab:'an',dk:1,st:{...preset(4),dir:'v'}});
-shot('1i','工作列圖示',{view:'icon'});
-shot('1j','工作列圖示，中英成對，深色工作列',{view:'icon',dk:1,st:{...first,zh:'d0',en:'d1'}});
 PS.forEach((p,i)=>{reg.length=0;fig('style','2'+'abcdefg'[i],p.n,`<div class="four"><div class="a">${win(p.c)}</div><div class="b dk">${win(p.c,{d:true})}</div><div class="tall">${win(p.c,{v:true,s:.68})}</div><div class="tall dk">${win(p.c,{v:true,d:true,s:.68})}</div></div>`);$('style').lastElementChild.querySelectorAll('.w').forEach(dress)});
-const badge=(k,d,z,s)=>{if(!s)return one(k,z,d);const id='bm'+seq++,c=s===1?(d?'#fff':'#1b1b1b'):(d?'#fce100':'#9d5d00');return `<svg width="${z}" height="${z}" viewBox="0 0 32 32" aria-hidden="true"><mask id="${id}"><rect width="32" height="32" fill="#fff"/>${s===1?'<rect x="13" y="13" width="20" height="20" rx="4"/>':'<path d="M23 11 11 33H35Z" stroke="#000" stroke-width="3" stroke-linejoin="round"/>'}</mask><g mask="url(#${id})"><g transform="scale(${/^(zh|en)$/.test(k)?.72:.82})">${ONE[k][1](d?1:0)}</g></g><text x="32" y="31" text-anchor="end" font-size="18" font-family="Segoe Fluent Icons,Segoe MDL2 Assets" fill="${c}">${s===1?'\uE72E':'\uE7BA'}</text></svg>`};
-const cell=(d,k,s)=>`<div class="${d?'d':'l'}"><div class="p">${badge(k,d,48,s)}${badge(k,d,16,s)}</div></div>`;
-fig('tray','3a','內建圖示',`<div class="tray"><span></span>${['中文','英文','需要注意'].map(t=>`<span>${t}</span>`).join('')}${['中文','英文','需要注意'].map(t=>`<span>${t}</span>`).join('')}${[['字','zh','en'],['狗狗','d0','d1'],['貓','c0','c1'],['珍奶','b0','b1']].map(([n,a,b])=>`<span>${n}</span>`+[0,1].map(d=>cell(d,a)+cell(d,b)+cell(d,a,2)).join('')).join('')}</div>`);
-fig('tray','3b','密碼欄：不管選了哪張，都是「英」和鎖頭',`<div class="tray" style="grid-template-columns:120px 1fr 1fr"><span>密碼欄</span>${cell(0,'en',1)}${cell(1,'en',1)}</div>`);
 st=first;view='';tab='ps';slot='zh';dk=false;hist=[];
 draw();fit();addEventListener('resize',fit);
 </script></body></html>

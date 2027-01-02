@@ -1,11 +1,10 @@
-//! 工作列圖示的畫法（mockup `tray-3a`、`custom-1i`）。指示器、設定介面的預覽與輸入法的圖示檔都從這裡來。
+//! 工作列圖示的畫法（mockup `icons-1a`）。指示器、設定介面的預覽與輸入法的圖示檔都從這裡來。
 //!
 //! 內建的圖是 32 × 32 的向量圖，數字和 mockup 的 SVG 對得起來。
 
 use std::path::Path;
 
 use ime_options::taskbar_icon::Icon;
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_NONE;
 use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_WEIGHT_NORMAL, IDWriteTextLayout};
 use windows_core::{Result, w};
@@ -17,8 +16,6 @@ use crate::theme::Color;
 
 /// 向量圖的邊長。
 const GRID: f32 = 32.0;
-/// 眼睛、鼻子與嘴巴。
-const INK: u32 = 0x33231a;
 
 /// 可以直接畫的圖示。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +65,6 @@ pub fn draw(
     let sketch = Sketch {
         pen: Pen::new(&factories.d2d, &target, Matrix3x2::scale(k, k))?,
         dark,
-        small: size < 32,
     };
     // SAFETY: 目標有效；中間都在同一個目標上畫。
     unsafe {
@@ -84,38 +80,17 @@ pub fn draw(
 struct Sketch<'a> {
     pen: Pen<'a>,
     dark: bool,
-    /// 小到看不見細節：眼睛畫大一點，不畫反光。
-    small: bool,
 }
 
 impl Sketch<'_> {
     fn icon(&self, icon: &Icon) -> Result<()> {
-        self.move_down(0.0);
+        self.pen.place(Matrix3x2::identity());
         match icon {
             Icon::Zhuyin => self.zhuyin(),
             Icon::ToneFace => self.tone_face(),
-            Icon::Dog => self.dog(),
-            Icon::SleepyDog => self.sleepy_dog(),
-            Icon::Cat => self.cat(),
-            Icon::SleepingCat => self.sleeping_cat(),
-            Icon::Boba => self.boba(),
-            Icon::EmptyBoba => self.empty_boba(),
             // 前兩個是字，最後一個是使用者的圖片，都不在這裡畫。
             Icon::Chinese | Icon::English | Icon::Picture(_) => Ok(()),
         }
-    }
-
-    /// 和工作列上的字同一個顏色。
-    fn text(&self) -> u32 {
-        self.pick(0x1b1b1b, 0xffffff)
-    }
-
-    fn pick(&self, light: u32, dark: u32) -> u32 {
-        if self.dark { dark } else { light }
-    }
-
-    fn move_down(&self, y: f32) {
-        self.pen.place(Matrix3x2::translation(0.0, y));
     }
 
     fn fill(&self, path: &str, color: u32) -> Result<()> {
@@ -127,63 +102,10 @@ impl Sketch<'_> {
         self.pen.stroke(&shape, Color::rgb(color), width)
     }
 
-    fn outlined(&self, path: &str, color: u32, line: u32, width: f32) -> Result<()> {
-        self.fill(path, color)?;
-        self.line(path, line, width)
-    }
-
-    fn oval(&self, at: (f32, f32), radii: (f32, f32), color: u32) -> Result<()> {
-        self.pen.ellipse(at, radii, Color::rgb(color))
-    }
-
-    fn block(&self, (x, y): (f32, f32), (w, h): (f32, f32), radius: f32, color: u32) -> Result<()> {
-        let rect = D2D_RECT_F {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
-        };
-        self.pen.fill_rounded(rect, radius, Color::rgb(color))
-    }
-
-    /// 睜開的眼睛。
-    fn eye(&self, x: f32, y: f32, height: f32) -> Result<()> {
-        if self.small {
-            return self.oval((x, y), (2.4, 3.0), INK);
-        }
-        self.oval((x, y), (2.2, height / 2.0), INK)?;
-        self.oval((x + 0.7, y - 1.0), (0.8, 0.8), 0xffffff)
-    }
-
-    /// 閉著的眼睛。
-    fn lid(&self, x: f32, y: f32) -> Result<()> {
-        let (left, right, low) = (x - 2.3, x + 2.3, y + 2.4);
-        self.line(&format!("M{left} {y}Q{x} {low} {right} {y}"), INK, 1.8)
-    }
-
-    /// 狗的鼻子。
-    fn nose(&self, y: f32) -> Result<()> {
-        self.move_down(y);
-        self.fill("M13.2 1Q16-1 18.8 1 19 3 16 4 13 3 13.2 1Z", INK)?;
-        self.move_down(0.0);
-        Ok(())
-    }
-
-    fn mouth(&self, y: f32, width: f32) -> Result<()> {
-        let x = |k: f32| 16.0 + width * k;
-        let path = format!(
-            "M{} {y}Q{} {low} 16 {y} {} {low} {} {y}",
-            x(-1.2),
-            x(-0.6),
-            x(0.6),
-            x(1.2),
-            low = y + 2.0,
-        );
-        self.line(&path, INK, 1.3)
-    }
-
     fn zhuyin(&self) -> Result<()> {
-        self.line(ZHUYIN, self.text(), 2.56)
+        // 和工作列上的字同一個顏色。
+        let color = if self.dark { 0xffffff } else { 0x1b1b1b };
+        self.line(ZHUYIN, color, 2.56)
     }
 
     fn tone_face(&self) -> Result<()> {
@@ -193,124 +115,6 @@ impl Sketch<'_> {
         )?;
         let marks = "M5 15 9.5 10.5M22.5 10.5 27 15M11.5 18 16 22.5 20.5 18";
         self.line(marks, 0x2b2118, 4.0)
-    }
-
-    fn dog_ears(&self, y: f32, line: u32) -> Result<()> {
-        const EAR: &str = "M9.5 5C5 3 1 7 1 14C1 18 2.5 20 4.5 19C7.5 18 6.5 12 9.5 5Z";
-        self.move_down(y);
-        self.outlined(EAR, 0xd8944a, line, 2.0)?;
-        let other = Matrix3x2::scale(-1.0, 1.0) * Matrix3x2::translation(GRID, y);
-        self.pen.place(other);
-        self.outlined(EAR, 0xd8944a, line, 2.0)?;
-        self.move_down(0.0);
-        Ok(())
-    }
-
-    fn dog(&self) -> Result<()> {
-        let line = self.pick(0x4a3527, 0x8a5524);
-        self.outlined(
-            "M5 14C5 7 10 4 16 4 22 4 27 7 27 14V20C27 27 22 30 16 30 10 30 5 27 5 20Z",
-            0xf8cb7c,
-            line,
-            2.0,
-        )?;
-        self.oval((16.0, 23.0), (8.0, 6.0), 0xfff3dc)?;
-        self.dog_ears(0.0, line)?;
-        self.eye(11.5, 15.0, 5.0)?;
-        self.eye(20.5, 15.0, 5.0)?;
-        self.fill("M14 23V25.5C14 28.5 18 28.5 18 25.5V23Z", 0xec6f68)?;
-        self.nose(18.0)?;
-        self.mouth(22.5, 3.0)
-    }
-
-    fn sleepy_dog(&self) -> Result<()> {
-        let line = self.pick(0x4a3527, 0x8a5524);
-        self.outlined(
-            "M4 21C4 14 9 12 16 12 23 12 28 14 28 21V24C28 29 24 31 16 31 8 31 4 29 4 24Z",
-            0xf8cb7c,
-            line,
-            2.0,
-        )?;
-        self.oval((16.0, 27.0), (8.0, 3.5), 0xfff3dc)?;
-        self.dog_ears(9.0, line)?;
-        self.lid(11.2, 20.0)?;
-        self.lid(20.8, 20.0)?;
-        self.nose(22.5)?;
-        self.mouth(27.0, 2.4)?;
-        self.line("M23 2H29L23 8H29", self.text(), 2.0)
-    }
-
-    fn cat(&self) -> Result<()> {
-        let line = self.pick(0x4a3527, 0x8f4a14);
-        self.outlined(
-            "M4 4C4 2 6 2 7 3L12 8Q16 7 20 8L25 3C26 2 28 2 28 4L29 15C30 25 25 29 16 29 7 29 2 25 3 15Z",
-            0xf5a24a,
-            line,
-            2.0,
-        )?;
-        self.oval((16.0, 23.0), (7.0, 5.0), 0xfff4e2)?;
-        for (at, height) in [((15.0, 8.0), 5.0), ((11.0, 9.0), 3.0), ((19.0, 9.0), 3.0)] {
-            self.block(at, (2.0, height), 0.0, 0xc96f22)?;
-        }
-        self.eye(10.0, 17.0, 6.0)?;
-        self.eye(22.0, 17.0, 6.0)?;
-        let nose = "M14.5 20.5H17.5L16 22Z";
-        self.outlined(nose, 0xd9685c, 0xd9685c, 1.0)?;
-        self.mouth(23.2, 2.6)
-    }
-
-    fn sleeping_cat(&self) -> Result<()> {
-        let line = self.pick(0x4a3527, 0x8f4a14);
-        self.outlined(
-            "M10 27C6 16 13 8 20 9 28 10 31 16 31 22 31 28 27 30 20 30H11C10 30 10 28 10 27Z",
-            0xf5a24a,
-            line,
-            2.0,
-        )?;
-        for (at, height) in [
-            ((18.0, 10.0), 5.0),
-            ((22.0, 10.0), 6.0),
-            ((26.0, 13.0), 5.0),
-        ] {
-            self.block(at, (2.0, height), 0.0, 0xc96f22)?;
-        }
-        self.outlined(
-            "M2 15C2 13 4 13 5 14L7 16H13L15 14C16 13 18 13 18 15L19 22C19 28 16 30 10 30 4 30 1 28 1 22Z",
-            0xf5a24a,
-            line,
-            2.0,
-        )?;
-        self.lid(6.0, 21.0)?;
-        self.lid(14.0, 21.0)?;
-        let nose = "M9.3 23.5H10.7L10 24.2Z";
-        self.outlined(nose, 0xd9685c, 0xd9685c, 1.0)
-    }
-
-    /// 杯子、蓋子與吸管；`inside` 是杯子裡的顏色。
-    fn cup(&self, inside: u32) -> Result<()> {
-        let line = self.pick(0x4a3527, 0xf3e3cf);
-        self.line("M17 9 21 1", self.straw(), 4.0)?;
-        self.outlined("M6 10H26L23 30H9Z", inside, line, 2.0)?;
-        self.block((5.0, 8.0), (22.0, 4.0), 1.0, line)
-    }
-
-    fn straw(&self) -> u32 {
-        self.pick(0xd9483a, 0xff7d6b)
-    }
-
-    fn boba(&self) -> Result<()> {
-        self.cup(0xd9a26c)?;
-        for (x, y) in [(10, 24), (14, 24), (18, 24), (12, 20), (16, 20), (20, 20)] {
-            self.oval((x as f32 + 2.0, y as f32 + 2.0), (2.0, 2.0), 0x3a2218)?;
-        }
-        Ok(())
-    }
-
-    fn empty_boba(&self) -> Result<()> {
-        self.cup(self.pick(0xffffff, 0x1c1f24))?;
-        self.line("M18 12 15 25", self.straw(), 2.0)?;
-        self.block((10.0, 26.0), (12.0, 3.0), 0.0, 0xd9a26c)?;
-        self.oval((20.0, 26.0), (2.0, 2.0), self.pick(0x3a2218, 0x8a5a3c))
     }
 }
 
@@ -609,7 +413,7 @@ mod tests {
     #[test]
     fn windows_reads_the_icon_file() {
         let factories = Factories::new().unwrap();
-        let ico = ico(&factories, &Artwork::Drawn(Icon::Dog), false).unwrap();
+        let ico = ico(&factories, &Artwork::Drawn(Icon::ToneFace), false).unwrap();
         let number = |at: usize| u32::from_le_bytes(ico[at..at + 4].try_into().unwrap()) as usize;
         let mut end = 6 + 16 * ICO_SIZES.len();
         for (i, size) in ICO_SIZES.into_iter().enumerate() {

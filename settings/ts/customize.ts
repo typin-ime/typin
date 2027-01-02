@@ -3,7 +3,7 @@
 import { api } from "./api.js";
 import { candidatePage } from "./candidate.js";
 import { iconRow, lookRows } from "./catalog.js";
-import { drawIcon, iconsPage, slots } from "./icons.js";
+import { iconsPage, taskbar } from "./icons.js";
 import { paint, saving, unpack } from "./previews.js";
 import { attempt, h, icon } from "./ui.js";
 
@@ -44,11 +44,10 @@ async function home(content: HTMLElement, from?: View) {
   };
   const window = h("canvas");
   const candidate = card("candidate", "候選窗", look.dark, window);
-  const pictures = slots.map(({ id }) => ({ id, canvas: h("canvas") }));
-  const taskbar = card("icons", "工作列圖示", icons.dark, ...pictures.map(({ canvas }) => canvas));
-  content.replaceChildren(h("section", { class: "customize" }, h("h1", {}, "自訂"), candidate.element, taskbar.element));
+  const tray = card("icons", "工作列圖示", icons.dark, taskbar(icons.icons, icons.dark));
+  content.replaceChildren(h("section", { class: "customize" }, h("h1", {}, "自訂"), candidate.element, tray.element));
   content.scrollTop = 0;
-  if (from) (from === "icons" ? taskbar : candidate).element.focus();
+  if (from) (from === "icons" ? tray : candidate).element.focus();
 
   const draw = () => {
     const dpr = devicePixelRatio;
@@ -59,7 +58,6 @@ async function home(content: HTMLElement, from?: View) {
       const showing = { look: look.look, vertical, dark: look.dark, count: 10, scale: dpr, max };
       paint(window, unpack(await api.renderLook(showing)));
     });
-    for (const { id, canvas } of pictures) void drawIcon(canvas, icons.icons[id], 52, icons.dark);
   };
   // 放進頁面時也會通知一次，第一次就在這裡畫。
   new ResizeObserver(draw).observe(candidate.see);

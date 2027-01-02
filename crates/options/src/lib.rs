@@ -567,13 +567,13 @@ mod tests {
         raw.set_string("TaskbarIcon", "tone-face").unwrap();
         assert_eq!(shell.icons().input_method, Icon::ToneFace);
         let mine = Icons {
-            chinese: Icon::Dog,
+            chinese: Icon::ToneFace,
             english: Icon::Picture(r"C:\b.icon".into()),
-            input_method: Icon::Boba,
+            input_method: Icon::Chinese,
         };
         options.set_icons(&mine).unwrap();
         assert_eq!(shell.icons(), mine);
-        raw.set_string("EnglishIcon", "dog").unwrap();
+        raw.set_string("EnglishIcon", "tone-face").unwrap();
         raw.set_string("TaskbarIcon", "unknown").unwrap();
         assert_eq!(shell.icons(), Icons::default(), "兩個模式要分得出來");
         assert!(shell.icon_pictures().is_empty());

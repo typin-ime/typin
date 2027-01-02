@@ -1,0 +1,53 @@
+<!doctype html><html lang="zh-Hant-TW"><head><meta charset="utf-8"><title>Typin 設定：工作列圖示</title><style>
+body{margin:0;padding:24px;max-width:1000px;background:#fff;color:#171717;font:14px/1.45 "Segoe UI Variable Text","Segoe UI","Microsoft JhengHei UI",sans-serif}
+svg{display:block}button{font:inherit;color:inherit;cursor:pointer}
+.top{display:flex;gap:8px;margin:0 0 14px;flex-wrap:wrap}.top button{background:none;border:1px solid #ccc;border-radius:6px;padding:6px 14px}.top button[aria-pressed=true]{border-color:currentColor;font-weight:600}
+.win{--bg:#f3f3f3;--tx:#1b1b1b;--t2:#616161;--card:#fbfbfb;--st:#e5e5e5;--hv:#0000000a;--nav:#0000000f;--well:#f1f1f1;--lift:#fff;--btn:#fff;--bst:#0000001a;background:var(--bg);color:var(--tx);border-radius:8px;border:1px solid #8884;min-height:470px;display:grid;grid-template-columns:132px minmax(0,1fr);padding:16px 24px 24px 8px;box-sizing:border-box;gap:0 20px}
+.win.d{--bg:#202020;--tx:#fff;--t2:#c8c8c8;--card:#2b2b2b;--st:#1d1d1d;--hv:#ffffff0f;--nav:#ffffff14;--well:#222;--lift:#3a3a3a;--btn:#363636;--bst:#ffffff1a}
+.win :focus-visible{outline:2px solid var(--tx);outline-offset:2px}
+.nav{display:grid;gap:2px;align-content:start;padding-top:52px}.nav span{padding:8px 12px;border-radius:4px}.nav .on{background:var(--nav)}
+.hd{display:flex;align-items:center;gap:8px;margin-bottom:16px}.hd b{font-size:26px;line-height:36px;flex:1;font-weight:600}.i{font-family:"Segoe Fluent Icons","Segoe MDL2 Assets";font-weight:400}
+.bt{background:var(--btn);border:1px solid var(--bst);border-radius:4px;padding:5px 12px}.bt:disabled{opacity:.45;cursor:default}.q{background:none;border:0;border-radius:4px;padding:8px;margin-left:-8px}.q:hover{background:var(--hv)}
+.card{background:var(--card);border-radius:8px;box-shadow:0 0 0 1px var(--bst),0 2px 4px #0000000a}.it+.it{box-shadow:0 -1px var(--bst)}
+.row{display:flex;align-items:center;gap:16px;width:100%;background:none;border:0;border-radius:8px;text-align:left;padding:12px 16px;min-height:64px}.row:hover{background:var(--hv)}.row .n{flex:1}.nt{color:var(--t2);font-size:12px}.row .ch{font-size:12px;transition:transform .2s cubic-bezier(.05,.7,.1,1)}.row[aria-expanded=true] .ch{transform:rotate(180deg)}
+.cur{width:20px;height:20px}
+.tb{height:48px;display:flex;align-items:center;justify-content:flex-end;gap:2px;padding:0 12px;border-radius:8px;margin-bottom:12px;font-size:12px;line-height:16px;background:linear-gradient(90deg,#dfe8f3,#e9eef6 45%,#f1ecef);color:#1b1b1b;box-shadow:inset 0 1px #ffffffb0,0 0 0 1px #0000000d}
+.d .tb{background:linear-gradient(90deg,#1b222d,#20242c 45%,#2a2529);color:#fff;box-shadow:inset 0 1px #ffffff12,0 0 0 1px #0006}
+.tb>*{height:40px;min-width:32px;padding:0 6px;display:grid;place-items:center;border-radius:4px;box-sizing:border-box}.tb .i{font-size:16px}.tb .t{text-align:right;align-content:center}
+.tb button{border:0;background:none}.tb button:hover{background:#ffffff90}.d .tb button:hover{background:#ffffff14}
+.ex{padding:0 16px 16px;animation:in .22s cubic-bezier(.05,.7,.1,1)}@keyframes in{from{opacity:0;transform:translateY(-6px)}}.pk{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:8px;border-radius:8px;background:var(--well);width:fit-content;max-width:100%;box-sizing:border-box}.pr{display:flex;gap:4px}.pr:empty{display:none}
+.pk button{position:relative;transition:background .15s;width:40px;height:40px;background:none;border:0;border-radius:6px;display:grid;place-items:center;padding:0}.pk button:hover{background:var(--hv)}.pk [aria-pressed=true]{background:var(--lift);box-shadow:0 0 0 1px var(--bst),0 2px 4px #0000001f}.pk [aria-pressed=true]::after{content:"";position:absolute;bottom:3px;left:50%;width:14px;height:3px;margin-left:-7px;border-radius:2px;background:var(--tx);animation:pill .2s cubic-bezier(.05,.7,.1,1)}@keyframes pill{from{width:4px;margin-left:-2px}}
+.pk .add{color:var(--t2);font-size:14px}
+.my{position:relative;display:block}.pk .x{position:absolute;right:-9px;top:-9px;width:24px;height:24px;border-radius:50%;opacity:0;z-index:1;background:none}.pk .x:hover{background:none}.x span{width:16px;height:16px;border-radius:50%;background:var(--tx);color:var(--card);display:grid;place-items:center;font-size:8px}.my:hover .x,.my:focus-within .x,.my.on .x{opacity:1}.pk .x:hover span{background:#c42b1c;color:#fff}
+.msg{min-height:20px;margin:12px 0 0;color:#616161}
+@media(max-width:640px){.win{grid-template-columns:minmax(0,1fr);padding:16px}.nav{display:none}}
+@media(prefers-reduced-motion:reduce){.ex,.pk ::after,.pk [aria-pressed=true]::after{animation:none!important}.row .ch{transition:none}}
+#icons *,#icons ::after{animation:none!important}figure{margin:24px 0}figcaption{margin-bottom:8px}h2{font-size:18px;margin:32px 0 0}</style></head><body><h1 style="font-size:24px;margin:0 0 4px">工作列圖示</h1><p style="margin:0 0 16px">第一個視窗可以操作，下面是靜止畫面。代碼怎麼用見 <a href="README.md">README</a>。</p><div class="top" id="top"></div><div class="win" id="w"><div class="nav"><span>輸入</span><span class="on">自訂</span><span>詞庫</span><span>學習紀錄</span><span>更新</span><span>關於</span></div><div id="m"></div></div><p class="msg" id="msg" role="status"></p><h2>靜止畫面</h2><div class="grid" id="icons"></div><script>
+const txt=(t,m)=>`<text x="16" y="27.5" text-anchor="middle" font-size="30" font-family="Microsoft JhengHei UI,Microsoft JhengHei" fill="${m?'#fff':'#1b1b1b'}">${t}</text>`;
+const B='注音符號',F='聲調臉';
+const face='<g transform="translate(1 1) scale(.1172)"><path fill="#ffc53d" d="M84 0H172C232 0 256 24 256 84V172C256 232 232 256 172 256H84C24 256 0 232 0 172V84C0 24 24 0 84 0Z"/><path fill="none" stroke="#2b2118" stroke-width="32" stroke-linecap="round" stroke-linejoin="round" d="M40 120 76 84M180 84 216 120M92 144 128 180 164 144"/></g>';
+
+const all=['中','英',B,F];
+const HUE=['#2878e6','#1f9d6b','#b04ad0','#d9483a'];let mine=[],next=1;const own=x=>x.startsWith('我的圖');
+const star=x=>`<path d="M16 2 20.200 11.300 30 12.400 22.700 19 24.700 29 16 24 7.300 29 9.300 19 2 12.400 11.800 11.300Z" fill="${HUE[(x.slice(4)-1)%4]}"/>`;
+const pic=(x,m,z)=>`<svg width="${z}" height="${z}" viewBox="0 0 32 32" aria-hidden="true">${x===F?face:own(x)?star(x):txt(x===B?'ㄅ':x,m)}</svg>`;
+const slots=['輸入法','中文','英文'],notes=['Typin 本身的圖示','打中文時顯示','切到英文時顯示，密碼欄固定顯示「英」和鎖頭'],def=[B,'中','英'];
+let en=0,now=[...def],open=0,dk=0,msg='';const hist=[];
+const save=()=>hist.push([[...now],[...mine]]);
+// 中文和英文不能一樣，選到另一個正在用的就對調
+const set=(i,x)=>{if(now[i]===x)return;save();msg='';const o=3-i;if(i&&now[o]===x){now[o]=now[i];msg='中文和英文的圖示已對調'}now[i]=x};
+const one=(x,i)=>`<button data-x="${x}" title="${x}" aria-label="${x}" aria-pressed="${now[i]===x}">${pic(x,dk,20)}</button>`;
+const grid=i=>`<div class="ex"><div class="pk" role="group" aria-label="${slots[i]}圖示"><span class="pr">${all.map(x=>one(x,i)).join('')}</span><span class="pr">${mine.map(x=>`<span class="my ${now[i]===x?'on':''}">${one(x,i)}<button class="x i" data-rm="${x}" title="刪除這張圖" aria-label="刪除${x}"><span>\uE711</span></button></span>`).join('')}<button class="add i" data-a="add" title="匯入圖片，只留在這台電腦" aria-label="匯入圖片">\uE710</button></span></div></div>`;
+function draw(){document.getElementById('top').innerHTML=['淺色視窗','深色視窗'].map((x,i)=>`<button data-w="${i}" aria-pressed="${dk===i}">${x}</button>`).join('');document.getElementById('w').className='win'+(dk?' d':'');
+document.getElementById('m').innerHTML=`<div class="hd"><button class="q i" aria-label="返回">\uE72B</button><b>工作列圖示</b><button class="bt" data-a="undo" ${hist.length?'':'disabled'}>復原</button><button class="bt" data-a="reset" ${now.join()===def.join()?'disabled':''}>恢復預設</button></div><div class="tb" aria-label="工作列預覽"><span class="i" style="font-size:12px">\uE70E</span><button data-a="sw" title="預覽：切換中文和英文">${pic(now[1+en],dk,16)}</button><span>${pic(now[0],dk,16)}</span><span class="i">\uE701</span><span class="i">\uE767</span><span class="t">下午 3:24<br>2027/1/2</span></div><div class="card">${slots.map((n,i)=>`<div class="it"><button class="row" data-o="${i}" aria-expanded="${open===i}"><span class="n">${n}<br><span class="nt">${notes[i]}</span></span><span class="cur">${pic(now[i],dk,20)}</span><span class="i ch">\uE70D</span></button>${open===i?grid(i):''}</div>`).join('')}</div>`;document.getElementById('msg').textContent=msg}
+document.body.onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+if(d.w)dk=+d.w;if(d.a==='sw')en^=1;if(d.o){if(+d.o)en=d.o-1;open=open===+d.o?-1:+d.o;msg=''}if(d.x)set(open,d.x);
+if(d.a==='add'){save();const x='我的圖 '+next++;mine.push(x);now[open]=x;msg='示範：實際會先打開選檔視窗'}
+if(d.rm){save();now=now.map((x,i)=>x===d.rm?def[i]:x);if(now[1]===now[2])now=[now[0],def[1],def[2]];mine=mine.filter(x=>x!==d.rm);msg='已刪除，按「復原」可以找回來'}
+if(d.a==='reset'){save();now=[...def];msg=''}if(d.a==='undo'&&hist.length){[now,mine]=hist.pop();msg=''}
+const q=Object.entries(d).map(([k,x])=>`[data-${k}="${x}"]`).join('');draw();if(q)document.querySelector(q)?.focus({focusVisible:false})};
+const fig=(c,t,f)=>{f();draw();const w=document.getElementById('w').cloneNode(true);w.removeAttribute('id');document.getElementById('icons').insertAdjacentHTML('beforeend',`<figure><figcaption><b>${c} ${t}</b></figcaption><div class="ph">${w.outerHTML}</div></figure>`)};
+fig('1a','預設',()=>{});
+fig('1b','選了匯入的圖片，深色',()=>{dk=1;mine=['我的圖 1'];now[0]='我的圖 1'});
+dk=0;mine=[];now=[...def];draw();
+</script></body></html>

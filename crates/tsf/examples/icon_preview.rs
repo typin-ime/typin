@@ -1,10 +1,10 @@
-//! 把內建的工作列圖示畫成一張表，和 mockup `tray-3a`、`tray-3b` 比較，也用來檢查小尺寸看不看得清楚。
+//! 把內建的工作列圖示畫成一張表，用來檢查小尺寸看不看得清楚。
 //!
 //! ```text
 //! cargo run -p ime-tsf --example icon_preview -- <out.png>
 //! ```
 //!
-//! 一列是一組圖示（字、狗狗、貓、珍奶、「ㄅ」與聲調臉），每組依序是中文、英文、需要注意、密碼欄；
+//! 一列是一組圖示（字、「ㄅ」與聲調臉），每組依序是中文、英文、需要注意、密碼欄；
 //! 左半是淺色工作列，右半是深色。由左到右是 100%、125%、150%、200%、300% 縮放的大小，都是實際像素。
 
 #[cfg(windows)]
@@ -28,9 +28,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let factories = Factories::new()?;
     let sets = [
         (Icon::Chinese, Icon::English),
-        (Icon::Dog, Icon::SleepyDog),
-        (Icon::Cat, Icon::SleepingCat),
-        (Icon::Boba, Icon::EmptyBoba),
         (Icon::Zhuyin, Icon::ToneFace),
     ];
     let looks = [

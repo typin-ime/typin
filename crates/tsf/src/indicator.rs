@@ -485,14 +485,14 @@ mod tests {
             ..Look::default()
         };
         let words = Icons::default();
-        let pets = Icons {
-            chinese: Icon::Dog,
-            english: Icon::SleepyDog,
+        let chosen = Icons {
+            chinese: Icon::Zhuyin,
+            english: Icon::ToneFace,
             ..Icons::default()
         };
         assert_ne!(pixels(english, &words, 32), pixels(password, &words, 32));
-        assert_ne!(pixels(english, &words, 32), pixels(english, &pets, 32));
-        assert_eq!(pixels(password, &words, 32), pixels(password, &pets, 32));
+        assert_ne!(pixels(english, &words, 32), pixels(english, &chosen, 32));
+        assert_eq!(pixels(password, &words, 32), pixels(password, &chosen, 32));
     }
 
     #[test]

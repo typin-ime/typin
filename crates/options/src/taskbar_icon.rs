@@ -24,12 +24,6 @@ pub enum Icon {
     English,
     Zhuyin,
     ToneFace,
-    Dog,
-    SleepyDog,
-    Cat,
-    SleepingCat,
-    Boba,
-    EmptyBoba,
     /// 匯入的圖片，格式見 `ime-tsf` 的 `icon`。
     Picture(PathBuf),
 }
@@ -37,18 +31,7 @@ pub enum Icon {
 const PICTURE: &str = "picture:";
 
 impl Icon {
-    pub const BUILT_IN: [Self; 10] = [
-        Self::Chinese,
-        Self::English,
-        Self::Zhuyin,
-        Self::ToneFace,
-        Self::Dog,
-        Self::SleepyDog,
-        Self::Cat,
-        Self::SleepingCat,
-        Self::Boba,
-        Self::EmptyBoba,
-    ];
+    pub const BUILT_IN: [Self; 4] = [Self::Chinese, Self::English, Self::Zhuyin, Self::ToneFace];
 
     /// 登錄值與設定介面用的寫法；認不得時是 `None`。
     pub fn parse(text: &str) -> Option<Self> {
@@ -98,12 +81,6 @@ impl fmt::Display for Icon {
             Self::English => "english",
             Self::Zhuyin => "zhuyin",
             Self::ToneFace => "tone-face",
-            Self::Dog => "dog",
-            Self::SleepyDog => "sleepy-dog",
-            Self::Cat => "cat",
-            Self::SleepingCat => "sleeping-cat",
-            Self::Boba => "boba",
-            Self::EmptyBoba => "empty-boba",
             Self::Picture(path) => return write!(f, "{PICTURE}{}", path.display()),
         })
     }
@@ -221,12 +198,12 @@ mod tests {
         let files = || std::fs::read_dir(path.parent().unwrap()).unwrap().count();
         assert_eq!(files(), 1, "no temporary file is left behind");
 
-        Icon::Dog.write_for(&path, true).unwrap();
+        Icon::English.write_for(&path, true).unwrap();
         assert_eq!(now(), zhuyin(true), "nothing has been drawn yet");
         save_drawn(&path, b"light", b"dark").unwrap();
-        Icon::Dog.write_for(&path, true).unwrap();
+        Icon::English.write_for(&path, true).unwrap();
         assert_eq!(now(), b"dark");
-        Icon::Dog.write_for(&path, false).unwrap();
+        Icon::English.write_for(&path, false).unwrap();
         assert_eq!(now(), b"light");
         assert_eq!(files(), 3);
 

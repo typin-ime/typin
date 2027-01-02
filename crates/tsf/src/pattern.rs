@@ -8,9 +8,9 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
     D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_ELLIPSE,
-    D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1Factory,
-    ID2D1GeometrySink, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1StrokeStyle,
+    D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1Factory, ID2D1GeometrySink, ID2D1PathGeometry,
+    ID2D1RenderTarget, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows_core::Result;
@@ -102,26 +102,17 @@ impl<'a> Pen<'a> {
     }
 
     fn circle(&self, x: f32, y: f32, r: f32, color: Color) -> Result<()> {
-        self.ellipse((x, y), (r, r), color)
-    }
-
-    pub(crate) fn ellipse(
-        &self,
-        (x, y): (f32, f32),
-        (rx, ry): (f32, f32),
-        color: Color,
-    ) -> Result<()> {
-        let ellipse = D2D1_ELLIPSE {
+        let circle = D2D1_ELLIPSE {
             point: Vector2 { x, y },
-            radiusX: rx,
-            radiusY: ry,
+            radiusX: r,
+            radiusY: r,
         };
         // SAFETY: 同上。
         unsafe {
             let brush = self
                 .target
                 .CreateSolidColorBrush(&canvas::color(color), None)?;
-            self.target.FillEllipse(&ellipse, &brush);
+            self.target.FillEllipse(&circle, &brush);
         }
         Ok(())
     }
@@ -511,7 +502,7 @@ fn notched(
     })
 }
 
-/// 讀 SVG 的路徑。只給程式裡的常數用，所以只認得用到的指令（`M L H V C S Q Z`），
+/// 讀 SVG 的路徑。只給程式裡的常數用，所以只認得用到的指令（`M L H V C S Z`），
 /// 看不懂的地方就停。
 fn parse(factory: &ID2D1Factory, text: &str) -> Result<ID2D1PathGeometry> {
     path(factory, |sink| {
@@ -579,16 +570,6 @@ fn parse(factory: &ID2D1Factory, text: &str) -> Result<ID2D1PathGeometry> {
                         });
                         (x, y) = to;
                         curve = Some(b);
-                    }
-                    'Q' => {
-                        let (Some(a), Some(to)) = (pair(), pair()) else {
-                            break;
-                        };
-                        sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
-                            point1: point(a.0, a.1),
-                            point2: point(to.0, to.1),
-                        });
-                        (x, y) = to;
                     }
                     'Z' => {
                         if open {

@@ -1,4 +1,4 @@
-//! 「自訂」頁：工作列圖示（mockup `custom-1i`、`1j`）。圖示的寫法和登錄值相同，見 [`Icon`]。
+//! 「自訂」頁：工作列圖示（mockup `icons-1a`、`1b`）。圖示的寫法和登錄值相同，見 [`Icon`]。
 
 use std::path::{Path, PathBuf};
 
@@ -203,7 +203,7 @@ mod tests {
     fn the_input_method_icon_is_drawn_for_both_taskbars() {
         let dir = std::env::temp_dir().join(format!("typin-drawn-{}", std::process::id()));
         let path = dir.join("taskbar.ico");
-        write_input_method(&Icon::Boba, &path).unwrap();
+        write_input_method(&Icon::Chinese, &path).unwrap();
         let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
         let (light, dark) = (read("taskbar-light.ico"), read("taskbar-dark.ico"));
         assert_ne!(light, dark);

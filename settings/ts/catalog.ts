@@ -114,7 +114,7 @@ export const iconRow: Row = {
 
 /** 自訂頁的候選窗；那一頁和搜尋都用這裡的字。 */
 export const lookRows = {
-  presets: { id: "look-presets", icon: 0xe771, title: "現成樣式", description: "搭配好的候選窗外觀" },
+  presets: { id: "look-presets", icon: 0xe771, title: "現成樣式", description: "預設的外觀，或自己搭的" },
   background: { id: "look-background", icon: 0xe790, title: "背景", description: "候選窗的顏色、圖案，或匯入圖片" },
   border: { id: "look-border", icon: 0xe8b9, title: "邊框", description: "候選窗的細線、粗線、雙線或郵票齒孔" },
   layout: { id: "layout", icon: 0xe8a9, title: "候選窗方向", description: "橫式放不下時，自動改用直式" },

@@ -33,11 +33,8 @@ const plain: Look = {
 const outfit = ({ background, line, fade, border, selection }: Outfit): Outfit => ({ background, line, fade, border, selection });
 const same = (a: Outfit, b: Outfit) => JSON.stringify(outfit(a)) === JSON.stringify(outfit(b));
 
-const presets: { name: string; look: Outfit }[] = [
-  { name: "預設", look: outfit(plain) },
-  { name: "稿紙", look: { ...outfit(plain), background: "paper", selection: "fill" } },
-  { name: "油桐花郵票", look: { ...outfit(plain), background: "tung", border: "stamp", selection: "fill" } },
-];
+/** 現成樣式只有預設這一套。 */
+const isPreset = (look: Outfit) => same(look, plain);
 
 const colors: [name: string, value: string][] = [
   ["米白", "#f7f2e8"],
@@ -109,7 +106,7 @@ export async function candidatePage(content: HTMLElement, back: HTMLElement, row
 
 function draw(content: HTMLElement, back: HTMLElement, start: LookState, layout: Layout, shades: string[], first: Tab) {
   let now: State = { look: start.look, own: start.own, picture: start.picture, layout };
-  if (!now.own && !presets.some((p) => same(p.look, now.look))) now.own = now.look;
+  if (!now.own && !isPreset(now.look)) now.own = now.look;
   let saved = now;
   let history: State[] = [];
   let tab = first;
@@ -142,10 +139,10 @@ function draw(content: HTMLElement, back: HTMLElement, start: LookState, layout:
     save();
     redraw();
   };
-  /** 換背景、邊框或選取：改出來的就是「自己搭的」，除非剛好等於現成的。 */
+  /** 換背景、邊框或選取：改出來的就是「自己搭的」，除非剛好等於預設。 */
   const dress = (part: Partial<Outfit>, from = now, picture = now.picture) => {
     const look = { ...now.look, ...part };
-    change({ look, picture, own: presets.some((p) => same(p.look, look)) ? now.own : look }, from);
+    change({ look, picture, own: isPreset(look) ? now.own : look }, from);
   };
   const type = (part: Partial<Look>, from = now) => change({ look: { ...now.look, ...part } }, from);
   const isDefault = () => JSON.stringify({ ...plain, ...now.look }) === JSON.stringify(plain) && now.layout === "horizontal";
@@ -269,18 +266,18 @@ function draw(content: HTMLElement, back: HTMLElement, start: LookState, layout:
   /** 用到這張圖的「自己搭的」也不能留。 */
   const removePicture = () => {
     const look = { ...now.look, background: "system", fade: 0 };
-    change({ look, picture: null, own: presets.some((p) => same(p.look, look)) ? null : look });
+    change({ look, picture: null, own: isPreset(look) ? null : look });
   };
 
   const presetTiles = () => {
-    const known = presets.find((p) => same(p.look, now.look));
+    const known = isPreset(now.look);
     const wear = (look: Outfit) => change({ look: { ...now.look, ...outfit(look) } });
     const own = now.own;
     return [
       grid(
         "現成樣式",
         "looks",
-        ...presets.map((p, i) => tile(`preset-${i}`, p === known, p.name, small(p.look), () => p !== known && wear(p.look))),
+        tile("preset-0", known, "預設", small(plain), () => !known && wear(plain)),
         ...(own ? [tile("preset-own", !known, "自己搭的", small(own), () => known && wear(own))] : []),
       ),
     ];

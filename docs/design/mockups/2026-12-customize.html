@@ -289,7 +289,7 @@ addEventListener('pointermove',e=>{if(drag!==null)move(at(e)-drag)});addEventLis
 $('win').addEventListener('keydown',e=>{if(e.target.id!=='cat')return;const d={ArrowLeft:-.04,ArrowRight:.04,Home:-1,End:1}[e.key];if(!d)return;e.preventDefault();push();move((st.c.at??1)+d);keep=true;draw();$('cat')?.focus()});
 function fit(){const b=document.querySelector('.fit'),k=Math.min(1,b.clientWidth/1000);b.firstElementChild.style.transform=`scale(${k})`;b.style.height=700*k+'px'}
 // 靜止畫面：用同一個視窗畫出每個狀態，再複製下來
-const first=st,DONE=['1b','1c','1d','1e','1g','2a','2b','2c'],fig=(g,c,t,h)=>$(g).insertAdjacentHTML('beforeend',`<figure><figcaption><b>${c} ${t}</b>${DONE.includes(c)?'':'<span class="todo">尚未實作</span>'}</figcaption><div class="ph">${h}</div></figure>`);
+const first=st,DONE=['1a','1b','1c','1d','1e','1g','1i','1j','2a','2b','2c','3a','3b'],fig=(g,c,t,h)=>$(g).insertAdjacentHTML('beforeend',`<figure><figcaption><b>${c} ${t}</b>${DONE.includes(c)?'':'<span class="todo">尚未實作</span>'}</figcaption><div class="ph">${h}</div></figure>`);
 const preset=i=>({...first,ps:i,c:PS[i].c});
 const shot=(c,t,o)=>{st=o.st||first;view=o.view??'cand';tab=o.tab||'ps';slot=o.slot||'zh';dk=!!o.dk;hist=o.hist||[];draw();const w=$('win').cloneNode(true);w.removeAttribute('id');w.style.transform='';w.querySelectorAll('#solo,#cat').forEach(e=>e.removeAttribute('id'));fig('custom',c,t,w.outerHTML)};
 const own={...PS[3].c,an:'貓',po:0,fu:0};

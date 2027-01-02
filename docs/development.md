@@ -129,7 +129,7 @@ cargo run --manifest-path settings/Cargo.toml -p ime-installer --bin ime-uninsta
    cargo run -p ime-tsf --example candidate_preview -- 1a
    ```
 
-   其他畫面見 `crates/tsf/examples` 裡的 `indicator_preview`、`symbol_preview`，自訂的外觀用 `look_preview`；檔案開頭寫了參數。
+   其他畫面見 `crates/tsf/examples` 裡的 `indicator_preview`、`symbol_preview`，自訂的外觀用 `look_preview`，工作列圖示用 `icon_preview`；檔案開頭寫了參數。
 4. 深色、高對比、文字放大 200% 和只用鍵盤操作都要看過。
 5. PR 附上改之前與改之後的截圖。
 

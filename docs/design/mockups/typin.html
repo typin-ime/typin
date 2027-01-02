@@ -287,14 +287,9 @@ const samples = (...words) => `<span class="samples">${words.map((s) => `<span>$
 const card = (icon, title, text, end = "", more = "", cls = "") =>
   `<div class="card ${cls}"><div class="head">${icon.length > 4 ? icon : I(icon)}<div class="tx"><div class="t1">${title}</div><div class="t2">${text}</div></div><div class="end">${end}</div></div>${more}</div>`;
 const panel = (html) => `<div class="panel">${html}</div>`;
-const pic = '<span class="pic">ㄅ</span>注音';
-const facePic = '<img class="pic" src="../../../settings/web/icon-tone-face.svg" alt="">聲調臉';
-
-const top4 = (icon = `<div class="pick"><div class="val">${pic}${I("e70d")}</div></div>`) =>
-  card("e7f4", "工作列圖示", "工作列右側顯示的圖示", icon) +
+const basics =
   card("e8d3", "半形標點", "？！：；（）改用半形", sw(false)) +
   card("e92e", tip("Ctrl 標點"), "按 Ctrl 加逗號或句號鍵，也能打出「，」「。」", sw(false));
-const openPick = `<div class="pick"><div class="val">${pic}${I("e70d")}</div><ul><li>${I("e73e")}${pic}</li><li><span class="i"></span>${facePic}</li></ul></div>`;
 const pairs = panel(`<fieldset class="checks">${[["ㄣ ㄥ", "陳、程"], ["ㄢ ㄤ", "班、幫"], ["ㄓ ㄗ", "找、早"], ["ㄔ ㄘ", "超、操"], ["ㄕ ㄙ", "少、掃"], ["ㄈ ㄏ", "飛、灰"], ["ㄌ ㄋ", "藍、南"]]
   .map(([p, eg], i) => `<label><input type="checkbox" ${i === 5 ? "" : "checked"}><span class="pair">${p}</span><span class="eg">${eg}</span></label>`).join("")}</fieldset>`);
 const tolerance = (fuzzy) => "<h2>容錯</h2>" +
@@ -412,7 +407,7 @@ function settings(grid, code, title, note, { w = 1000, h = 700, page = "輸入",
 <script>${open ? "document.getElementById('nav').showPopover();" : ""}document.querySelector("dialog")?.showModal()<\/script></body></html>`;
 }
 
-const typing = (o) => `<h1>輸入</h1>${top4(o)}${tolerance(false)}${mixed}${special(false)}${shortcuts(false)}`;
+const typing = () => `<h1>輸入</h1>${basics}${tolerance(false)}${mixed}${special(false)}${shortcuts(false)}`;
 settings("shell", "6a", "預設視窗", "1000 × 700。", {}, typing());
 settings("shell", "6b", "視窗放大", "內容置中，側邊欄留在左邊。", { w: 1920, h: 1000, max: true }, typing());
 settings("shell", "6c", "搜尋", "結果在搜尋欄下方展開，不換掉目前這一頁。", { q: "自訂詞" }, typing());
@@ -420,7 +415,6 @@ settings("shell", "6d", "深色", "", { dark: true }, typing());
 settings("shell", "6e", "窄視窗，或文字放大", "側邊欄收進選單鈕；卡片拿掉圖示，控制項換行、不截斷。", { w: 520 }, typing());
 settings("shell", "6f", "窄視窗，打開導覽", "", { w: 520, open: true }, typing());
 settings("shell", "6g", "最小寬度，找不到", "寬 360。", { w: 360, q: "倉頡" }, typing());
-settings("shell", "6h", "工作列圖示的選單", "", {}, typing(openPick));
 
 settings("set", "3a", "輸入", "最常改的放最上面。每一列都是現在能用的，還沒做好的不列出來。", { h: 1430 }, typing());
 settings("set", "3b", "學習紀錄", "每一列寫著現在優先選什麼、為什麼。最右邊的按鈕忘記那一筆，馬上生效，可以復原。", { page: "學習紀錄" }, learned(false));

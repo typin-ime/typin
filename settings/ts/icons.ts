@@ -70,7 +70,7 @@ function draw(content: HTMLElement, back: HTMLElement, start: IconState) {
         const other = wanted.icons.ime !== saved.icons.ime;
         saved = wanted;
         // 中文和英文的圖示回到打字的程式就會換，不必特別說。
-        if (!shown && other) toast("已變更。切換到別的輸入法再切回來，就會看到新圖示");
+        if (!shown && other) toast("已變更，下次登入 Windows 後會顯示新圖示");
       } catch (e) {
         toast(message(e));
         if (wanted !== now) return;

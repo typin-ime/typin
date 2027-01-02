@@ -24,6 +24,7 @@ fn main() {}
 
 #[cfg(windows)]
 mod preview {
+    use ime_options::taskbar_icon::Icons;
     use ime_tsf::canvas::{self, Canvas, Factories};
     use ime_tsf::indicator::{self, Look};
     use ime_tsf::pill;
@@ -237,7 +238,8 @@ mod preview {
         unsafe { target.EndDraw(None, None)? };
         // 指示器：真的圖示，100% 時是 16 像素的小圖示，置中在 32 寬的按鈕裡。
         let size = (16.0 * S) as i32;
-        let icon = indicator::render(f, look, size, dark)?;
+        let artwork = indicator::artwork_of(&Icons::default());
+        let icon = indicator::render(f, look, &artwork, size, dark)?;
         let x = (ind_left + (32.0 * S - size as f32) / 2.0).round() as i32;
         let y = (mid - size as f32 / 2.0).round() as i32;
         blend(&mut scene, &icon, x, y);

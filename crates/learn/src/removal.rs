@@ -56,11 +56,11 @@ impl UserFiles {
         for folder in [&self.packs_dir, &self.pictures_dir] {
             check(&mut problems, folder, fs::remove_dir_all(folder));
         }
-        check(
-            &mut problems,
-            &self.taskbar_icon,
-            fs::remove_file(&self.taskbar_icon),
-        );
+        // 後兩個是設定程式畫好、給淺色與深色工作列用的。
+        for icon in ["taskbar.ico", "taskbar-light.ico", "taskbar-dark.ico"] {
+            let icon = self.taskbar_icon.with_file_name(icon);
+            check(&mut problems, &icon, fs::remove_file(&icon));
+        }
         if let Some(folder) = self.taskbar_icon.parent() {
             // 裡面沒有別的東西才刪得掉。
             let _ = fs::remove_dir(folder);
@@ -173,6 +173,8 @@ mod tests {
         env.write("Typin/packs/slang.txt", "x");
         env.write("Typin/packs/enabled.list", "slang");
         env.write("Typin/taskbar.ico", "x");
+        env.write("Typin/taskbar-light.ico", "x");
+        env.write("Typin/taskbar-dark.ico", "x");
         env.write("Typin/pictures/1.picture", "x");
         assert!(env.files("Typin").remove().is_empty());
         assert!(!env.0.join("Typin").exists());

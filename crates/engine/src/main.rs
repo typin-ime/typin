@@ -246,7 +246,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(windows)]
 fn keep_taskbar_icon(options: &ime_options::Options, path: &std::path::Path) {
     loop {
-        if let Err(e) = options.taskbar_icon().write(path) {
+        if let Err(e) = options.icons().input_method.write(path) {
             eprintln!("ime-engine: {}: {e}", path.display());
         }
         if ime_options::taskbar_icon::wait_for_theme_change().is_err() {

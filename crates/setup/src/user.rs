@@ -47,7 +47,7 @@ impl User {
     }
 
     pub fn write_icon(&self) -> io::Result<()> {
-        let icon = Options::default().taskbar_icon();
+        let icon = Options::default().icons().input_method;
         icon.write(&self.icon())
     }
 

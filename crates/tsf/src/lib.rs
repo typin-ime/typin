@@ -17,6 +17,8 @@ pub mod canvas;
 #[cfg(windows)]
 pub mod fonts;
 #[cfg(windows)]
+pub mod icon;
+#[cfg(windows)]
 pub mod indicator;
 #[cfg(windows)]
 mod link;

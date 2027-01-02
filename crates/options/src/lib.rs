@@ -15,7 +15,7 @@ use windows_registry::CURRENT_USER;
 
 use look::Look;
 use shortcuts::{Function, UserShortcuts};
-use taskbar_icon::TaskbarIcon;
+use taskbar_icon::{Icon, Icons};
 
 /// 選項所在的登錄機碼（在 `HKEY_CURRENT_USER` 底下）。
 pub const KEY: &str = r"Software\Typin";
@@ -38,7 +38,10 @@ const QUICK_PHRASES: &str = "QuickPhrases";
 const NUMERALS: &str = "Numerals";
 const DATES: &str = "Dates";
 const AUTO_UPDATE: &str = "AutoUpdate";
+const CHINESE_ICON: &str = "ChineseIcon";
+const ENGLISH_ICON: &str = "EnglishIcon";
 const TASKBAR_ICON: &str = "TaskbarIcon";
+const ICON_PICTURES: &str = "IconPictures";
 
 /// 每個可以自訂的快捷鍵存在哪個字串值。
 fn shortcut_value(function: Function) -> &'static str {
@@ -358,19 +361,53 @@ impl Options {
         Ok(key.set_u32(AUTO_UPDATE, on.into())?)
     }
 
-    /// 字串值 `TaskbarIcon`：工作列圖示的款式，見 [`TaskbarIcon::id`]。圖示檔另外寫。
-    pub fn taskbar_icon(&self) -> TaskbarIcon {
-        CURRENT_USER
-            .open(&self.key)
-            .and_then(|k| k.get_string(TASKBAR_ICON))
-            .ok()
-            .and_then(|id| TaskbarIcon::from_id(&id))
-            .unwrap_or_default()
+    /// 字串值 `ChineseIcon`、`EnglishIcon`、`TaskbarIcon`（輸入法）：工作列上的圖示，寫法見 [`Icon`]。
+    /// 輸入法的圖示檔另外寫。中文和英文相同時分不出模式，當作沒設定。
+    pub fn icons(&self) -> Icons {
+        let default = Icons::default();
+        let Ok(key) = CURRENT_USER.open(&self.key) else {
+            return default;
+        };
+        let read = |name| {
+            key.get_string(name)
+                .ok()
+                .and_then(|text| Icon::parse(&text))
+        };
+        let icons = Icons {
+            chinese: read(CHINESE_ICON).unwrap_or(default.chinese),
+            english: read(ENGLISH_ICON).unwrap_or(default.english),
+            input_method: read(TASKBAR_ICON).unwrap_or(default.input_method),
+        };
+        if icons.chinese != icons.english {
+            return icons;
+        }
+        Icons {
+            input_method: icons.input_method,
+            ..Icons::default()
+        }
     }
 
-    pub fn set_taskbar_icon(&self, icon: TaskbarIcon) -> std::io::Result<()> {
-        let key = CURRENT_USER.create(&self.key)?;
-        Ok(key.set_string(TASKBAR_ICON, icon.id())?)
+    pub fn set_icons(&self, icons: &Icons) -> std::io::Result<()> {
+        self.write_text(CHINESE_ICON, &icons.chinese.to_string())?;
+        self.write_text(ENGLISH_ICON, &icons.english.to_string())?;
+        self.write_text(TASKBAR_ICON, &icons.input_method.to_string())
+    }
+
+    /// 字串值 `IconPictures`：匯入過的圖示，沒有在用也留著，之後可以再選。以檔名不能有的 `|` 分開。
+    pub fn icon_pictures(&self) -> Vec<PathBuf> {
+        let text = CURRENT_USER
+            .open(&self.key)
+            .and_then(|k| k.get_string(ICON_PICTURES))
+            .unwrap_or_default();
+        text.split('|')
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .collect()
+    }
+
+    pub fn set_icon_pictures(&self, paths: &[PathBuf]) -> std::io::Result<()> {
+        let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+        self.write_text(ICON_PICTURES, &paths.join("|"))
     }
 
     /// 現在作用中的模糊音：關閉時是 0。
@@ -525,11 +562,26 @@ mod tests {
         options.set_auto_update(false).unwrap();
         assert!(!shell.auto_update());
 
-        assert_eq!(shell.taskbar_icon(), TaskbarIcon::Zhuyin);
-        options.set_taskbar_icon(TaskbarIcon::ToneFace).unwrap();
-        assert_eq!(shell.taskbar_icon(), TaskbarIcon::ToneFace);
+        assert_eq!(shell.icons(), Icons::default());
+        // 改成三個圖示之前就選好的，照樣認得。
+        raw.set_string("TaskbarIcon", "tone-face").unwrap();
+        assert_eq!(shell.icons().input_method, Icon::ToneFace);
+        let mine = Icons {
+            chinese: Icon::Dog,
+            english: Icon::Picture(r"C:\b.icon".into()),
+            input_method: Icon::Boba,
+        };
+        options.set_icons(&mine).unwrap();
+        assert_eq!(shell.icons(), mine);
+        raw.set_string("EnglishIcon", "dog").unwrap();
         raw.set_string("TaskbarIcon", "unknown").unwrap();
-        assert_eq!(shell.taskbar_icon(), TaskbarIcon::Zhuyin);
+        assert_eq!(shell.icons(), Icons::default(), "兩個模式要分得出來");
+        assert!(shell.icon_pictures().is_empty());
+        let pictures = [r"C:\a.icon", r"C:\b.icon"].map(PathBuf::from);
+        options.set_icon_pictures(&pictures).unwrap();
+        assert_eq!(shell.icon_pictures(), pictures);
+        options.set_icon_pictures(&[]).unwrap();
+        assert!(shell.icon_pictures().is_empty());
 
         assert_eq!(shell.look(), Look::default(), "沒改過就維持原樣");
         assert_eq!((shell.own_look(), shell.picture()), (None, None));

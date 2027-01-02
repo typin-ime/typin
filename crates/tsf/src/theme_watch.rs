@@ -118,6 +118,8 @@ mod tests {
     };
     use windows_core::{GUID, Interface, implement};
 
+    use ime_options::taskbar_icon::Icons;
+
     use super::*;
     use crate::indicator::Look;
 
@@ -152,7 +154,11 @@ mod tests {
     #[test]
     fn repaints_only_when_the_icon_has_the_wrong_colour() {
         let updates = Arc::new(AtomicU32::new(0));
-        let indicator = ComObject::new(Indicator::new(GUID::zeroed(), Look::default()));
+        let indicator = ComObject::new(Indicator::new(
+            GUID::zeroed(),
+            Look::default(),
+            Icons::default(),
+        ));
         let item: ITfLangBarItemButton = indicator.to_interface();
         let sink: ITfLangBarItemSink = CountIconUpdates(updates.clone()).into();
         // SAFETY: 介面指標有效；圖示用完就刪。

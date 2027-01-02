@@ -228,18 +228,13 @@ pub fn render_background(
 }
 
 /// 畫布是預乘的 BGRA；網頁的 `ImageData` 要沒有預乘的 RGBA。
-fn image(canvas: &Canvas, margin: i32) -> Response {
+pub fn image(canvas: &Canvas, margin: i32) -> Response {
     let mut bytes = Vec::with_capacity(12 + canvas.pixels().len());
     for value in [canvas.width, canvas.height, margin] {
         bytes.extend((value as u32).to_le_bytes());
     }
-    for pixel in canvas.pixels().as_chunks::<4>().0 {
-        let alpha = u32::from(pixel[3]);
-        let plain = |v: u8| match alpha {
-            0 => 0,
-            _ => ((u32::from(v) * 255 + alpha / 2) / alpha).min(255) as u8,
-        };
-        bytes.extend([plain(pixel[2]), plain(pixel[1]), plain(pixel[0]), pixel[3]]);
+    for [b, g, r, a] in canvas.straight().as_chunks::<4>().0 {
+        bytes.extend([r, g, b, a]);
     }
     Response::new(bytes)
 }
@@ -248,36 +243,41 @@ fn image(canvas: &Canvas, margin: i32) -> Response {
 /// 使用者取消選檔時是 `None`。
 #[tauri::command(async)]
 pub fn choose_picture(handle: AppHandle, app: State<App>) -> Result<Option<String>, String> {
-    let picked = handle
-        .dialog()
-        .file()
-        .set_title("選擇背景圖片")
-        .add_filter("圖片", &picture::EXTENSIONS)
-        .blocking_pick_file();
-    let Some(picked) = picked else {
+    let Some(path) = pick_picture(&handle, "選擇背景圖片")? else {
         return Ok(None);
     };
-    let path = picked.into_path().map_err(|e| e.to_string())?;
     let bytes = picture::read(&path)?.to_bytes();
-    let saved = save_picture(&app.pictures_dir, &bytes).map_err(|e| not_saved(&e))?;
+    let saved = save_picture(&app.pictures_dir, EXTENSION, &bytes).map_err(|e| not_saved(&e))?;
     Ok(Some(Background::Picture(saved).to_string()))
 }
 
+/// 使用者取消選檔時是 `None`。
+pub fn pick_picture(handle: &AppHandle, title: &str) -> Result<Option<PathBuf>, String> {
+    let picked = handle
+        .dialog()
+        .file()
+        .set_title(title)
+        .add_filter("圖片", &picture::EXTENSIONS)
+        .blocking_pick_file();
+    let path = picked.map(|picked| picked.into_path().map_err(|e| e.to_string()));
+    path.transpose()
+}
+
 /// 每次存成新的檔名：正在打字的程式才知道換了一張，也才能復原成上一張。
-fn save_picture(dir: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+pub fn save_picture(dir: &Path, extension: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     // 登錄值要完整路徑；`--user-dict` 可以是相對的。
     let dir = std::path::absolute(dir)?;
     std::fs::create_dir_all(&dir)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let name = now.map_or(0, |t| t.as_millis());
-    let path = dir.join(format!("{name}.{EXTENSION}"));
+    let path = dir.join(format!("{name}.{extension}"));
     std::fs::write(&path, bytes)?;
     let_sandboxed_apps_read(&path);
     Ok(path)
 }
 
-/// 開始選單、設定這些受限的程式裡也有候選窗，預設讀不到使用者的檔案。沒有成功也不要緊：
-/// 那裡的候選窗會改用系統的底色。
+/// 開始選單、設定這些受限的程式裡也有候選窗與工作列圖示，預設讀不到使用者的檔案。沒有成功也不要緊：
+/// 那裡會改用系統的底色與原本的字。
 fn let_sandboxed_apps_read(path: &Path) {
     let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let _ = Command::new(Path::new(&system).join(r"System32\icacls.exe"))
@@ -288,11 +288,8 @@ fn let_sandboxed_apps_read(path: &Path) {
         .output();
 }
 
-/// 刪掉已經沒有人用的圖片。
+/// 刪掉已經沒有人用的背景圖片。
 pub fn purge_pictures(options: &Options, dir: &Path) {
-    let Ok(entries) = std::path::absolute(dir).and_then(std::fs::read_dir) else {
-        return;
-    };
     let looks = [Some(options.look()), options.own_look()];
     let mut used: Vec<PathBuf> = options.picture().into_iter().collect();
     used.extend(
@@ -304,8 +301,16 @@ pub fn purge_pictures(options: &Options, dir: &Path) {
                 _ => None,
             }),
     );
+    purge(dir, EXTENSION, &used);
+}
+
+/// 刪掉 `dir` 裡副檔名是 `extension`、又不在 `used` 裡的檔案。
+pub fn purge(dir: &Path, extension: &str, used: &[PathBuf]) {
+    let Ok(entries) = std::path::absolute(dir).and_then(std::fs::read_dir) else {
+        return;
+    };
     for path in entries.filter_map(|entry| Some(entry.ok()?.path())) {
-        if path.extension().is_some_and(|e| e == EXTENSION) && !used.contains(&path) {
+        if path.extension().is_some_and(|e| e == extension) && !used.contains(&path) {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -371,7 +376,7 @@ mod tests {
     #[test]
     fn a_saved_picture_can_be_read_by_sandboxed_apps() {
         let dir = std::env::temp_dir().join(format!("typin-saved-{}", std::process::id()));
-        let path = save_picture(&dir, b"x").unwrap();
+        let path = save_picture(&dir, EXTENSION, b"x").unwrap();
         assert!(path.is_absolute());
         let shown = Command::new("icacls").arg(&path).output().unwrap();
         let shown = String::from_utf8_lossy(&shown.stdout).into_owned();

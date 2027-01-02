@@ -19,7 +19,6 @@ export type Shortcuts = Record<ShortcutName, Shortcut>;
 
 export interface Options {
   candidateLayout: Layout;
-  taskbarIcon: string;
   halfwidthPunctuation: boolean;
   ctrlPunctuation: boolean;
   toneGuessing: boolean;
@@ -33,6 +32,21 @@ export interface Options {
   emoji: boolean;
   quickPhrases: boolean;
   shortcuts: Shortcuts;
+}
+
+/** 工作列上的三個圖示：內建圖示的名稱，或 `picture:` 加路徑。順序和 Rust 端相同。 */
+export interface Icons {
+  chinese: string;
+  english: string;
+  ime: string;
+}
+
+export interface IconState {
+  icons: Icons;
+  /** 匯入過的圖片，寫法同 {@link Icons}。 */
+  pictures: string[];
+  /** 工作列現在是不是深色。 */
+  dark: boolean;
 }
 
 /** 候選窗的外觀，和 Rust 端 `ime_options::look::Look` 相同。 */
@@ -217,8 +231,13 @@ export const api = {
     invoke<ArrayBuffer>("render_background", { look, dark, width, height, scale }),
   /** 取消選檔時是 `null`。 */
   choosePicture: () => invoke<string | null>("choose_picture"),
+  icons: () => invoke<IconState>("icons"),
   /** 回傳工作列會不會馬上顯示新圖示。 */
-  setTaskbarIcon: (id: string) => invoke<boolean>("set_taskbar_icon", { id }),
+  setIcons: (icons: Icons, pictures: string[]) => invoke<boolean>("set_icons", { icons, pictures }),
+  /** `size` 是實際像素；回傳格式同 `renderLook`。 */
+  renderIcon: (icon: string, size: number, dark: boolean) => invoke<ArrayBuffer>("render_icon", { icon, size, dark }),
+  /** `pictures` 是匯入過的，選到同一張時用原本那張。取消選檔時是 `null`。 */
+  chooseIcon: (pictures: string[]) => invoke<string | null>("choose_icon", { pictures }),
   setHalfwidthPunctuation: (on: boolean) => invoke<void>("set_halfwidth_punctuation", { on }),
   setCtrlPunctuation: (on: boolean) => invoke<void>("set_ctrl_punctuation", { on }),
   setToneGuessing: (on: boolean) => invoke<void>("set_tone_guessing", { on }),

@@ -7,7 +7,7 @@ import { api, type Options } from "./api.js";
 import { glyphsControl } from "./glyphs.js";
 import { quickPhrasesControl } from "./phrases.js";
 import { fixedKeysControl, shortcutControl } from "./shortcuts.js";
-import { attempt, expander, h, message, toast, toggle, type Icon } from "./ui.js";
+import { expander, h, message, toast, toggle, type Icon } from "./ui.js";
 
 export interface Row {
   id: string;
@@ -39,36 +39,6 @@ export interface Page {
   icon: number;
   title: string;
   sections: Section[];
-}
-
-/** 工作列圖示的款式；`id` 和 Rust 端的 `TaskbarIcon::id` 相同。 */
-const taskbarIcons: { id: string; name: string; picture: () => HTMLElement }[] = [
-  { id: "zhuyin", name: "注音", picture: () => h("span", { class: "pic", "aria-hidden": "true" }, "ㄅ") },
-  { id: "tone-face", name: "聲調臉", picture: () => h("img", { class: "pic", src: "icon-tone-face.svg", alt: "" }) },
-];
-
-function taskbarIconSelect(options: Options): HTMLElement {
-  const select = h(
-    "select",
-    { "aria-label": "工作列圖示" },
-    // 收起時顯示選中的那一項，連同圖示。
-    h("button", {}, document.createElement("selectedcontent")),
-    ...taskbarIcons.map(({ id, name, picture }) => h("option", { value: id }, picture(), name)),
-  );
-  select.value = options.taskbarIcon;
-  select.addEventListener("change", () =>
-    attempt(async () => {
-      const id = select.value;
-      try {
-        const shown = await api.setTaskbarIcon(id);
-        options.taskbarIcon = id;
-        if (!shown) toast("已變更。切換到別的輸入法再切回來，就會看到新圖示");
-      } finally {
-        select.value = options.taskbarIcon;
-      }
-    }),
-  );
-  return select;
 }
 
 /** 每一組模糊音的例字，看到就知道自己會不會混。 */
@@ -134,7 +104,15 @@ export const forgetAllRow: Row = {
   description: "清除所有學習紀錄，自訂詞會保留",
 };
 
-/** 自訂頁的項目；那一頁和搜尋都用這裡的字。 */
+/** 自訂頁的工作列圖示；搜尋用這裡的字。 */
+export const iconRow: Row = {
+  id: "taskbar-icon",
+  icon: 0xe7f4,
+  title: "工作列圖示",
+  description: "中文、英文和輸入法的圖示，或匯入圖片",
+};
+
+/** 自訂頁的候選窗；那一頁和搜尋都用這裡的字。 */
 export const lookRows = {
   presets: { id: "look-presets", icon: 0xe771, title: "現成樣式", description: "搭配好的候選窗外觀" },
   background: { id: "look-background", icon: 0xe790, title: "背景", description: "候選窗的顏色、圖案，或匯入圖片" },
@@ -154,13 +132,6 @@ export const pages: Page[] = [
     sections: [
       {
         rows: [
-          {
-            id: "taskbar-icon",
-            icon: 0xe7f4,
-            title: "工作列圖示",
-            description: "工作列右側顯示的圖示",
-            control: taskbarIconSelect,
-          },
           {
             id: "punctuation",
             icon: 0xe8d3,
@@ -347,7 +318,7 @@ export const pages: Page[] = [
     id: "customize",
     icon: 0xe771,
     title: "自訂",
-    sections: [{ rows: Object.values(lookRows) }],
+    sections: [{ rows: [...Object.values(lookRows), iconRow] }],
   },
   {
     id: "lexicon",

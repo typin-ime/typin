@@ -208,7 +208,6 @@ progress::-webkit-progress-value { background: var(--accent); border-radius: 0.1
 select { min-width: 8.75rem; max-width: 100%; }
 /* 每一列同寬，放得下最長的 Ctrl + Shift + Backspace，打開的選單也一樣寬。 */
 select.shortcut { width: 13rem; }
-.pic { width: 1.25rem; height: 1.25rem; flex: none; text-align: center; font: 500 1.125rem/1.25rem var(--font-zhuyin); }
 /* 舊的 WebView2 沒有 base-select，退回系統的下拉選單。 */
 @supports (appearance: base-select) {
   select, ::picker(select) { appearance: base-select; }
@@ -313,9 +312,34 @@ dialog.confirm p { font-size: 0.875rem; line-height: 1.6; }
 dialog.confirm p + p { margin-top: 0.5rem; }
 dialog.confirm .detail { font-size: 0.8125rem; color: var(--text-2); }
 
-/* ---------- 自訂（mockup custom-1b 到 1h） ---------- */
+/* ---------- 自訂（mockup custom-1a 到 1j） ---------- */
 .customize .title { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.25rem 0 0.75rem; }
 .customize .title h1 { flex: 1; margin: 0; }
+.back { border-color: transparent; background: none; }
+.entry {
+  display: block; width: 100%; margin-bottom: 1rem; padding: 0; overflow: hidden; text-align: start;
+  border: 1px solid var(--card-stroke); border-radius: 8px; background: var(--card); color: inherit; font: inherit;
+}
+.entry:hover, .slots button:hover { border-color: var(--ctl-stroke); }
+.entry .see { display: flex; align-items: center; justify-content: center; gap: 3.5rem; height: 9.375rem; background: #ffffff; }
+.entry.candidate .see { height: 11.125rem; }
+.entry.candidate .see.dark { background: #1d1d1d; }
+.entry.icons .see.dark { background: #1c1f24; }
+.entry .cap {
+  display: flex; align-items: center; justify-content: space-between; padding: 0.875rem 1.125rem;
+  border-top: 1px solid var(--card-stroke); background: var(--card); font-size: 0.9375rem; font-weight: 600;
+}
+.entry .cap .i { font-size: 0.75rem; }
+.slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; margin-bottom: 1.25rem; }
+.slots button { padding: 0; overflow: hidden; border: 1px solid var(--card-stroke); border-radius: 8px; background: var(--card); color: inherit; font: inherit; }
+.slots .see { display: flex; align-items: end; justify-content: center; gap: 0.875rem; padding: 1.125rem 0; background: #e9eef5; }
+.slots .see + span { display: block; padding: 0.5rem 0; }
+.slots button[aria-pressed="true"] { outline: 2px solid var(--text); outline-offset: -1px; font-weight: 600; }
+.slots button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.picking { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; margin-bottom: 0.625rem; }
+.picking h2 { margin: 0; }
+.picking .shade { position: static; margin-left: auto; }
+.icons.dark .see { background: #1c1f24; }
 .customize .contrast { display: none; margin: 0 0 0.75rem; }
 /* 選項往下捲時，預覽和分頁留在上面。 */
 .fitting { display: grid; grid-template: "stage" 9.75rem "tabs" auto "options" auto / minmax(0, 1fr); }
@@ -339,6 +363,9 @@ dialog.confirm .detail { font-size: 0.8125rem; color: var(--text-2); }
 .tiles.looks { --n: 4; --h: 6rem; }
 .tiles.colors { --n: 9; --h: 2.125rem; }
 .tiles.patterns { --n: 6; --h: 3.625rem; }
+.tiles.icons { --n: 6; --h: 4.5rem; }
+.tiles.icons .tile:not(.add) .pv { background: #e9eef5; }
+.icons.dark .tiles.icons .tile:not(.add) .pv { background: #1c1f24; }
 .upright .tiles.looks { --n: 2; }
 .upright .tiles.colors { --n: 6; }
 .upright .tiles.patterns { --n: 3; }
@@ -350,6 +377,8 @@ dialog.confirm .detail { font-size: 0.8125rem; color: var(--text-2); }
 .options.dark .tile .pv { background: #1d1d1d; color: #ffffff; }
 .tile:hover .pv { border-color: var(--ctl-stroke); }
 .tile.add .pv { border-style: dashed; border-color: var(--ctl-stroke); }
+.tile:disabled .pv { opacity: 0.35; }
+.tile:disabled:hover .pv { border-color: var(--card-stroke); }
 .tile .cover { position: absolute; inset: 0; }
 .tile canvas.cover { width: 100% !important; height: 100% !important; }
 .tile .nm { display: block; padding: 0.3125rem 0.125rem 0; font-size: 0.8125rem; }
@@ -427,9 +456,12 @@ pre {
   .customize .title h1 { min-height: 0; padding: 0; }
   .tiles.colors { --n: 6; }
   .tiles.patterns { --n: 3; }
+  .tiles.icons { --n: 4; }
 }
 @media (width < 40em) {
   .tiles.looks { --n: 2; }
+  .tiles.icons { --n: 3; }
+  .entry .see { gap: 1.5rem; }
   .upright .fitting { grid-template: "stage" 18rem "tabs" auto "options" auto / minmax(0, 1fr); }
   .upright .stage { position: relative; height: auto; align-self: stretch; }
   .upright .fitting .tabs { padding-top: 0.75rem; }
@@ -478,6 +510,8 @@ pre {
   .glyphs .eg.off { color: inherit; }
   .customize .contrast { display: block; color: CanvasText; }
   .tile .pv, .dot { forced-color-adjust: none; border-color: ButtonText; }
+  .entry .see, .slots .see { forced-color-adjust: none; }
+  .slots button[aria-pressed="true"] { outline-color: Highlight; }
   .tile:is([aria-pressed="true"], .on) .pv, .dot[aria-pressed="true"] { outline-color: Highlight; }
   .shade button[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .t2, .where, main h3 { color: CanvasText; }
